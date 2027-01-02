@@ -251,6 +251,7 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         LocalPreviewServer.shared.stop()
         AppState.shared.databaseRecoveryCenter.clearCopyNow()
+        AppState.shared.inboxSetup.stop() // the ways out that skip the steps of `applicationShouldTerminate`
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -268,17 +269,7 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate {
             hasBlockingWork: plan.prompt != nil,
             keepsSessions: plan.keepsSessions,
             confirmQuit: { plan.prompt.map { plan.choice(button: Self.runQuitAlert($0)) } ?? .cancel },
-            shutdownChat: {
-                // First: no new turn and no daemon start from here on.
-                await app.beginStopForGood()
-                await app.observedProviderConnection?.cancelAndWait()
-                // An embedded chat's reply keeps all it streamed: its writes
-                // await the writer (board #670), so the quit waits for them.
-                await app.embeddedChats.finishAllForQuit()
-                // The engine ends every chat turn (partial kept) and reaps the
-                // sessions (`chat_shutdown`), else `watchtower chat shutdown`.
-                await app.shutdownChat()
-            },
+            shutdownChat: { await app.endChatsForQuit() },
             closeTerminals: {
                 // Not reported stopped: the next launch reconciles them.
                 app.automationSessionCenter?.stop()

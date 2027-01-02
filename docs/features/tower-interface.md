@@ -55,7 +55,7 @@ A handler may still refuse for the lease on its own. An approve or retry whose t
 
 - **A repeat of a `done` id** answers the stored result, byte for byte, and does not run the handler.
 - **Guarded (idempotent) commands** write their `done` row in the same transaction as their write, so `done` exists exactly when the write committed. Such a handler calls `Write` once, and `fn`'s result is the response; one that never calls `Write` gets its `done` row after it returns.
-- A fault or a refusal of a guarded command leaves no row, so a resend may succeed. A `begun` row is re-run. A duplicate that committed first wins: the later write rolls back and answers the first result (`FinishTowerRequestTx` never overwrites a `done` row).
+- A fault or a refusal of a guarded command leaves no row, so a resend may succeed. A `begun` row is re-run. A duplicate that committed first wins: the later write rolls back and answers the first result (`FinishTowerRequestTx` never overwrites a `done` row). `Write` looks for a `done` row again under the write lock before it runs `fn`, so an overlapping duplicate of a compare-and-set command answers the stored result, not a conflict with its own first delivery.
 - **Non-idempotent commands** (approve, retry, Run Now, the `reply` press) commit `begun` in a short transaction before they act, and write `done` after the handler returns. A repeat of a `begun` id answers `unknown` and never acts. So does a duplicate that began first, and a handler error after `begun`, because it may have acted.
 - A refusal of a non-idempotent command is a definite no-act: it is recorded `done` with the refusal (`RefuseTowerRequestTx`), and a resend answers the same refusal.
 - A `request_id` recorded for another command is refused (`unsupported`).

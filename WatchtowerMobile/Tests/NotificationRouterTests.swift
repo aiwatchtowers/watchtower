@@ -494,6 +494,8 @@ final class NotificationRouterTests: XCTestCase {
         )
         addTeardownBlock { @MainActor in env.stop() }
         try await poll({ env.isLooping && sleeper.waitingCount == 1 && removed.contains("settled") }, "booted and swept")
+        // The sweep read the store itself; the screens' snapshot comes by its own observation, which may be later.
+        try await pollBounded({ env.workbenchReplica.snapshot.session(10) != nil }, "the screens' snapshot has the demo session")
         XCTAssertEqual(try XCTUnwrap(env.workbenchReplica.snapshot.session(10)).stateKind, .working, "the demo session works")
 
         let hub = DemoSeed.hubTransport(inner: transport, seq: DemoSeed.hubSeq(defaults: defaults, now: Date()))

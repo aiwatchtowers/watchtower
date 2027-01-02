@@ -182,4 +182,21 @@ extension ChatConversationQueriesTests {
             XCTAssertNil(automatic.actualModel)
         }
     }
+
+    /// Each mark reads back; a conversation with no row has none, and a mark
+    /// that cannot be read throws, for the caller to count as open.
+    func testBrainstormMark() throws {
+        let db = try TestDatabase.create()
+        try db.write { d in
+            let id = try ChatConversationQueries.create(d, title: "t", contextType: "target", contextID: "7").id
+            XCTAssertEqual(try ChatConversationQueries.brainstorm(d, conversationID: id), .none)
+            for state in [BrainstormState.open, .accepted, .none] {
+                try d.execute(sql: "UPDATE chat_conversations SET brainstorm = ? WHERE id = ?", arguments: [state.rawValue, id])
+                XCTAssertEqual(try ChatConversationQueries.brainstorm(d, conversationID: id), state)
+            }
+            XCTAssertEqual(try ChatConversationQueries.brainstorm(d, conversationID: 999), .none)
+            try d.execute(sql: "ALTER TABLE chat_conversations RENAME COLUMN brainstorm TO brainstorm_away")
+            XCTAssertThrowsError(try ChatConversationQueries.brainstorm(d, conversationID: id))
+        }
+    }
 }

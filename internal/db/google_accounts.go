@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -127,16 +128,51 @@ func (db *DB) SetGoogleAccountClient(id int64, clientID, companySlug string) err
 // meeting_transcripts or meeting_recaps row is spared, and so is the calendar
 // row holding it, detached from the account (see
 // purgeGoogleAccountCalendarsTx) — deleting it would SET NULL the recording's
-// event link for good (owner decision 14). Deleting a missing account is a
-// no-op, mirroring DeleteEmailAccount/DeleteCalendarAccount.
+// event link for good (owner decision 14). What the fresh start remembered
+// of the account's mail and events (inbox_fresh_seen) goes in the same
+// transaction, except that of the spared events, which moves to account 0
+// (keepEventSeenTx), and so do its mail threads and the senders only its mailbox
+// knows in the owner's Inbox rules (PurgeInboxRulesTx; which senders another
+// mailbox knows is read before the transaction begins). Deleting a missing
+// account deletes no row, mirroring DeleteEmailAccount/DeleteCalendarAccount.
 func (db *DB) DeleteGoogleAccount(id int64) error {
+	return db.deleteGoogleAccount(id, true)
+}
+
+// UndoNewGoogleAccount removes an account whose sign-in failed right after its
+// row was made. It is DeleteGoogleAccount without the edit of the owner's Inbox
+// rules: the account never held anything, and nobody asked for a wipe.
+func (db *DB) UndoNewGoogleAccount(id int64) error {
+	return db.deleteGoogleAccount(id, false)
+}
+
+func (db *DB) deleteGoogleAccount(id int64, cleanRules bool) error {
+	ctx := context.Background()
+	var known InboxRuleAddresses
+	if cleanRules {
+		var err error
+		if known, err = db.InboxRuleAddressesElsewhere(ctx, "google", id); err != nil {
+			return fmt.Errorf("deleting google account %d: %w", id, err)
+		}
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("deleting google account %d: %w", id, err)
 	}
 	defer tx.Rollback()
+	if cleanRules {
+		if _, err := PurgeInboxRulesTx(ctx, tx, "google", id, known); err != nil {
+			return fmt.Errorf("deleting google account %d: %w", id, err)
+		}
+	}
 	if _, err := purgeGoogleAccountCalendarsTx(tx, id); err != nil {
 		return fmt.Errorf("deleting google account %d: %w", id, err)
+	}
+	if err := keepEventSeenTx(tx, id); err != nil {
+		return err
+	}
+	if err := deleteFreshSeenTx(tx, "google", id); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM google_accounts WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("deleting google account %d: %w", id, err)

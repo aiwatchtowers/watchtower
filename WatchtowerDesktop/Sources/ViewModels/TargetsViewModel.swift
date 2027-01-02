@@ -256,6 +256,26 @@ final class TargetsViewModel {
         } != nil
     }
 
+    /// Writes only over `expected`, the Intent the new one was written from
+    /// (a text proposed in a brainstorm). An Intent that is another one by
+    /// now stays, and `TargetIntentConflictError` is thrown; any other
+    /// failure answers false, as above.
+    func updateIntent(_ target: Target, to intent: String, ifUnchangedFrom expected: String) async throws -> Bool {
+        let id = target.id
+        let trimmed = intent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let conflict = await perform("update intent") { db -> TargetIntentConflictError? in
+            do {
+                try TargetQueries.updateIntent(db, id: id, intent: trimmed, ifUnchangedFrom: expected)
+                return nil
+            } catch let error as TargetIntentConflictError {
+                return error
+            }
+        }
+        guard let conflict else { return false }
+        if let conflict { throw conflict }
+        return true
+    }
+
     @discardableResult
     func updateDueDate(_ target: Target, to dueDate: String) async -> Bool {
         let id = target.id
@@ -681,6 +701,23 @@ final class TargetsViewModel {
         guard !key.isEmpty else { return nil }
         return try? dbManager.dbPool.read { db in
             try JiraQueries.fetchIssueByKey(db, key: key)
+        }
+    }
+
+    /// The target a jump from outside the list opens (a digest's Open, the
+    /// Inbox). Nil when it was deleted meanwhile or cannot be read;
+    /// `errorMessage` then says which, so the pane is never empty without a
+    /// word.
+    func targetToOpen(_ id: Int) -> Target? {
+        do {
+            guard let target = try dbManager.dbPool.read({ db in try TargetQueries.fetchByID(db, id: id) }) else {
+                errorMessage = "This target no longer exists"
+                return nil
+            }
+            return target
+        } catch {
+            errorMessage = "Couldn't open the target: \(error.localizedDescription)"
+            return nil
         }
     }
 

@@ -287,7 +287,7 @@ func TestChatRun_MountsOnlyWatchtowerAndConnections(t *testing.T) {
 	}
 	rec := t.TempDir()
 	c := NewClient("gpt-5.4", "/tmp/w.db", recordingCodex(t, rec))
-	c.SetMCPArgs([]string{"--chat", "--surface", "main"})
+	c.SetMCPArgs([]string{"--chat", "--surface", "main", "--conversation", "12", "--turn", "t1"})
 	loads := 0
 	c.SetExternalMCPLoader(func() []ai.ExternalMCPServer {
 		loads++
@@ -357,7 +357,9 @@ func assertChatRunServers(t *testing.T, servers map[string]map[string]any) {
 	if len(servers) != 4 || servers["personal"]["enabled"] != false {
 		t.Fatalf("servers = %v, want personal disabled + watchtower + the two connections", servers)
 	}
-	if got := servers["watchtower"]["args"]; strings.Join(toStrings(got), " ") != "mcp --db-path /tmp/w.db --chat --surface main" {
+	// The conversation's number is how the server finds the chat's brainstorm
+	// (TGT-BRIEF-03).
+	if got := servers["watchtower"]["args"]; strings.Join(toStrings(got), " ") != "mcp --db-path /tmp/w.db --chat --surface main --conversation 12 --turn t1" {
 		t.Errorf("watchtower args = %v", got)
 	}
 	// codex cancels an MCP call that needs an approval under

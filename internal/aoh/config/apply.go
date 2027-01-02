@@ -2,11 +2,14 @@ package config
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -97,6 +100,66 @@ type appliedState struct {
 	// (partial or not), on this host, ever. The seed's gate reads it
 	// (Applied); it stays set across later records.
 	Once bool `json:"once,omitempty"`
+	// Applies is the fingerprint of what the build that wrote the state
+	// applies from a record (appliesFingerprint); "" from a build that
+	// kept none.
+	Applies string `json:"applies,omitempty"`
+}
+
+// ranOnce says whether the state records an apply that ran to its end: Once,
+// or the state of a build that kept no Once and marked the record applied.
+func (st appliedState) ranOnce() bool {
+	return st.Once || (st.Sum != "" && !st.Partial)
+}
+
+// appliesFingerprint names what this build applies from a record: every
+// Config table with its natural key, its columns and how their values are
+// mapped to this host (the account declaration, Remap and RemapIf), in
+// sorted table order. A record's hash says nothing about the build that
+// applied it: a build that did not know a table or a column skipped it, and
+// one that did not know a mapping wrote the primary's ids as they came,
+// and each stored the hash all the same; after its update the hash would
+// hide that part until a setting changed on the primary. So the state
+// keeps this beside the hash.
+func appliesFingerprint() string {
+	specs := map[string]journal.TableSpec{}
+	for _, table := range configTables() {
+		specs[table] = journal.Tables[table]
+	}
+	return fingerprintOf(specs)
+}
+
+// fingerprintOf is the fingerprint of specs: the same specs always give the
+// same one (tables and every map in sorted key order, lists in their own
+// order), and a table, column, key, account declaration or remap that
+// differs gives another.
+func fingerprintOf(specs map[string]journal.TableSpec) string {
+	type remapIf struct {
+		Column, When, Is string
+	}
+	type shape struct {
+		Table      string
+		NaturalKey []string
+		Columns    []string
+		Account    *journal.AccountRef
+		Remap      map[string]string
+		RemapIf    []remapIf
+	}
+	shapes := make([]shape, 0, len(specs))
+	for _, table := range slices.Sorted(maps.Keys(specs)) {
+		spec := specs[table]
+		s := shape{Table: table, NaturalKey: spec.NaturalKey, Columns: spec.Columns, Account: spec.Account, Remap: spec.Remap}
+		for _, c := range slices.Sorted(maps.Keys(spec.RemapIf)) {
+			s.RemapIf = append(s.RemapIf, remapIf{Column: c, When: spec.RemapIf[c][0], Is: spec.RemapIf[c][1]})
+		}
+		shapes = append(shapes, s)
+	}
+	// encoding/json writes a map's keys sorted and a struct's fields in
+	// their order, so the text depends on the specs alone. These types
+	// always encode.
+	raw, _ := json.Marshal(shapes)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // Applied says whether the AOH has applied a config record to its end at
@@ -106,7 +169,7 @@ type appliedState struct {
 // tick finishes one. The Applier is its only writer.
 func Applied(hubDir string) (bool, error) {
 	st, err := readState(hubDir)
-	return st.Once || (st.Sum != "" && !st.Partial), err
+	return st.ranOnce(), err
 }
 
 // Unlinked tells the applier, after its last tick, that no primary decides for
@@ -149,7 +212,12 @@ func (a *Applier) Tick(ctx context.Context, t transport.Transport) error {
 	if err != nil {
 		return err
 	}
-	if st.Sum == sum && !st.Partial {
+	// The same record is current only for the build that applied it: one
+	// that knew fewer tables stored the same hash (appliesFingerprint), and
+	// so did one that kept no fingerprint at all.
+	applies := appliesFingerprint()
+	current := st.Sum == sum && st.Applies == applies
+	if current && !st.Partial {
 		a.restart()
 		return nil
 	}
@@ -158,14 +226,15 @@ func (a *Applier) Tick(ctx context.Context, t transport.Transport) error {
 	if retry <= 0 {
 		retry = DefaultPartialRetry
 	}
-	if st.Sum == sum && !a.partialAt.IsZero() && now.Sub(a.partialAt) < retry {
+	if current && !a.partialAt.IsZero() && now.Sub(a.partialAt) < retry {
 		return nil
 	}
-	if st.Sum != sum {
+	if !current {
 		// In progress, before the first write: a crash or an error part-way
 		// leaves this record unfinished, so a later record (even the one
 		// applied before it) is applied in full, never skipped as current.
-		if err := writeState(a.HubDir, appliedState{Sum: sum, Partial: true, Once: st.Once}); err != nil {
+		// An apply that ran to its end before stays recorded (Applied).
+		if err := writeState(a.HubDir, appliedState{Sum: sum, Partial: true, Once: st.ranOnce(), Applies: applies}); err != nil {
 			return err
 		}
 	}
@@ -178,7 +247,7 @@ func (a *Applier) Tick(ctx context.Context, t transport.Transport) error {
 		defer a.restart()
 	}
 	if err = errors.Join(localErr, err); err == nil {
-		err = writeState(a.HubDir, appliedState{Sum: sum, Partial: res.Partial, Once: true})
+		err = writeState(a.HubDir, appliedState{Sum: sum, Partial: res.Partial, Once: true, Applies: applies})
 	}
 	if err != nil {
 		a.partialAt = now // an error backs off like a partial apply
@@ -187,7 +256,7 @@ func (a *Applier) Tick(ctx context.Context, t transport.Transport) error {
 	if res.Partial {
 		a.partialAt = now
 	}
-	if st.Sum != sum || !res.Partial {
+	if !current || !res.Partial {
 		a.logf("aoh config: applied the config record (config changed %t, built-ins changed %t, recipes %d written %d removed, accounts removed %d, partial %t)",
 			res.ConfigChanged || localChanged, res.BuiltinsChanged, res.RecipesWritten, res.RecipesRemoved, res.AccountsRemoved, res.Partial)
 	}
@@ -368,15 +437,21 @@ func (a *Applier) applyTables(ctx context.Context, rec Record) (partial bool, er
 	}
 	for _, table := range configTables() {
 		var p bool
-		switch table {
-		case "prompts":
-			err = applyPrompts(ctx, tx, rec.Tables[table])
-		case "inbox_folders":
+		// A table the record has no rows array for is one its writer did
+		// not know (an older primary): nothing is known about it, so it is
+		// left as it is. Build writes an array for every table it knows,
+		// an empty one for "no rows", which still deletes.
+		rows := rec.Tables[table]
+		switch {
+		case rows == nil:
+		case table == "prompts":
+			err = applyPrompts(ctx, tx, rows)
+		case table == "inbox_folders":
 			p, err = applyFolders(ctx, tx, rec)
-		case "inbox_folder_state", "inbox_folder_routes":
+		case table == "inbox_folder_state", table == "inbox_folder_routes":
 			// applyFolders writes them with the folders.
 		default:
-			p, err = applyRows(ctx, tx, table, rec.Tables[table], resolve)
+			p, err = applyRows(ctx, tx, table, rows, resolve)
 		}
 		if err != nil {
 			return false, err
@@ -478,12 +553,18 @@ func argsOf(r map[string]any, cols []string) []any {
 // applyRows mirrors a plain Config-class table by natural key: rows the
 // record does not hold are deleted, the others updated or inserted. A row
 // naming an account gone here is left out; one naming an account not
-// mapped yet makes the table partial, and then no local row is deleted
-// (its key here is not known yet).
+// mapped yet makes the table partial and waits: the row this host has
+// under its key stays as it is. While partial, a table whose key names an
+// account (journal.KeyNamesAccount) deletes no local row, since the key
+// the waiting row has here is not known yet. A table whose key names none
+// (inbox_rules) still deletes: a key the record does not hold is gone
+// there, so a rule the owner deleted never keeps working here because
+// another rule waits.
 func applyRows(ctx context.Context, tx *sql.Tx, table string, rows []map[string]any, resolve func(string, int64) (int64, error)) (partial bool, err error) {
 	spec := journal.Tables[table]
 	cols, nk := spec.Columns, spec.NaturalKey
 	want := map[string]map[string]any{}
+	waiting := map[string]bool{} // keys of the record's rows that wait for an account
 	order := []string{}
 	for _, r := range rows {
 		if spec.Account != nil {
@@ -491,6 +572,7 @@ func applyRows(ctx context.Context, tx *sql.Tx, table string, rows []map[string]
 			switch {
 			case errors.Is(err, errUnresolved):
 				partial = true
+				waiting[rowKey(r, nk)] = true
 				continue
 			case errors.Is(err, journal.ErrAccountRefGone):
 				continue
@@ -513,9 +595,10 @@ func applyRows(ctx context.Context, tx *sql.Tx, table string, rows []map[string]
 	for _, l := range local {
 		have[rowKey(l, nk)] = l
 	}
-	if !partial {
+	if !partial || !journal.KeyNamesAccount(table) {
 		for _, l := range local {
-			if _, ok := want[rowKey(l, nk)]; ok {
+			k := rowKey(l, nk)
+			if _, ok := want[k]; ok || waiting[k] {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+whereKey(nk), argsOf(l, nk)...); err != nil { //nolint:gosec // G202: table and column names from journal.Tables only
@@ -752,9 +835,12 @@ func applyFolders(ctx context.Context, tx *sql.Tx, rec Record) (partial bool, er
 		}
 		changed = true
 	}
-	routesChanged, partial, err := applyRoutes(ctx, tx, rec.Tables["inbox_folder_routes"])
-	if err != nil {
-		return false, err
+	// A record that names no routes table says nothing about the routes.
+	var routesChanged bool
+	if routes := rec.Tables["inbox_folder_routes"]; routes != nil {
+		if routesChanged, partial, err = applyRoutes(ctx, tx, routes); err != nil {
+			return false, err
+		}
 	}
 	if !changed && !routesChanged {
 		return partial, nil

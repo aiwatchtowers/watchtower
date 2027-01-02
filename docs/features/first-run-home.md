@@ -1,6 +1,6 @@
 # Home
 
-Home is the tab the app opens on: what is still getting ready, then what needs the owner now. Home makes nothing itself: no AI call and no write to the database. Every block reads existing data, and a press goes through the CLI or the tower. Part of [first-run.md](first-run.md). For the owner's view see the [guide page](../guide/features/home.md).
+Home is the tab the app opens on: what is still getting ready, then what needs the owner now. Home makes nothing itself: no AI call and no content. Every block reads existing data, and a press goes through the CLI or the tower, except two marks the app writes itself: Remove on [Not set up](#not-set-up) (`ModuleStateStore`) and a seen Learn card (`LearnCenter`). Part of [first-run.md](first-run.md). For the owner's view see the [guide page](../guide/features/home.md).
 
 Specs: [first run and Home](../superpowers/specs/2026-10-14-first-run-home-design.md), [Home zones](../superpowers/specs/2026-10-19-home-zones-design.md), [Inbox redesign](../superpowers/specs/2026-11-28-inbox-redesign-design.md) §5, [Home with switches](../superpowers/specs/2026-12-06-home-switches-design.md).
 
@@ -8,7 +8,7 @@ Specs: [first run and Home](../superpowers/specs/2026-10-14-first-run-home-desig
 
 - `SidebarDestination.home` is the first root item. It has no feature or source gate, so every install has it.
 - The app starts on it. A first onboarding ends on it (`landOnHome`); a setup run again keeps the current tab.
-- `SidebarDestination.fallbackDestination` returns Home for a tab that is no longer visible. So a stale link to a hidden tab ends on Home.
+- `SidebarDestination.fallbackDestination` returns Home for a tab that is no longer visible, a removed module's included. So a stale link to a hidden tab ends on Home.
 - `AppState.homeDestination` (`App/AppState+Home.swift`) says where a ready feature opens. Briefing, day plan, tracks and ideas open their place in the Inbox (`InboxRoute.forFeature`).
 
 ## Order on the page
@@ -18,7 +18,7 @@ Specs: [first run and Home](../superpowers/specs/2026-10-14-first-run-home-desig
 3. `HomeBackgroundAICard`, while background AI is not allowed. It stays until that changes. It is outside Getting ready, so hiding the zone never hides the card ([background-ai-consent.md](background-ai-consent.md)).
 4. `RecoveryPhraseHomeCard`, one time ([db-encryption.md](db-encryption.md)).
 5. Getting ready.
-6. The grid: Waiting for you, Day, Workbench, Learn, Watchman, Numbers.
+6. The grid: Waiting for you, Day, Workbench, Not set up, Learn, Watchman, Numbers.
 7. Links: Briefing, Day plan, Catch-Up, Digests. **Learn Watchtower** is there only while the Learn block is hidden.
 
 ## `HomeCenter`
@@ -76,8 +76,9 @@ Card text is `EmptyStateCopyTable.featureCard`. It is keyed by feature, because 
 `HomeGridLayout` (`Views/Home/HomeGridLayout.swift`) makes two columns of 3 : 2 from `HomeContent.twoColumnWidth` (900 pt), filling the window.
 
 - **Rows 1–2:** Waiting for you over Workbench on the left, Day on the right. The left column sets the height. Day fills it and scrolls inside, so a long timeline never makes the page longer. Only a left column shorter than Day's floor is stretched: its last block takes the difference.
-- **Row 3:** Learn on the left, Watchman over Numbers on the right, as tall as the taller side. Numbers takes the difference; Watchman never stretches. With Learn hidden: Numbers left, Watchman right.
-- **Narrow:** one column: Waiting, Day, Workbench, Learn, Watchman, Numbers.
+- **Row 3:** Learn on the left, Watchman over Numbers on the right, as tall as the taller side. Numbers takes the difference; Watchman never stretches. With Learn hidden: Numbers left, Watchman right. Without Watchman's block Numbers fills its place.
+- **Between rows 2 and 3**, over the whole width: [Not set up](#not-set-up), while it has a row.
+- **Narrow:** one column: Waiting, Day, Workbench, Not set up, Learn, Watchman, Numbers.
 
 No block uses `maxHeight: .infinity`; the layout gives each one its height. Every block is a `HomeZone`. Watchman's **Turn On** is the only prominent button on the page.
 
@@ -124,9 +125,18 @@ Only the owner's press writes a key. A missing or unknown value reads as the def
 - **Coach suggests:** the newest open proposal. Accept and Decline run `watchtower coach accept|decline <id> --json`. A `stale` or `state_changed` answer reads again and says that the proposal changed ([agent-coach.md](agent-coach.md)).
 - **Failure:** an unreadable ask marks the block failed and the rest still shows, live sessions included.
 
+### Not set up
+
+`HomeModulesCard` (slot `.modules`) lists the modules the owner has not set up; it is there only while `AppState.homeModuleRows` is not nil. The modules themselves: [quiet-start.md](quiet-start.md). Spec: `docs/superpowers/specs/2026-12-30-module-surfaces-design.md`.
+
+- **Which rows** (`HomeModuleRows.make`, pure): `ModuleStateStore.notSetUp` in the table's order, without the modules a Getting ready card or Connect row is about, without those whose next step is a source Getting ready asks for or the background AI card's Allow, and without Watchman while its own block is on the page. Nothing is asked for twice.
+- **Connect your sources** comes first while no source is connected, Getting ready asks for none, a module left on the list reads one and the policy allows one. Slack Live alone does not count as connected. It has no Remove.
+- **Two places** (`HomeModuleRows.places`), then "N more", which unfolds in place; **Show less** or leaving Home folds it (view state, never saved). Without a workbench Watchman takes no place and is only counted.
+- **Height:** folded it takes at most 15% of Home's visible height at the default window size (`testHomeSuggestionsTakeAtMost15Percent`), so a row's failure takes its note's place on one line and is whole in the tooltip.
+
 ### Learn and Watchman
 
-Learn is described in [learn.md](learn.md). `WatchmanHomeRow` shows last night: decisions and how many were unsure, or a quiet night. A failed read says so and never reads as quiet or off. **Turn On** opens the setup of the most recent workbench ([watchman.md](watchman.md)).
+Learn is described in [learn.md](learn.md). Watchman's block is drawn when Watchman was used or has something to show (`HomeModuleRows.showsWatchman`); otherwise it is a row of Not set up. `WatchmanHomeRow` shows last night: decisions and how many were unsure, or a quiet night. A failed read says so and never reads as quiet or off. **Turn On** opens the setup of the most recent workbench ([watchman.md](watchman.md)).
 
 ### Numbers
 
@@ -139,7 +149,7 @@ Learn is described in [learn.md](learn.md). `WatchmanHomeRow` shows last night: 
 
 ### Links
 
-`HomeLinksQueries.read` and `HomeLinksBuilder.links`. A link shows only while its tab is visible and its feature is on (`AppState.homeLinksAllowed`).
+`HomeLinksQueries.read` and `HomeLinksBuilder.links`. A link shows only while its tab is visible, its feature is on and its module is not one that only explains itself (`AppState.homeLinksAllowed`).
 
 ## Tests
 

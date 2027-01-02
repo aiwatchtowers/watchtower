@@ -79,6 +79,18 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(MacLoadShotFixtures.shots)
     }
 
+    /// The Inbox's "Not set up" line alone (mockups inbox-not-set-up-line).
+    func testInboxNotSetUpShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("inbox-not-set-up") })
+    }
+
+    /// The day card and its short brief alone (mockups quiet-start screen 3, short-brief).
+    func testShortBriefShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter {
+            $0.name.hasPrefix("inbox-short-brief-") || $0.name.hasPrefix("inbox-day-card")
+        })
+    }
+
     /// Inbox builder A's shots alone (mockups a-01 … a-11).
     func testInboxBuilderAShotsRender() throws {
         try renderShots(InboxBuilderAShotFixtures.shots)
@@ -92,6 +104,21 @@ final class DesignShotsTests: XCTestCase {
     /// The Inbox's list, card pane and "Inbox ⌄" menu (#2427, mockup §1–§3, §7).
     func testInboxListShotsRender() throws {
         try renderShots(InboxListShotFixtures.shots)
+    }
+
+    /// The Inbox's first setup alone (spec 2026-12-30-inbox-setup-mac).
+    func testInboxSetupShotsRender() throws {
+        try renderShots(InboxSetupShotFixtures.shots)
+    }
+
+    /// "What matters to you" in Tune alone (the same spec).
+    func testInboxTuneSetupShotsRender() throws {
+        try renderShots(InboxTuneSetupShotFixtures.shots)
+    }
+
+    /// Learned Rules with the Inbox section alone (the same spec, J).
+    func testLearnedRulesShotsRender() throws {
+        try renderShots(LearnedRulesShotFixtures.shots)
     }
 
     /// Jira board search and filters alone (spec 2026-12-01 §2).
@@ -112,6 +139,16 @@ final class DesignShotsTests: XCTestCase {
     /// The chat's live line and its helpers alone (spec 2026-12-19-chat-finish §6).
     func testChatHelperShotsRender() throws {
         try renderShots(ChatHelperShotFixtures.shots)
+    }
+
+    /// Modules on Home, in the menu, in Settings and in their tabs alone (mockup quiet-start-modules).
+    func testModulesShotsRender() throws {
+        try renderShots(ModulesShotFixtures.shots)
+    }
+
+    /// The menu's "?", its card and the help panel alone (quiet start mockup §7).
+    func testScreenHelpShotsRender() throws {
+        try renderShots(ScreenHelpShotFixtures.shots)
     }
 
     /// The hand-over sheet with its goal alone (mockup watchman-mode §3).
@@ -318,6 +355,12 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter {
             $0.name.hasPrefix("onboarding-agent-") || $0.name.hasPrefix("onboarding-step-live-")
         })
+    }
+
+    /// Onboarding with nothing chosen (quiet start, screen 15), and the
+    /// Connect scenes that share its view.
+    func testOnboardingNoGoalsShotsRender() throws {
+        try renderShots(OnboardingNoGoalsShotFixtures.shots + ConnectAssistantScreenFixtures.shots)
     }
 
     /// The seven scenes of `docs/design/mockups/harness-opencode` alone.
@@ -570,6 +613,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(TargetMoveSheetShotFixtures.shots)
     }
 
+    /// The New Target sheet and a target's Details with Brainstorm, and the brainstorm chat (quiet start, part 3).
+    func testNewTargetShotsRender() throws {
+        try renderShots(NewTargetShotFixtures.shots)
+    }
+
     /// Needs approval's Approve all header (spec 2026-12-20).
     func testApprovalGroupHeaderShotsRender() throws {
         try renderShots(ApprovalGroupHeaderShotFixtures.shots)
@@ -772,5 +820,32 @@ extension DesignShotsTests {
     /// The auto-cleanup states only (board #1716), for iterating on them.
     func testAutoCleanupShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("auto-cleanup-") })
+    }
+
+    /// The first workbench's explanation (quiet start, screen 5): as it opens,
+    /// from Watchman's Try, and after a create that failed.
+    func testFirstWorkbenchShotsRender() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let app = AppState.isolated()
+        let store = ModuleStateStore(
+            manager: app.featureManager,
+            environment: ModuleStateStore.Environment(
+                featuresRead: { true }, sourcesRead: { true }, inputs: { ReadinessInputs(now: Date()) },
+                policy: { .none }, turnOn: { _ in nil }, restart: {}, open: { _, _ in }))
+        store.start(pool: pool)
+        await store.outputsChanged([])
+        var shots: [DesignShot] = []
+        for state in ["empty", "watchman", "failed"] {
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: "first-workbench-\(UUID().uuidString)"))
+            let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
+            await vm.reload()
+            if state == "watchman" { vm.showFirstWorkbenchExplanation(forWatchman: true) }
+            if state == "failed" { vm.errorMessage = "Could not create the workbench: permission denied: /Users/owner/acme" }
+            shots.append(DesignShot(name: "first-workbench-\(state)", size: NSSize(width: 760, height: 420)) {
+                AnyView(FirstWorkbenchView(vm: vm, modules: store) {}.detailBackground())
+            })
+        }
+        try renderShots(shots)
     }
 }

@@ -485,6 +485,7 @@ final class TargetChatViewModelTests: XCTestCase {
         XCTAssertTrue(prompt.contains("list_messages"))
         XCTAssertTrue(prompt.contains("search_knowledge"))
         XCTAssertTrue(prompt.contains(ChatPromptRules.knowledgeLinkRule), "search hits link via permalink or chunk_anchor")
+        XCTAssertTrue(prompt.contains(ChatPromptRules.inboxSetupLinkRule))
         // The target chat has write tools and Quick Connections: its rule
         // does not call them unavailable.
         XCTAssertTrue(prompt.contains(ChatPromptRules.toolModeSourcesRule))

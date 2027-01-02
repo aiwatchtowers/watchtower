@@ -19,7 +19,7 @@ private enum FeatureManagerApplyError: LocalizedError {
 /// Features tab — the Feature Manager (on/off toggles + cascade dialog) on
 /// top, the pointer to Automations → Built in (Briefing and Day Plan moved
 /// there in C2; Tracks, Ideas and Reaction commands in C3, the ideas
-/// interval with them), then the Digest tuning while Slack Digests is on,
+/// interval with them), the removed modules, then the Digest tuning while Slack Digests is on,
 /// plus the pointer to the Notifications rail item. Save runs the ordinary config.yaml save AND replays any
 /// staged Feature Manager changes through the CLI, restarting the daemon
 /// once — see `ConfigSaveBar.extraSave`.
@@ -34,6 +34,7 @@ struct FeaturesSettings: View {
                 appState.navigateToAutomations()
                 appState.bringMainWindowForward()
             }
+            RemovedModulesSection(modules: appState.modules)
             if slackDigestsEnabled {
                 digestSection
             }
@@ -131,6 +132,25 @@ struct BuiltinFeaturesPointer: View {
                 Button("Open Automations", action: onOpen)
                     .buttonStyle(.kitSecondary)
                     .controlSize(.small)
+            }
+        }
+    }
+}
+
+/// Settings → Features' list of the modules the owner removed, tabs or not;
+/// absent while there are none. Bring Back opens nothing.
+struct RemovedModulesSection: View {
+    static let title = "Removed modules"
+
+    let modules: ModuleStateStore
+
+    var body: some View {
+        let removed = modules.removed
+        if !removed.isEmpty {
+            Section(Self.title) {
+                ForEach(removed) { row in
+                    ModuleRemovedView(row: row, store: modules, place: .settings)
+                }
             }
         }
     }

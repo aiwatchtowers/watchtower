@@ -29,6 +29,13 @@ struct ChatMessage: Identifiable, Equatable {
 @MainActor
 @Observable
 final class ChatViewModel {
+    /// The app's two chats over one client: the work chat (the Chats tab, ⌘/) and the help chat (quiet start spec §4.1).
+    /// Each keeps what it remembers between launches under its own keys, so neither discards the other's unsent new chat.
+    /// Help has no right panel: its answers' sources show over its feed, and what needs the room opens in Chats
+    /// (`onOpenInChats`). It has one box, which goes along from chat to chat (`moveBox`).
+    enum Role { case work, help }
+
+    let role: Role
     @ObservationIgnored let client: any ChatClient
     let list: ChatListModel
     /// The conversation on screen (nil id: the landing or a project page, whose first send creates one).
@@ -128,8 +135,11 @@ final class ChatViewModel {
             }
         }
     }
-    private var inspectorOpenKey: String { Self.inspectorOpenKey(dbPool) }
-    private static func inspectorOpenKey(_ pool: DatabasePool) -> String { "chat.inspectorOpen.\(pool.path)" }
+    private var inspectorOpenKey: String { Self.savedKey("inspectorOpen", role: role, dbPool) }
+    /// The key of something this model remembers between launches: per workspace, and never the other model's.
+    static func savedKey(_ name: String, role: Role, _ pool: DatabasePool) -> String {
+        "chat.\(role == .help ? "help." : "")\(name).\(pool.path)"
+    }
     /// What the Artifacts tab shows in each chat (memory only); none is the list.
     private var artifactsPlaces: [Int64: ChatArtifactsPlace] = [:]
     /// The artifacts of the chat on screen.
@@ -160,35 +170,61 @@ final class ChatViewModel {
     /// discarded (deleted only while untouched) when the landing leaves it. Kept per workspace, so one abandoned by
     /// quitting goes at the next launch.
     private(set) var landingDraftID: Int64? {
+        didSet { if savedLandingDraft?.id != landingDraftID { savedLandingDraft = nil } }
+    }
+    /// `landingDraftID` as it is saved; nil until the database told when the chat was created (`saveLandingDraft`).
+    @ObservationIgnored private var savedLandingDraft: SavedChat? {
         didSet {
-            if let landingDraftID {
-                defaults.set(Int(landingDraftID), forKey: landingDraftKey)
+            if let savedLandingDraft {
+                defaults.set(savedLandingDraft.defaultsValue, forKey: landingDraftKey)
             } else {
                 defaults.removeObject(forKey: landingDraftKey)
             }
         }
     }
+    /// Landing drafts left before they were saved.
+    @ObservationIgnored private var draftsLeftUnsaved: Set<Int64> = []
     @ObservationIgnored private var makingLandingDraft = false
     @ObservationIgnored private var engineCalls: [Task<Void, Never>] = []
     @ObservationIgnored private var turnIDLoad: Task<Void, Never>?
     @ObservationIgnored private let defaults: UserDefaults
-    private var landingDraftKey: String { "chat.landingDraft.engine.\(dbPool.path)" }
+    private var landingDraftKey: String { Self.savedKey("landingDraft.engine", role: role, dbPool) }
     /// Draft chats left behind whose discard the engine has not answered yet (kept per workspace, so neither a
-    /// quit nor a crash leaves an empty chat): sent again on every `.connected` and at the next start.
-    private(set) var draftsToDiscard: Set<Int64> {
-        get { Set((defaults.array(forKey: draftsToDiscardKey) as? [Int] ?? []).map(Int64.init)) }
+    /// quit nor a crash leaves an empty chat): sent again on every `.connected` and at the next start, each only while
+    /// it is still the same chat.
+    private(set) var draftsToDiscard: Set<SavedChat> {
+        get { Set((defaults.array(forKey: draftsToDiscardKey) ?? []).compactMap(SavedChat.init(defaultsValue:))) }
         set {
             if newValue.isEmpty {
                 defaults.removeObject(forKey: draftsToDiscardKey)
             } else {
-                defaults.set(newValue.sorted().map(Int.init), forKey: draftsToDiscardKey)
+                defaults.set(newValue.map(\.defaultsValue), forKey: draftsToDiscardKey)
             }
         }
     }
-    private var draftsToDiscardKey: String { "chat.landingDraftsToDiscard.engine.\(dbPool.path)" }
+    private var draftsToDiscardKey: String { Self.savedKey("landingDraftsToDiscard.engine", role: role, dbPool) }
     /// The latest discard pass; the next one starts after it, so passes never overlap and none is skipped.
     @ObservationIgnored private var discardFlush: Task<Void, Never>?
     @ObservationIgnored private var reachabilityWatch: Task<Void, Never>?
+
+    // MARK: Between Chats and help
+
+    /// What help does not show itself.
+    enum OpenInChats {
+        /// An artifact, on `version` when an edit card opened it.
+        case artifact(key: String, version: Int?)
+        /// The browser of the chat whose agent asks for a sign-in.
+        case browser(AgentAction)
+    }
+
+    /// Help's way to show something in Chats; nil for the work chat.
+    @ObservationIgnored var onOpenInChats: ((OpenInChats) -> Void)?
+    /// A chat came on screen by a pick or a link, also the one that was there.
+    @ObservationIgnored var onSelected: ((Int64) -> Void)?
+    /// The guide sections of the ready questions, shared by both models.
+    @ObservationIgnored var guides: HelpGuideLinks?
+    /// A chat opened from another tab: entering Chats leaves it on screen, however old it is.
+    @ObservationIgnored private var openedFromElsewhere: Int64?
 
     /// The reply whose actions "Review actions" shows, and those actions' ids.
     private(set) var reviewedMessageID: Int64?
@@ -211,8 +247,11 @@ final class ChatViewModel {
         cliRunner: CLIRunnerProtocol? = nil,
         preferredProviderSource: (() -> AIProvider)? = nil,
         clock: any ChatUIClock = ContinuousChatUIClock(),
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        role: Role = .work,
+        sharedList: ChatListModel? = nil
     ) {
+        self.role = role
         self.client = client
         self.defaults = defaults
         self.dbPool = dbPool
@@ -220,7 +259,7 @@ final class ChatViewModel {
         self.uiClock = clock
         self.configuredPreferred = provider
         self.preferredProviderSource = preferredProviderSource
-        list = ChatListModel(client: client, clock: clock)
+        list = sharedList ?? ChatListModel(client: client, clock: clock)
         let conversation = ChatConversationModel(client: client, conversationID: nil, clock: clock)
         self.conversation = conversation
         let composer = ChatComposerModel(conversation: conversation)
@@ -231,7 +270,7 @@ final class ChatViewModel {
         actionFeed = AgentActionFeed(dbPool: dbPool, cliRunner: cliRunner)
         artifactWriter = ChatArtifactWriter(client: client)
         artifactList = ChatArtifactListModel(db: dbPool)
-        isInspectorOpen = defaults.bool(forKey: Self.inspectorOpenKey(dbPool))
+        isInspectorOpen = role == .work && defaults.bool(forKey: Self.savedKey("inspectorOpen", role: role, dbPool))
         owner.vm = self
         routing.configuredPreferred = preferredProvider.rawValue
         routing.catalog = routingCatalog(status: nil, statusError: nil)
@@ -241,7 +280,9 @@ final class ChatViewModel {
             MainActor.assumeIsolated { self?.registryReplaced() }
         }])
         wire(conversation)
-        list.onDeleted = { [weak self] id in self?.dropEdits(conversationID: id) }
+        followStartedTurns(composer)
+        // A shared list tells its first model; help has no artifact edits.
+        if sharedList == nil { list.onDeleted = { [weak self] id in self?.dropEdits(conversationID: id) } }
         actionFeed.onRowsChanged = { [weak self] in self?.feedChanged() }
     }
 
@@ -309,13 +350,12 @@ final class ChatViewModel {
     func start() {
         list.start()
         conversation.start()
-        // A landing draft abandoned by quitting: gone, unless a message or a file was added since.
         // A landing draft left by a quit or a crash: discarded first (the engine deletes it only while it has no
-        // message and no attachment); its id is dropped only once the engine answered.
-        if let stale = defaults.object(forKey: landingDraftKey) as? Int {
-            defaults.removeObject(forKey: landingDraftKey)
-            draftsToDiscard.insert(Int64(stale))
-        }
+        // message and no attachment); it is dropped only once the engine answered. The bare ids an earlier version saved
+        // are dropped, from both keys: their chats stay.
+        draftsToDiscard = draftsToDiscard
+        if let left = SavedChat(defaultsValue: defaults.object(forKey: landingDraftKey)) { draftsToDiscard.insert(left) }
+        defaults.removeObject(forKey: landingDraftKey)
         let reachability = client.reachability
         reachabilityWatch?.cancel()
         reachabilityWatch = Task { [weak self] in
@@ -343,8 +383,33 @@ final class ChatViewModel {
         composer.projectID = landingProjectID
         composer.routing = routing.request
         guard let id = await composer.prepareConversation() else { return }
-        landingDraftID = id
+        landingMade(draft: id)
         warm(id)
+    }
+
+    private func landingMade(draft id: Int64) {
+        landingDraftID = id
+        engineCalls.append(Task { [weak self] in await self?.saveLandingDraft(id) })
+    }
+
+    /// Saves the landing's new draft with when it was created. One that cannot be read now is read again when the landing
+    /// leaves it; failing that too, it is never discarded, only left empty.
+    private func saveLandingDraft(_ id: Int64) async {
+        let saved: SavedChat?
+        do {
+            saved = try await dbPool.read { try SavedChat.read($0, id: id) }
+        } catch {
+            NSLog("[Watchtower] the new chat's draft was not saved: %@", error.localizedDescription)
+            return
+        }
+        let wasLeft = draftsLeftUnsaved.remove(id) != nil
+        guard let saved else { return }
+        if landingDraftID == id {
+            savedLandingDraft = saved
+        } else if wasLeft {
+            draftsToDiscard.insert(saved)
+            await flushDiscards()
+        }
     }
 
     private func warm(_ id: Int64) {
@@ -355,13 +420,19 @@ final class ChatViewModel {
     /// The landing's draft chat, left without a send: discarded by the engine while it is untouched.
     private func discardLandingDraft(except keep: Int64? = nil) {
         guard let draft = landingDraftID, draft != keep else { return }
-        draftsToDiscard.insert(draft)
+        if let savedLandingDraft {
+            draftsToDiscard.insert(savedLandingDraft)
+        } else {
+            draftsLeftUnsaved.insert(draft)
+            engineCalls.append(Task { [weak self] in await self?.saveLandingDraft(draft) })
+        }
         landingDraftID = nil
         engineCalls.append(Task { [weak self] in await self?.flushDiscards() })
     }
 
-    /// Sends every pending discard; an id leaves the list once the engine answered it (applied, or the chat is
-    /// gone already). A lost connection keeps it for the next `.connected`. A pass already under way is awaited
+    /// Sends every pending discard; a chat leaves the list once the engine answered it (applied, or the chat is
+    /// gone already), or the database has another chat or none under its id. A lost connection, or a database that
+    /// cannot be read now, keeps it for the next `.connected`. A pass already under way is awaited
     /// first, then this one runs over what is still pending: returning means every earlier pass has finished.
     func flushDiscards() async {
         let previous = discardFlush
@@ -374,10 +445,15 @@ final class ChatViewModel {
     }
 
     private func sendDiscards() async {
-        for id in draftsToDiscard.sorted() {
-            switch try? await client.send(.manage(conversationID: id, op: .discard, title: nil, projectID: nil)) {
+        for draft in draftsToDiscard.sorted(by: { $0.id < $1.id }) {
+            guard let isCurrent = try? await dbPool.read({ try draft.isCurrent($0) }) else { continue }
+            guard isCurrent else {
+                draftsToDiscard.remove(draft)
+                continue
+            }
+            switch try? await client.send(.manage(conversationID: draft.id, op: .discard, title: nil, projectID: nil)) {
             case .applied?, .refused("not_found", _)?:
-                draftsToDiscard.remove(id)
+                draftsToDiscard.remove(draft)
             case .refused?, nil:
                 continue
             }
@@ -403,6 +479,7 @@ final class ChatViewModel {
 
     /// Shows `id`; the composer's draft of the chat left behind is kept for it.
     func select(conversationID id: Int64) {
+        defer { onSelected?(id) }
         discardLandingDraft(except: id)
         openProjectID = nil
         isOnLanding = false
@@ -410,6 +487,12 @@ final class ChatViewModel {
         guard id != conversationID else { return }
         show(id)
         warm(id)
+    }
+
+    /// `select` from another tab, which goes to Chats next.
+    func selectFromElsewhere(conversationID id: Int64) {
+        openedFromElsewhere = id
+        select(conversationID: id)
     }
 
     /// A new chat now (the Inbox's Discuss): created by the engine, then shown.
@@ -480,11 +563,16 @@ final class ChatViewModel {
 
     /// Entering the Chat tab (owner decision 2026-09-28): reopen the last conversation when `ChatLandingPolicy` says
     /// so, otherwise the landing. An open project page, and a landing with unsent input, stay.
-    func enterTab(rememberedConversationID: Int64?, lastViewedAt: Date?, now: Date) {
+    /// `rememberedCreatedAt` is when the remembered chat was created, if that was saved.
+    func enterTab(rememberedConversationID: Int64?, rememberedCreatedAt: Double? = nil, lastViewedAt: Date?, now: Date) {
+        defer { openedFromElsewhere = nil }
+        if let opened = openedFromElsewhere, isShowing(conversationID: opened) { return }
         guard openProjectID == nil else { return }
         let unsent = hasUnsentInput
         if isOnLanding, unsent { return }
-        let id = conversationID ?? rememberedConversationID
+        let id = conversationID ?? rememberedConversationID.flatMap {
+            isRemembered($0, createdAt: rememberedCreatedAt, viewedAt: lastViewedAt) ? $0 : nil
+        }
         let viewedAt = id == rememberedConversationID ? lastViewedAt : nil
         let last = id.flatMap { id in
             list.store.list?.conversations.first { $0.id == id }.map {
@@ -497,11 +585,27 @@ final class ChatViewModel {
         }
     }
 
+    /// Whether chat `id` is still the remembered one: another database at this path has another chat under that id. Without
+    /// a saved creation time (an earlier version's note) it must at least be older than its last view, which no chat made
+    /// after Start fresh is. One that cannot be read is not opened.
+    private func isRemembered(_ id: Int64, createdAt: Double?, viewedAt: Date?) -> Bool {
+        guard let chat = try? dbPool.read({ try SavedChat.read($0, id: id) }) else { return false }
+        if let createdAt { return chat.createdAt == createdAt }
+        return viewedAt.map { chat.createdAt <= $0.timeIntervalSince1970 } ?? false
+    }
+
+    /// The chat on screen, to be remembered with when it was created; nil on the landing, or when it cannot be read.
+    func shownChat() async -> SavedChat? {
+        guard !isOnLanding, let id = conversationID else { return nil }
+        return try? await dbPool.read { try SavedChat.read($0, id: id) }
+    }
+
     /// The ⌘/ popup opens over this chat: outside any project, then the tab's resume decision.
-    func enterHelpPopup(rememberedConversationID: Int64?, lastViewedAt: Date?, now: Date) {
+    func enterHelpPopup(rememberedConversationID: Int64?, rememberedCreatedAt: Double? = nil, lastViewedAt: Date?, now: Date) {
         if isOnLanding, landingProjectID != nil { showLanding(inProject: nil) }
         guard conversationID == nil else { return }
-        enterTab(rememberedConversationID: rememberedConversationID, lastViewedAt: lastViewedAt, now: now)
+        enterTab(rememberedConversationID: rememberedConversationID, rememberedCreatedAt: rememberedCreatedAt,
+                 lastViewedAt: lastViewedAt, now: now)
     }
 
     /// A conversation was deleted or archived: stop showing it (the landing takes its place).
@@ -530,6 +634,41 @@ final class ChatViewModel {
         let before = conversation
         let sent = await composer.send(screenContext: screen?.block)
         guard sent else { return }
+        sendApplied(wasLanding: wasLanding, before: before)
+    }
+
+    /// Sends a question asked outside the chat (the "?" card) as its own message; the box stays as it is. One that does
+    /// not go joins the box. `guide`: a ready question's section, offered under its reply when the provider could not
+    /// answer (`guideSection(under:)`).
+    func ask(_ question: String, guide: GuideSection?, screen: ScreenContext?) async {
+        // Its answer is in the feed.
+        closeHelper()
+        if role == .help { sourcesPanel = nil }
+        // An expanded right panel covers the chat in Chats: neither the answer nor an unsent question would be seen.
+        wantsExpandedInspector = false
+        let key = UUID().uuidString
+        if let guide { guides?.expect(guide, key: key) }
+        let wasLanding = isOnLanding
+        if conversationID == nil { composer.routing = routing.request }
+        let before = conversation
+        if await composer.ask(question, screenContext: screen?.block, clientKey: key) {
+            sendApplied(wasLanding: wasLanding, before: before)
+        } else if wasLanding, before === conversation, landingDraftID == nil, !composer.isSending, composer.queued.isEmpty,
+                  let id = conversationID {
+            // A chat made for a question that did not go is a new chat's draft like any other.
+            landingMade(draft: id)
+        }
+    }
+
+    /// Chat `id` as this model shows it, ahead of the list: when it saw its last message, and whether an answer runs or
+    /// is about to (a send on its way, a turn the feed does not show yet). Nil while another chat is on screen.
+    func activity(in id: Int64) -> (lastMessageAt: Date?, isAnswering: Bool)? {
+        guard isShowing(conversationID: id) else { return nil }
+        return (conversation.messages.last?.createdAt, isBusy || composer.awaitsStartedReply)
+    }
+
+    /// The engine took a message. `before`: the conversation it was sent in.
+    private func sendApplied(wasLanding: Bool, before: ChatConversationModel) {
         if conversationID == landingDraftID { landingDraftID = nil }
         if wasLanding, before === conversation, let id = conversationID {
             // The landing's first send made the chat: it is the one on screen now.
@@ -540,6 +679,14 @@ final class ChatViewModel {
             readArtifactList()
             onConversationCreated?(id)
         }
+    }
+
+    /// The guide section offered under `reply`: it answers a ready question of this launch, and its provider is not
+    /// signed in or did not start.
+    func guideSection(under reply: ChatFeed.Message) -> GuideSection? {
+        guard reply.status == ChatMessageStatus.error, ["auth", "provider_unavailable"].contains(reply.errorCode),
+              let index = conversation.messages.firstIndex(where: { $0.id == reply.id }) else { return nil }
+        return conversation.messages[..<index].last { $0.role == "user" }.flatMap { guides?.section(ofMessage: $0.id) }
     }
 
     /// The chat on screen was made by the landing's first send (the panel selects it).
@@ -674,6 +821,10 @@ final class ChatViewModel {
     /// version, or on `version` (an edit card's). An open edit is only brought forward. The running answer opens nothing
     /// over it.
     func openArtifact(key: String, version: Int? = nil) {
+        if let onOpenInChats {
+            onOpenInChats(.artifact(key: key, version: version))
+            return
+        }
         placeArtifact(key: key, version: version)
         guard let conversationID, let answer = runningAnswer else { return }
         var choice = artifactChoice() ?? ArtifactAnswerChoice(answer: answer)
@@ -859,7 +1010,7 @@ final class ChatViewModel {
 
     /// The tab on screen; nil with the panel closed.
     var inspectorMode: ChatInspectorMode? {
-        guard isChatOnScreen else { return nil }
+        guard isChatOnScreen, role == .work else { return nil }
         let browser = browserPanel
         let showsBrowser = browser?.isOpen == true && browser?.isInFront == true
         return ChatInspectorPolicy.visibleMode(isOpen: isInspectorOpen || showsBrowser,
@@ -874,6 +1025,7 @@ final class ChatViewModel {
 
     /// Opens the right panel on a tab: the one way to bring a tab forward.
     func showInspector(_ mode: ChatInspectorMode) {
+        guard role == .work else { return }
         if mode == .browser {
             browserPanel?.open()
             return
@@ -887,9 +1039,9 @@ final class ChatViewModel {
         }
     }
 
-    /// The agent browser of the chat on screen; nil on the landing and on a project's page.
+    /// The agent browser of the chat on screen; nil on the landing, on a project's page and in help.
     var browserPanel: BrowserPanelModel? {
-        guard !isOnLanding, openProjectID == nil, let conversationID else { return nil }
+        guard role == .work, !isOnLanding, openProjectID == nil, let conversationID else { return nil }
         let panel = browserPanels.model(for: .chat(conversationID))
         panel?.answer = { [weak self] ref, end in
             guard let self else { return "the chat was closed" }
@@ -918,6 +1070,18 @@ final class ChatViewModel {
         guard !sources.isEmpty else { return }
         sourcesPanel = ChatSourcesSelection(messageID: messageID, sources: sources)
         showInspector(.sources)
+    }
+
+    /// Help lists an answer's sources over its feed.
+    var showsSourcesOverFeed: Bool { role == .help && sourcesPanel != nil }
+
+    /// The panels' Esc and Close: the sources over the feed, else the open helper or the live steps. False when nothing
+    /// was open.
+    @discardableResult
+    func closeTopmost() -> Bool {
+        guard showsSourcesOverFeed else { return closeHelperOrSteps() }
+        sourcesPanel = nil
+        return true
     }
 
     /// Hides the right panel and ends nothing: the browser goes on, an open edit is kept. A still-streaming turn does not
@@ -980,7 +1144,7 @@ final class ChatViewModel {
         if readsRows, let id = conversationID { keptEdits.recheckFailedSaves(conversationID: id) }
         if let reply {
             // Never over an open edit, also one behind "See v5": the owner is at work in that panel.
-            if artifactPanel?.isEditing != true, choice?.keepsOpened != true,
+            if role == .work, artifactPanel?.isEditing != true, choice?.keepsOpened != true,
                let key = ArtifactPanelModel.keyToAutoOpen(drafts: reply.drafts, currentKey: artifactPanel?.key,
                                                           dismissedKeys: choice?.dismissed ?? []) {
                 placeArtifact(key: key)
@@ -1148,7 +1312,9 @@ final class ChatViewModel {
     /// A queued message of chat `id` that came back after the chat was left: into its field when it is on screen
     /// again, else ahead of its kept draft.
     private func keep(_ returned: ChatComposerDraft, for id: Int64) {
-        if conversationID == id {
+        if role == .help {
+            composer.absorb(returned.forAnotherChat)
+        } else if conversationID == id {
             composer.absorb(returned)
         } else {
             drafts[id] = returned.followed(by: drafts[id] ?? ChatComposerDraft())
@@ -1158,10 +1324,65 @@ final class ChatViewModel {
     /// A Send of chat `id` applied after the chat was left: out of its field when it is on screen again, else out of
     /// its kept draft (its files are the engine's now; what was typed after it stays).
     private func dropApplied(_ sent: ChatComposerDraft, for id: Int64) {
-        if conversationID == id {
-            composer.dropApplied(sent)
-        } else if let kept = drafts[id] {
+        if role == .help || conversationID == id { composer.dropApplied(sent) }
+        if conversationID != id, let kept = drafts[id] {
             drafts[id] = kept.removing(sent)
+        }
+    }
+
+    /// Help shows chat `id` (nil: a new one). Its box, with the messages still queued, goes along: the owner sees one
+    /// help box, whichever chat it sends to. Files belong to the chat they were attached in and stay in its box: in
+    /// `chats`, where the owner finds that chat, else here for when help shows it again.
+    func moveBox(to id: Int64?, filesTo chats: ChatViewModel? = nil) {
+        if let id { guard !isShowing(conversationID: id) else { return } } else if isOnLanding { return }
+        let (left, old) = (composer, conversationID)
+        left.leave()
+        let box = left.keptDraft
+        var files = drafts
+        if let old, !box.attachments.isEmpty, old != landingDraftID {
+            let draft = ChatComposerDraft(attachments: box.attachments)
+            if let chats { chats.receive(draft, for: old) } else { files[old] = draft }
+        }
+        if let id { select(conversationID: id) } else { showLanding() }
+        if let id { files[id] = nil }
+        (drafts, landingDraftText) = (files, "")
+        composer.absorb(box.forAnotherChat)
+    }
+
+    /// Help's chat goes on screen in `chats`: what was not sent goes into its box there, after the text in it.
+    func handOver(to chats: ChatViewModel) {
+        guard let id = conversationID else { return }
+        let left = composer
+        left.leave()
+        let box = left.keptDraft
+        // A Send on its way is taken out of that box once applied, from its beginning.
+        let isSending = left.isSending
+        left.dropApplied(box)
+        show(id)
+        drafts[id] = nil
+        left.onLateReturn = { [weak chats] returned in chats?.receive(returned, for: id) }
+        left.onLateApplied = { [weak chats] sent in chats?.dropApplied(sent, for: id) }
+        chats.receive(box, for: id, ahead: isSending)
+    }
+
+    private func receive(_ box: ChatComposerDraft, for id: Int64, ahead: Bool = false) {
+        guard !box.isEmpty else { return }
+        if conversationID == id {
+            if ahead { composer.absorb(box) } else { composer.append(box) }
+        } else {
+            let kept = drafts[id] ?? ChatComposerDraft()
+            drafts[id] = ahead ? box.followed(by: kept) : kept.followed(by: box)
+        }
+    }
+
+    /// The ready questions' turns are told to `guides`. A queued message that goes on the landing (it waited for the feed
+    /// of the landing's draft chat) makes that chat the one on screen, as a Send does.
+    private func followStartedTurns(_ composer: ChatComposerModel) {
+        composer.onTurnStarted = { [weak self, weak composer] key, turn in
+            guard let self else { return }
+            guides?.started(key, messageID: turn.userMessageID)
+            guard isOnLanding, let composer, composer === self.composer, composer.queued.first?.isSending == true else { return }
+            sendApplied(wasLanding: true, before: conversation)
         }
     }
 
@@ -1182,8 +1403,11 @@ final class ChatViewModel {
         composerDraftKey = id.map(String.init) ?? "new.\(landingDrafts)"
         conversation.stop()
         let next = ChatConversationModel(client: client, conversationID: id, clock: uiClock)
+        // Known already: a question asked before the new stream's first state is not sent into a chat out of reach.
+        next.reachability = conversation.reachability
         conversation = next
         composer = ChatComposerModel(conversation: next)
+        followStartedTurns(composer)
         if let id {
             composer.absorb(drafts[id] ?? ChatComposerDraft())
         } else {
@@ -1295,6 +1519,16 @@ extension ChatViewModel {
     }
 
     private struct HelperReadRefused: Error {}
+}
+
+private extension ChatComposerDraft {
+    /// What another chat can take: files are attached to their own chat, and a send's key names a turn there.
+    var forAnotherChat: Self {
+        var draft = self
+        draft.attachments = []
+        draft.clientKey = nil
+        return draft
+    }
 }
 
 /// The routing model's way back to the chat's current composer and refresh, without a strong cycle.

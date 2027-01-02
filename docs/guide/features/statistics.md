@@ -10,7 +10,7 @@ Most of the AI bill and most of the noise come from a few channels: bot feeds, h
 
 **Everything is computed from synced Slack messages.** The three sub-tabs are **Channels**, **Users** and **Activity**. They read the local database and need no AI, so they fill as soon as Slack has synced. Channels with fewer than 5 messages and users with no messages are hidden, and a footer says how many.
 
-**Mute for AI is the real lever.** A muted channel is skipped by channel digests, and so by everything built on them (tracks, rollups, people cards, ideas). Its digests are also left out of the briefing. A muted user is treated as a bot when digests are written, so their messages are not read.
+**Mute for AI is the real lever.** To leave a channel out, press the speaker button (**Mute for AI**) on its row in **Channels**; press it again to bring the channel back. A muted channel is skipped by channel digests, and so by everything built on them (tracks, rollups, people cards, ideas). Its digests are also left out of the briefing. A muted user is treated as a bot when digests are written, so their messages are not read.
 
 **Stop syncing keeps only what matters to you.** From the next Slack sync on, Watchtower stores no new messages from the channel, except messages that mention you, so those still reach your Inbox. Messages stored before stay. The channel is also muted for AI, unless it already was. When Live Slack is on, the assistant in **Chats** reads such a channel through it; see [sources and accounts](../concepts/sources-and-accounts.md).
 
@@ -86,7 +86,7 @@ action: nav:statistics
 
 ## When it's empty or wrong
 
-- **"No activity yet"** means no Slack messages are synced. Connect Slack and wait for the first sync; see [sources and accounts](../concepts/sources-and-accounts.md).
+- **"No activity yet"** means no Slack messages are synced. Connect Slack (a tab you never used offers **Try** for it) and wait for the first sync; see [sources and accounts](../concepts/sources-and-accounts.md).
 - **A channel I expected is hidden.** It has fewer than 5 messages; the footer counts them.
 - **A muted channel still has old digests.** Muting stops new analysis only. Existing digests and tracks stay until dismissed.
 - **A channel I stopped syncing still gets new messages.** They mention you. Those are always stored, so they reach your Inbox.

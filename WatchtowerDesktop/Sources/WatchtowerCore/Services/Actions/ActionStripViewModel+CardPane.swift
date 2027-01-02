@@ -10,8 +10,8 @@ import WatchtowerInterface
 ///   row the current filter does not list but another does switches the
 ///   list to that filter (All first) and shows its card;
 /// - a row no filter lists (it left the feed, or its ref row closed) shows
-///   "This card is gone" (`selectedCardGone`), and the selection stays until
-///   the owner picks again; a row this Mac's own press or move took away
+///   "This card is no longer in the Inbox" (`selectedCardGone`), and the
+///   selection stays until the owner picks again; a row this Mac's own press or move took away
 ///   opens the next waiting row instead;
 /// - `listPanelHidden` hides the list (the gone pane then offers Show List).
 extension ActionStripViewModel {
@@ -32,8 +32,8 @@ extension ActionStripViewModel {
     }
 
     /// A row is selected that no filter lists any more: its card (or its
-    /// ref row) left the feed, handled on another device or closed by its
-    /// automation. A row only filtered away is shown under another filter
+    /// ref row) left the feed, handled on another device, closed by its
+    /// automation or removed when the Inbox was cleared. A row only filtered away is shown under another filter
     /// instead (`keepsOwnersSelection`).
     package var selectedCardGone: Bool {
         guard let id = selectedEntryID, towerFeed != nil, !isListed(entryID: id) else { return false }
@@ -43,7 +43,7 @@ extension ActionStripViewModel {
     /// The owner's selected row is not listed in this filter. A feed never
     /// changes the owner's filter: while another filter lists the row its
     /// card stays in the pane (`paneEntry`, no row highlighted); once none
-    /// does, "This card is gone". Never when a press or move made here took
+    /// does, the gone line. Never when a press or move made here took
     /// it away (the next waiting row opens).
     func keepsOwnersSelection() -> Bool {
         // This Mac's own move, or own press that landed: the next row opens,
@@ -64,6 +64,56 @@ extension ActionStripViewModel {
         return true
     }
 
+    /// The owner's selected message changed places with the folded group: a
+    /// rule or a new message folded it, or let it go. Its row there is
+    /// selected, with no read mark, so the pane never calls an open message
+    /// gone (INBOX-10). A folded row newer ones pushed past the feed's limit
+    /// is asked for again; the read that brings it shows it.
+    func followsFoldedMessage() -> Bool {
+        guard let id = selectedEntryID, selectionIsOwners, !pressedEntryIDs.contains(id), let towerFeed,
+              let last = lastSelectedEntry, last.id == id, let key = last.refKey, filterListing(id) == nil else { return false }
+        let wasFolded = last.cardID == Self.foldedCardID
+        // Only the cards that hold the open message: each is looked up in every filter.
+        let places = towerFeed.cards.filter { card in
+            (card.group == .folded) != wasFolded
+                && card.refFacts.contains { $0.open && InboxRefRowModel.key($0) == key }
+        }
+        if places.contains(where: { follow(key, to: $0) }) {
+            if !wasFolded { foldedOpen = true }
+            selectionIsOwners = true
+            return true
+        }
+        if wasFolded, let oldest = listModel?.folded?.entries.last?.stamp, let stamp = last.stamp, stamp <= oldest {
+            showMoreFolded()
+        }
+        return false
+    }
+
+    /// Selects message `key` on `card`: its own row, past "▸ N more threads"
+    /// too, or the message in the Messages list, whose card is one row.
+    private func follow(_ key: String, to card: Card) -> Bool {
+        let row = "\(card.id)#\(key)"
+        if !isShownSomewhere(row), card.legacy?.kind != .messages || card.group == .folded {
+            expandedThreadFolds.insert(card.id)
+        }
+        if isShownSomewhere(row) {
+            _ = showListEntry(row)
+            return true
+        }
+        guard card.legacy?.kind == .messages, isShownSomewhere(card.id),
+              let message = feed.messages.first(where: { "\(InboxRef.Kind.inboxItem.rawValue):\($0.item.id)" == key }) else { return false }
+        _ = showListEntry(card.id)
+        selection = .message(message.item.id)
+        return true
+    }
+
+    private func isShownSomewhere(_ id: String) -> Bool {
+        isListed(entryID: id) || filterListing(id) != nil
+    }
+
+    /// Go's id of "Folded by your rules" (`inboxfeed.FoldedCardID`).
+    nonisolated static let foldedCardID = "legacy:folded"
+
     /// The first other filter whose list has row `id` (All, Needs approval,
     /// Waiting for me, then each owner folder) and the row as it lists it;
     /// nil when none does. Cached per feed, filter, folds and row.
@@ -77,7 +127,7 @@ extension ActionStripViewModel {
         for filter in [InboxListFilter.all, .needsApproval, .waitingForMe] + folders where filter != listFilter {
             let model = InboxListModel(feed: towerFeed, filter: filter, platform: .mac, hidden: InboxHiddenRows(),
                                        now: now, expanding: expandedThreadFolds)
-            if let entry = model.groups.lazy.flatMap(\.listedEntries).first(where: { $0.id == id }) {
+            if let entry = model.listedEntries.first(where: { $0.id == id }) {
                 answer = ListingAnswer(filter: filter, entry: entry)
                 break
             }

@@ -335,7 +335,9 @@ func (a actor) read(ctx context.Context, kind string, num int64, date string) (a
 		return a.write(ctx, func(tx *sql.Tx) (api.ActResult, error) {
 			ids, err := intColumn(tx, `SELECT id FROM briefings WHERE date = ? AND read_at IS NULL ORDER BY id`, date)
 			if err != nil || len(ids) == 0 {
-				// Read already, or today's placeholder: nothing to mark.
+				// Read already, today's placeholder or a day that is gone:
+				// nothing to mark. The clients send this by themselves when a
+				// brief opens, so it is never an error.
 				return already, err
 			}
 			return api.ActResult{}, db.MarkBriefingReadTx(tx, ids)
@@ -353,7 +355,7 @@ func (a actor) readInboxItem(ctx context.Context, id int64) (api.ActResult, erro
 		var readAt sql.NullString
 		err := tx.QueryRow(`SELECT read_at FROM inbox_items WHERE id = ?`, id).Scan(&readAt)
 		if errors.Is(err, sql.ErrNoRows) {
-			return api.ActResult{}, a.refuse(api.CodeNotFound, "")
+			return api.ActResult{}, a.refuse(api.CodeNotFound, reasonLeftInbox)
 		}
 		if err != nil {
 			return api.ActResult{}, err
@@ -382,6 +384,9 @@ func (a actor) stampOutput(ctx context.Context, id int64, stamp outputStamp) (ap
 	return a.write(ctx, func(tx *sql.Tx) (api.ActResult, error) {
 		hash := a.req.Params.ContentHash
 		ok, err := stamp(tx, id, hash, a.c.Now())
+		if err == nil && ok && a.req.Verb != api.ActRead {
+			err = keepDrawnWaiting(ctx, tx, id)
+		}
 		if err != nil || ok {
 			return api.ActResult{}, err
 		}
@@ -390,27 +395,22 @@ func (a actor) stampOutput(ctx context.Context, id int64, stamp outputStamp) (ap
 		err = tx.QueryRow(`SELECT kind, content_hash, read_at IS NOT NULL, done_at IS NOT NULL, dismissed_at IS NOT NULL
 			FROM automation_outputs WHERE id = ?`, id).Scan(&kind, &rowHash, &read, &done, &dismissed)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && kind != "inbox") {
-			return api.ActResult{}, a.refuse(api.CodeNotFound, "")
+			return api.ActResult{}, a.refuse(api.CodeNotFound, reasonLeftInbox)
 		}
 		if err != nil {
 			return api.ActResult{}, err
 		}
+		if (a.req.Verb == api.ActDone && done) || (a.req.Verb == api.ActDismiss && dismissed) {
+			// Before the version: the first press may have moved the hash
+			// (keepDrawnWaiting), and a repeat of it is no change.
+			return already, nil
+		}
 		if rowHash != hash {
 			return api.ActResult{}, a.refuse(api.CodeChanged, "")
 		}
-		switch a.req.Verb {
-		case api.ActRead:
+		if a.req.Verb == api.ActRead {
 			// Read, or closed: a closed card has nothing left to read.
 			return already, nil
-		case api.ActDone:
-			if done {
-				return already, nil
-			}
-		case api.ActDismiss:
-			if dismissed {
-				return already, nil
-			}
-		default:
 		}
 		return api.ActResult{}, a.refuse(api.CodeChanged, reasonClosed)
 	})
@@ -427,7 +427,7 @@ func (a actor) press(ctx context.Context, outputID int64, index int) (api.ActRes
 	}
 	o, err := a.c.DB.GetAutomationOutput(outputID)
 	if errors.Is(err, db.ErrOutputNotFound) || (err == nil && o.Kind != "inbox") {
-		return api.ActResult{}, a.refuse(api.CodeNotFound, "")
+		return api.ActResult{}, a.refuse(api.CodeNotFound, reasonLeftInbox)
 	}
 	if err != nil {
 		return api.ActResult{}, err
@@ -490,7 +490,7 @@ func (a actor) pressReply(ctx context.Context, o *db.AutomationOutput, index int
 		case errors.As(err, &pressed):
 			return api.ActResult{Already: true, RunID: pressed.RunID}, nil
 		case errors.Is(err, db.ErrOutputNotFound):
-			return api.ActResult{}, a.refuse(api.CodeNotFound, "")
+			return api.ActResult{}, a.refuse(api.CodeNotFound, reasonLeftInbox)
 		case errors.Is(err, db.ErrOutputChanged):
 			return api.ActResult{}, a.refuse(api.CodeChanged, "")
 		case errors.Is(err, db.ErrOutputClosed):
@@ -569,7 +569,7 @@ func (a actor) runNow(ctx context.Context, outputID int64) (api.ActResult, error
 		FROM automation_outputs o LEFT JOIN automations a ON a.id = o.automation_id
 		WHERE o.id = ? AND o.kind = 'inbox'`, outputID).Scan(&automationID, &name)
 	if errors.Is(err, sql.ErrNoRows) {
-		return api.ActResult{}, a.refuse(api.CodeNotFound, "")
+		return api.ActResult{}, a.refuse(api.CodeNotFound, reasonLeftInbox)
 	}
 	if err != nil {
 		return api.ActResult{}, err
@@ -628,7 +628,7 @@ func (a actor) refInboxItem(ctx context.Context, id64 int64) (api.ActResult, err
 		var status, snoozeUntil string
 		err := tx.QueryRow(`SELECT status, snooze_until FROM inbox_items WHERE id = ?`, id).Scan(&status, &snoozeUntil)
 		if errors.Is(err, sql.ErrNoRows) {
-			return api.ActResult{}, a.refuse(api.CodeNotFound, "")
+			return api.ActResult{}, a.refuse(api.CodeNotFound, reasonLeftInbox)
 		}
 		if err != nil {
 			return api.ActResult{}, err
@@ -981,7 +981,7 @@ func (a actor) replyPropose(ctx context.Context, kind string, num int64) (api.Ac
 	err := a.c.DB.QueryRowContext(ctx, `SELECT trigger_type, permalink, channel_id FROM inbox_items WHERE id = ?`,
 		p.RefID).Scan(&trigger, &permalink, &channelID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return api.ActResult{}, a.refuse(api.CodeNotFound, "")
+		return api.ActResult{}, a.refuse(api.CodeNotFound, reasonLeftInbox)
 	}
 	if err != nil {
 		return api.ActResult{}, err

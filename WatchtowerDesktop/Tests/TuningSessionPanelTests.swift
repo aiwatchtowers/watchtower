@@ -27,6 +27,13 @@ final class TuningSessionPanelTests: XCTestCase {
         try await super.setUp()
         (pool, path) = try TestDatabase.createPool()
         defaults = try XCTUnwrap(UserDefaults(suiteName: "TuningSessionPanelTests-\(UUID().uuidString)"))
+        folder = FileManager.default.temporaryDirectory.path
+        projectID = try await pool.write { [folder] in try TestDatabase.insertWorkbench($0, name: "acme", folder: folder) }
+        try await makeViewModel()
+    }
+
+    /// A launch of the app over `pool`: its own terminal center, session host and runner; `defaults` stay.
+    private func makeViewModel() async throws {
         transports = []
         center = TerminalCenter { FakeTerminalSession() }
         center.shell = { "/bin/zsh" }
@@ -38,8 +45,6 @@ final class TuningSessionPanelTests: XCTestCase {
         let running = await client.ensureRunning()
         XCTAssertTrue(running)
         center.sessionHost = client
-        folder = FileManager.default.temporaryDirectory.path
-        projectID = try await pool.write { [folder] in try TestDatabase.insertWorkbench($0, name: "acme", folder: folder) }
         runner = ScriptedSessionStartRunner(pool: pool)
         vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: runner), defaults: defaults, terminalCenter: center)
         vm.now = { Date(timeIntervalSince1970: 1_760_000_000) }
@@ -73,10 +78,12 @@ final class TuningSessionPanelTests: XCTestCase {
         args.firstIndex(of: flag).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
     }
 
-    private var storedID: Int64? { vm.tuningSessionID(projectID: projectID) }
+    private var storedID: Int64? { vm.savedTuningSession(projectID: projectID)?.id }
 
     private func store(_ id: Int64, for workbench: Int64? = nil) {
-        defaults.set(NSNumber(value: id), forKey: vm.tuningSessionKey(workbench ?? projectID))
+        let row = try? pool.read { try TerminalSessionQueries.fetch($0, id: id) }
+        let saved = SavedTuningSession(id: id, createdAt: row?.createdAt ?? "2026-01-01T00:00:00Z")
+        defaults.set(saved.defaultsValue, forKey: vm.tuningSessionKey(workbench ?? projectID))
     }
 
     /// A session row of `workbench` (this one by default) that is not running.
@@ -249,6 +256,42 @@ final class TuningSessionPanelTests: XCTestCase {
         XCTAssertEqual(storedID, runner.startedIDs.last)
     }
 
+    /// Start fresh puts a new database at the same path: its workbenches and sessions are numbered from 1 again, so
+    /// the remembered id may name an ordinary session of it.
+    func testASessionOfADatabaseReplacedAtTheSamePathIsNotResumed() async throws {
+        await vm.tuneSession(projectID: projectID)
+        let remembered = try XCTUnwrap(storedID)
+
+        pool = try TestDatabase.startFresh(at: path)
+        let workbench = try await pool.write { [folder] in try TestDatabase.insertWorkbench($0, name: "acme", folder: folder) }
+        XCTAssertEqual(workbench, projectID)
+        let ordinary = try await row(title: "ordinary")
+        XCTAssertEqual(ordinary.id, remembered)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET created_at = '2027-01-01T00:00:00Z' WHERE id = ?",
+                           arguments: [ordinary.id])
+        }
+        // The app was started again: no process of the old database's sessions.
+        for id in center.liveIDs { (center.process(for: id) as? HostedTerminalSession)?.detachFromHost() }
+        try await makeViewModel()
+        await vm.tuneSession(projectID: projectID)
+        let started = try XCTUnwrap(runner.startedIDs.last, "a new tuning session")
+        XCTAssertNotEqual(started, ordinary.id)
+        XCTAssertEqual(vm.tuningState[projectID], .running(started))
+        XCTAssertEqual(storedID, started)
+        XCTAssertFalse(center.liveIDs.contains(ordinary.id), "the ordinary session is not resumed")
+    }
+
+    /// Earlier versions saved the id alone: nobody knows which session that names.
+    func testABareSavedIDIsNotAccepted() async throws {
+        let stopped = try await row()
+        defaults.set(NSNumber(value: stopped.id), forKey: vm.tuningSessionKey(projectID))
+        XCTAssertNil(storedID)
+        await vm.tuneSession(projectID: projectID)
+        XCTAssertEqual(startCalls.count, 1, "a new session")
+        XCTAssertFalse(center.liveIDs.contains(stopped.id), "not resumed")
+    }
+
     func testStoppedSessionIsResumed() async throws {
         let stopped = try await row()
         store(stopped.id)
@@ -340,8 +383,8 @@ final class TuningSessionPanelTests: XCTestCase {
         defer { TestDatabase.cleanup(path: otherPath) }
         let other = WorkbenchesViewModel(dbPool: otherPool, cli: nil, defaults: defaults)
         store(42)
-        XCTAssertEqual(vm.tuningSessionID(projectID: projectID), 42)
-        XCTAssertNil(other.tuningSessionID(projectID: projectID), "the same workbench id in another workspace")
+        XCTAssertEqual(vm.savedTuningSession(projectID: projectID)?.id, 42)
+        XCTAssertNil(other.savedTuningSession(projectID: projectID)?.id, "the same workbench id in another workspace")
         XCTAssertTrue(vm.tuningSessionKey(projectID).hasPrefix("analytics.tuningSession."))
     }
 
@@ -464,8 +507,8 @@ final class TuningSessionPanelTests: XCTestCase {
 
         vm.onWorkbenchRemoved?(3)
 
-        XCTAssertNil(vm.tuningSessionID(projectID: 3))
-        XCTAssertEqual(vm.tuningSessionID(projectID: 4), 8)
+        XCTAssertNil(vm.savedTuningSession(projectID: 3)?.id)
+        XCTAssertEqual(vm.savedTuningSession(projectID: 4)?.id, 8)
         XCTAssertEqual(vm.tuningOpen, [4])
         XCTAssertNil(vm.tuningState[3])
     }

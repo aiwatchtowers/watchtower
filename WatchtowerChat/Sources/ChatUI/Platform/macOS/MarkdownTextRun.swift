@@ -742,18 +742,61 @@ struct ChatAnswerText: View {
     let isOwner: Bool
     /// The agent's text in a feed that highlights it (Workchat); nil keeps it plain.
     var highlighting: MessageHighlighting?
+    /// Whether the text's Set Up Inbox links are buttons: in a chat answer only, never in an artifact, whose text may
+    /// be somebody else's.
+    var offersInboxSetup = false
     @Environment(\.chatAnswerRegions) private var answerRegions
+    @Environment(\.markdownCodeLinks) private var codeLinks
+    @Environment(\.markdownNavScreens) private var navScreens
 
     var body: some View {
         if isOwner {
             MarkdownView(text: text, lineBreaks: true)
+        } else if let setupOffer {
+            answer(with: setupOffer)
         } else if isFinal {
             NativeMarkdownView(text: text, highlighting: highlighting)
-                .background {
-                    if let answerRegions { ChatAnswerRegionMarker(tracker: answerRegions) }
-                }
+                .background { regionMarker }
         } else {
             MarkdownView(text: text)
+        }
+    }
+
+    /// The text around the button is drawn as without it: native runs once finished, SwiftUI while it streams.
+    @ViewBuilder
+    private func answer(with offer: InboxSetupOffer) -> some View {
+        if isFinal {
+            InboxSetupAnswer(offer: offer) { MarkdownSegmentsView(blocks: $0, highlighting: highlighting) }
+                .background { regionMarker }
+        } else {
+            InboxSetupAnswer(offer: offer) { MarkdownBlocksView(blocks: $0).textSelection(.enabled) }
+        }
+    }
+
+    @ViewBuilder private var regionMarker: some View {
+        if let answerRegions { ChatAnswerRegionMarker(tracker: answerRegions) }
+    }
+
+    /// Nil without the link, and where a press could not open the Inbox: a window that shows no Inbox tab, and a chat
+    /// about code, whose own `openURL` opens only its `path:line` links.
+    private var setupOffer: InboxSetupOffer? {
+        offersInboxSetup && !codeLinks && navScreens.contains("inbox") ? InboxSetupOffer(answer: text) : nil
+    }
+}
+
+/// An answer with a Set Up Inbox button: the text around it as the answer draws it, and the button on a line of its
+/// own. A press goes to the window's `openURL`, which opens the setup (`AppState.openNavLink`).
+private struct InboxSetupAnswer<Blocks: View>: View {
+    let offer: InboxSetupOffer
+    @ViewBuilder let text: ([MarkdownBlock]) -> Blocks
+    @Environment(\.chatUIStyle) private var style
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MarkdownRunBuilder.blockSpacing) {
+            if !offer.before.isEmpty { text(offer.before) }
+            style.primaryButton(InboxSetupOffer.buttonTitle) { openURL(offer.url) }
+            if !offer.after.isEmpty { text(offer.after) }
         }
     }
 }

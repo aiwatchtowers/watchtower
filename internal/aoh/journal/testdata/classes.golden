@@ -107,8 +107,11 @@ imap_messages	Journal
 inbox_folder_routes	Config
 inbox_folder_state	Config
 inbox_folders	Config
+inbox_fresh_seen	Journal
 inbox_items	JournalOwner
 inbox_learned_rules	Journal
+inbox_rules	Config
+inbox_setup	Config
 instruction_chat_lines	Never
 instruction_chat_outcomes	Never
 instruction_suggestions	Never
@@ -168,6 +171,7 @@ memory_retrieve_shadow	Never
 memory_step_state	Never
 messages	Journal
 messages_fts	HostLocal
+module_state	HostLocal
 notification_events	HostLocal
 notification_routes	Config
 notification_settings	Config

@@ -48,7 +48,7 @@ Contracts: CHAT-01..06 and LIVE-01 in [docs/inventory/chat.md](../inventory/chat
 
 ## The system prompt
 
-- `chat.BuildSystemPrompt` (`internal/chat/prompt.go`) is the only builder for the main chat. Budget: `PromptBudgetChars` (40,000) without project files and `ProjectFilesCapChars` (120,000) for those.
+- `chat.BuildSystemPrompt` (`internal/chat/prompt.go`) is the only builder for the main chat. Budget: `PromptBudgetChars` (41,000) without project files and `ProjectFilesCapChars` (120,000) for those.
 - Order: identity, time and owner; language; connected sources; linking rules; tools and data access; web search; workflow; the actions contract; Slack live; claude.ai; the artifacts contract; questions; skills; memory; the owner's instructions; the project; the app guide; response style.
 - Language: the chat answers in the language of the owner's latest message (`prompts.ChatDirective`); `digest.language` is only the fallback. Background pipelines keep the strict `prompts.Directive`.
 - The memory map is there only with `memory.surfaces.chat` on (off by default).

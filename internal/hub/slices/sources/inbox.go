@@ -29,6 +29,10 @@ const PhoneInboxLimit = 300
 // card. The older ones show their title only.
 const PhoneBriefDays = 7
 
+// shortBriefClip is the most bytes a text of the short brief keeps on a card
+// over the record budget.
+const shortBriefClip = 256
+
 // inboxRecordBudget is the most a card's payload may be: the envelope cap
 // less its header, signature and padding.
 const inboxRecordBudget = secure.MaxEnvelopeBytes - 4096
@@ -74,6 +78,10 @@ type inboxFolderRecord struct {
 	// FolderMore.WaitingOlder entries for it, summed).
 	MoreWaitingOlder int      `json:"more_waiting_older,omitempty"`
 	CardIDs          []string `json:"card_ids"`
+	// Setup and Folded are the feed's own (Feed.Setup, Feed.Folded), on the
+	// root's record only: the feed has no record of its own on the phone.
+	Setup  *api.FeedSetup `json:"setup,omitempty"`
+	Folded int            `json:"folded,omitempty"`
 }
 
 // InboxSource is the phone Inbox (mobile Inbox spec §6): inbox_folder-<id>,
@@ -321,8 +329,12 @@ func folderItems(feed *api.Feed) ([]slices.Item, error) {
 		if cardIDs == nil {
 			cardIDs = []string{}
 		}
-		payload, err := wire.Marshal(inboxFolderRecord{Folder: f, More: more[f.ID], MoreWaiting: waiting[f.ID],
-			MoreWaitingOlder: older[f.ID], CardIDs: cardIDs})
+		rec := inboxFolderRecord{Folder: f, More: more[f.ID], MoreWaiting: waiting[f.ID],
+			MoreWaitingOlder: older[f.ID], CardIDs: cardIDs}
+		if f.Kind == api.FolderRoot {
+			rec.Setup, rec.Folded = feed.Setup, feed.Folded
+		}
+		payload, err := wire.Marshal(rec)
 		if err != nil {
 			return nil, err
 		}
@@ -345,9 +357,11 @@ func cardItems(feed *api.Feed) ([]slices.Item, error) {
 			// A long legacy list: its document (capped) stands alone, with
 			// only the facts of the rows it draws (BoundFacts, clipped). The
 			// brief's History page (at most 30 small rows) and its day title
-			// stay: the phone opens the inbox_brief_day records from it.
+			// stay: the phone opens the inbox_brief_day records from it. So
+			// does its short brief, which the phone draws first.
 			c.Legacy = &api.LegacySection{Kind: c.Legacy.Kind, Items: []api.LegacyItem{}, Attention: []api.LegacyAttention{},
-				History: c.Legacy.History, HistoryMore: c.Legacy.HistoryMore, DayTitle: c.Legacy.DayTitle}
+				History: c.Legacy.History, HistoryMore: c.Legacy.HistoryMore, DayTitle: c.Legacy.DayTitle,
+				Short: inboxfeed.ClipShortBrief(c.Legacy.Short, shortBriefClip)}
 			if payload, err = wire.Marshal(c); err != nil {
 				return nil, err
 			}
@@ -368,6 +382,10 @@ func cardItems(feed *api.Feed) ([]slices.Item, error) {
 // and the section as a block document. A section that does not project
 // carries one line sending the owner to the Mac (logged by class).
 func projectLegacy(c api.Card) api.Card {
+	if c.ID == inboxfeed.FoldedCardID {
+		c.Blocks = inboxlegacy.Folded(c.Preview)
+		return c
+	}
 	doc, err := inboxlegacy.Project(*c.Legacy)
 	if err != nil {
 		log.Printf("hub slices: an inbox legacy card was not projected (%s)", errClass(err))

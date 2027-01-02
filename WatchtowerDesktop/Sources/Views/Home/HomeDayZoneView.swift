@@ -62,7 +62,7 @@ enum HomeBriefPart: Hashable {
 struct HomeBriefState: Equatable {
     var brief: HomeBriefOfTheDay?
     var briefFailed = false
-    /// "Brief at 8:00 AM", the Getting ready or the turned-off line; nil
+    /// "Brief at 8:00 AM", "Next brief tomorrow at 8:00 AM", the Getting ready or the turned-off line; nil
     /// before the readiness is known.
     var readiness: String?
 }
@@ -119,17 +119,23 @@ struct HomeDayZoneView: View {
     }
 
     /// The readiness line before today's brief: when it comes ("Brief at
-    /// 8:00 AM", the next cycle), or why it does not (off, a source to
-    /// connect, Getting ready's line); nil before the readiness is known.
-    static func readinessLine(_ readiness: Readiness?, briefingHour: Int) -> String? {
+    /// 8:00 AM", the next cycle; "Next brief tomorrow at 8:00 AM" on a day
+    /// whose brief was made and is not there, C145), or why it does not
+    /// (off, a source to connect, Getting ready's line); nil before the
+    /// readiness is known.
+    static func readinessLine(_ readiness: Readiness?, briefingHour: Int, madeToday: Bool = false) -> String? {
         switch readiness {
         case nil: return nil
+        case .scheduled(.at(_, tomorrow: true))?: return nextBriefLine(briefingHour)
+        case .ready? where madeToday: return nextBriefLine(briefingHour)
         case .ready?, .scheduled(.at)?: return "Brief at \(hourLabel(briefingHour))"
         case .scheduled(let eta)?: return "Brief \(FeatureReadiness.phrase(eta))"
-        case .off?: return "The brief is off — turn it on in Settings → Features."
+        case .off?: return "The brief is off — turn it on in Automations → Built in."
         case let readiness?: return "Brief: \(FeatureReadiness.line(readiness))"
         }
     }
+
+    private static func nextBriefLine(_ hour: Int) -> String { "Next brief tomorrow at \(hourLabel(hour))" }
 
     /// "8:00 AM", "1:00 PM".
     static func hourLabel(_ hour: Int) -> String {

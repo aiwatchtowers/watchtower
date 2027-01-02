@@ -2,7 +2,7 @@ import SwiftUI
 
 /// A block's place in Home's grid (`HomeGridLayout`).
 enum HomeGridSlot: Hashable {
-    case waiting, workbench, day, learn, watchman, numbers
+    case waiting, workbench, day, modules, learn, watchman, numbers
 }
 
 private struct HomeGridSlotKey: LayoutValueKey {
@@ -25,8 +25,9 @@ struct HomeGridHeights: Equatable {
     var dayFloor: CGFloat
     var dayNatural: CGFloat
     var learn: CGFloat?
-    var watchman: CGFloat
+    var watchman: CGFloat?
     var numbers: CGFloat?
+    var modules: CGFloat?
 }
 
 /// Home's grid (spec "Layout", D2, D14, D15, C9). From
@@ -34,10 +35,12 @@ struct HomeGridHeights: Equatable {
 /// Rows 1–2 are Waiting for you over Workbench on the left and Day on the
 /// right; the left column sets their height, Day fills it (its floor only
 /// raises it when the left column is shorter, and then the last left block
-/// takes the difference). Row 3 is Learn on the left and Watchman over
+/// takes the difference). The "Not set up" card, while there is one, takes the
+/// whole width under them. Row 3 is Learn on the left and Watchman over
 /// Numbers on the right, as tall as the taller side (Numbers takes the
-/// difference, Watchman never stretches); with Learn hidden, Numbers left and
-/// Watchman right. Narrower: one column, each block its natural height.
+/// difference, Watchman never stretches); without Watchman, Numbers alone;
+/// with Learn hidden, Numbers left and Watchman right; with both gone,
+/// Numbers across the width. Narrower: one column, each block its natural height.
 struct HomeGridLayout: Layout {
     var spacing: CGFloat
 
@@ -66,26 +69,30 @@ struct HomeGridLayout: Layout {
         for subview in subviews {
             if let slot = subview[HomeGridSlotKey.self] { bySlot[slot] = subview }
         }
-        let widths = Self.columnWidths(width: width, spacing: spacing, hasLearn: bySlot[.learn] != nil)
+        let widths = Self.columnWidths(width: width, spacing: spacing, hasLearn: bySlot[.learn] != nil, hasWatchman: bySlot[.watchman] != nil)
         func height(_ slot: HomeGridSlot, proposed: CGFloat? = nil) -> CGFloat? {
             bySlot[slot].map { $0.sizeThatFits(ProposedViewSize(width: widths[slot], height: proposed)).height }
         }
         let heights = HomeGridHeights(
             waiting: height(.waiting) ?? 0, workbench: height(.workbench),
             dayFloor: height(.day, proposed: 0) ?? 0, dayNatural: height(.day) ?? 0,
-            learn: height(.learn), watchman: height(.watchman) ?? 0, numbers: height(.numbers))
+            learn: height(.learn), watchman: height(.watchman), numbers: height(.numbers), modules: height(.modules))
         return Self.frames(width: width, spacing: spacing, heights: heights)
     }
 
     /// The width each block is measured at: its column's in two columns
-    /// (Numbers on the left when Learn is hidden), the whole width in one.
-    static func columnWidths(width: CGFloat, spacing: CGFloat, hasLearn: Bool) -> [HomeGridSlot: CGFloat] {
+    /// (Numbers on the left when Learn is hidden, across both when Watchman
+    /// is absent too), the whole width in one.
+    static func columnWidths(
+        width: CGFloat, spacing: CGFloat, hasLearn: Bool, hasWatchman: Bool
+    ) -> [HomeGridSlot: CGFloat] {
         guard HomeColumnsLayout.isTwoColumn(width) else {
-            return [.waiting: width, .workbench: width, .day: width, .learn: width, .watchman: width, .numbers: width]
+            return [.waiting: width, .workbench: width, .day: width, .modules: width, .learn: width, .watchman: width,
+                    .numbers: width]
         }
         let (left, right) = split(width: width, spacing: spacing)
-        return [.waiting: left, .workbench: left, .day: right, .learn: left, .watchman: right,
-                .numbers: hasLearn ? right : left]
+        return [.waiting: left, .workbench: left, .day: right, .modules: width, .learn: left, .watchman: right,
+                .numbers: hasLearn ? right : hasWatchman ? left : width]
     }
 
     /// The left (3 fr) and right (2 fr) column widths.
@@ -116,34 +123,43 @@ struct HomeGridLayout: Layout {
         }
         frames[.day] = CGRect(x: rightX, y: 0, width: right, height: rows)
 
+        var y3 = rows + spacing
+        if let modules = heights.modules {
+            frames[.modules] = CGRect(x: 0, y: y3, width: width, height: modules)
+            y3 += modules + spacing
+        }
+
         // Row 3.
-        let y3 = rows + spacing
         if let learn = heights.learn {
-            let rightSide = heights.watchman + (heights.numbers.map { spacing + $0 } ?? 0)
+            let numbersTop = heights.watchman.map { $0 + spacing } ?? 0
+            let rightSide = heights.numbers.map { numbersTop + $0 } ?? heights.watchman ?? 0
             let h3 = max(learn, rightSide)
             frames[.learn] = CGRect(x: 0, y: y3, width: left, height: h3)
-            frames[.watchman] = CGRect(x: rightX, y: y3, width: right, height: heights.watchman)
+            if let watchman = heights.watchman {
+                frames[.watchman] = CGRect(x: rightX, y: y3, width: right, height: watchman)
+            }
             if heights.numbers != nil {
-                let numbersY = y3 + heights.watchman + spacing
-                frames[.numbers] = CGRect(x: rightX, y: numbersY, width: right, height: h3 - heights.watchman - spacing)
+                frames[.numbers] = CGRect(x: rightX, y: y3 + numbersTop, width: right, height: h3 - numbersTop)
             }
         } else {
-            let h3 = max(heights.numbers ?? 0, heights.watchman)
+            let h3 = max(heights.numbers ?? 0, heights.watchman ?? 0)
             if heights.numbers != nil {
-                frames[.numbers] = CGRect(x: 0, y: y3, width: left, height: h3)
+                frames[.numbers] = CGRect(x: 0, y: y3, width: heights.watchman == nil ? width : left, height: h3)
             }
-            frames[.watchman] = CGRect(x: rightX, y: y3, width: right, height: h3)
+            if heights.watchman != nil {
+                frames[.watchman] = CGRect(x: rightX, y: y3, width: right, height: h3)
+            }
         }
         return frames
     }
 
     /// One column: Waiting for you, Day (its floor or more), Workbench,
-    /// Learn, Watchman, Numbers, each its natural height.
+    /// Not set up, Learn, Watchman, Numbers, each its natural height.
     private static func narrowFrames(width: CGFloat, spacing: CGFloat, heights: HomeGridHeights) -> [HomeGridSlot: CGRect] {
         let order: [(HomeGridSlot, CGFloat?)] = [
             (.waiting, heights.waiting), (.day, max(heights.dayFloor, heights.dayNatural)),
-            (.workbench, heights.workbench), (.learn, heights.learn), (.watchman, heights.watchman),
-            (.numbers, heights.numbers)
+            (.workbench, heights.workbench), (.modules, heights.modules), (.learn, heights.learn),
+            (.watchman, heights.watchman), (.numbers, heights.numbers)
         ]
         var frames: [HomeGridSlot: CGRect] = [:]
         var y: CGFloat = 0

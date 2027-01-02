@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import WatchtowerCore
+import WatchtowerInterface
 
 // MARK: - Action card
 
@@ -9,6 +10,9 @@ struct TargetActionCard: Identifiable, Equatable {
     let messageID: UUID
     let action: ProposedAction
     var state: State
+    /// The Intent an `update_intent` proposed in a brainstorm was written
+    /// from: Approve writes only over it (C18). nil writes over any.
+    var expectedIntent: String?
 
     enum State: Equatable {
         case pending
@@ -91,8 +95,8 @@ extension TargetActionKind {
 @Observable
 final class TargetChatViewModel {
     var actionCards: [TargetActionCard] = []
-    /// The outcome the host reads after a run (`TargetBriefCenter`): the
-    /// latest turn's failure, or a deleted task. Cleared by the host.
+    /// The latest turn's failure, or a deleted task. Cleared by the host; a
+    /// brief's own outcome is its `BriefTurn`.
     var errorMessage: String?
 
     /// The task was deleted (elsewhere — the CLI, the agent, another window)
@@ -135,6 +139,39 @@ final class TargetChatViewModel {
     /// `.pending`, but their Approve and Reject do nothing and are disabled.
     private(set) var applyingCardIDs: Set<UUID> = []
 
+    /// The chat's brainstorm mark, as last read or written. A mark that cannot
+    /// be read counts as open: then every change waits for the owner.
+    private(set) var brainstorm: BrainstormState = .none
+    /// Why End Brainstorm did not end it; shown under its line.
+    private(set) var brainstormError: String?
+    private(set) var isEndingBrainstorm = false
+    /// Writes of the mark under way.
+    private var brainstormWrites = 0
+    @ObservationIgnored private let writes: ChatWrites
+    @ObservationIgnored private var turnStart = TurnStart()
+
+    /// This target's text was accepted in a brainstorm, and no message the
+    /// owner sent since has gone out: until then the assistant only proposes
+    /// and every follow-up tells it to wait. In memory only, as the cards are.
+    @ObservationIgnored private var waitsForOwner = false
+    /// The newest owner message sent before that text was accepted: one still
+    /// waiting in the queue then does not end the wait when it goes.
+    @ObservationIgnored private var lastMessageBeforeText = 0
+    /// The turn being started ended that wait; one that never went out did not.
+    @ObservationIgnored private var turnEndedWait = false
+    /// The mark is being written on this chat, which had none: a message the
+    /// owner sends meanwhile is an ordinary one.
+    @ObservationIgnored private var isOpeningBrainstorm = false
+
+    /// What a turn's prompt was built on. Kept until its reply is read, so a
+    /// target reloaded meanwhile, or a brainstorm ended meanwhile, changes
+    /// nothing for that reply.
+    private struct TurnStart {
+        var brainstorm = false
+        /// By target id: this target and those of its tree the prompt lists.
+        var intents: [Int: String] = [:]
+    }
+
     /// Cards still awaiting a decision — drives the "Approve all" affordance.
     var pendingActionCount: Int {
         actionCards.filter { $0.state == .pending }.count
@@ -163,9 +200,9 @@ final class TargetChatViewModel {
     var isStreaming: Bool { engine.isBusy }
 
     /// A turn under way, decisions waiting to reach the assistant, or a
-    /// card's write waiting for the database — the container is never
-    /// evicted while this holds.
-    var hasPendingWork: Bool { engine.hasPendingWork || !applyingCardIDs.isEmpty }
+    /// card's or the brainstorm mark's write waiting for the database — the
+    /// container is never evicted while this holds.
+    var hasPendingWork: Bool { engine.hasPendingWork || !applyingCardIDs.isEmpty || brainstormWrites > 0 }
 
     /// The composer's text (the engine's draft — it survives navigation).
     var inputText: String {
@@ -198,6 +235,7 @@ final class TargetChatViewModel {
         self.actionFeed = AgentActionFeed(dbPool: dbManager.dbPool, cliRunner: cliRunner)
         self.toolsAvailable = toolsAvailable ?? AIModelCatalog.shared.isKnownCLI(providerID())
         self.conversationID = conversationID
+        self.writes = writes
         let spec = Self.placeholderSpec(targetID: target.id, conversationID: conversationID)
         self.engine = center?.engine(for: spec) ?? EmbeddedChatEngine(
             spec: spec,
@@ -212,6 +250,7 @@ final class TargetChatViewModel {
         self.center = center
         center?.markShown(spec.key)
         engine.onTurnFinished = { [weak self] outcome in self?.turnFinished(outcome) }
+        refreshBrainstorm()
         // A turn withdrawn from the gate has no outcome; a shutdown's running turn still gets its own.
         engine.onTurnDropped = { [weak self] in
             guard let self, !self.engine.isBusy else { return }
@@ -287,7 +326,7 @@ final class TargetChatViewModel {
             // the engine too, so a missing controller is only ever logged.
             systemPrompt: { [weak self] in
                 guard let self else { return Self.closedChat("system prompt", "") }
-                return Self.buildSystemPrompt(target: self.target, dbPool: dbPool, toolsAvailable: tools)
+                return self.startTurn(dbPool: dbPool, toolsAvailable: tools)
             },
             actionCardsInChat: true,
             turnPrompt: { [weak self] input in self?.turnPrompt(input) ?? Self.closedChat("turn prompt", input.text) },
@@ -309,6 +348,16 @@ final class TargetChatViewModel {
             emptyHint: "Ask it to dig through Slack, draft a reply, or update the task — it proposes changes "
                 + "and you approve them."
         )
+    }
+
+    /// The turn's system prompt; what it was built on is kept for its reply.
+    private func startTurn(dbPool: DatabasePool, toolsAvailable: Bool) -> String {
+        refreshBrainstorm()
+        let tree = Self.taskTree(target: target, dbPool: dbPool)
+        turnStart = TurnStart(brainstorm: brainstorm == .open && !isOpeningBrainstorm,
+                              intents: tree.intents.merging([target.id: target.intent]) { _, own in own })
+        return Self.buildSystemPrompt(target: target, dbPool: dbPool, toolsAvailable: toolsAvailable,
+                                      brainstorm: turnStart.brainstorm && !waitsForOwner, treeBlock: tree.block)
     }
 
     /// Decisions held for a later turn can never reach a deleted task; left
@@ -348,13 +397,29 @@ final class TargetChatViewModel {
     /// one. The target context and the action contract are in the system
     /// prompt every turn carries (no session is resumed, #604 G11).
     private func turnPrompt(_ input: ChatTurnInput) -> String {
+        if waitsForOwner, let message = input.ownerMessage, message > lastMessageBeforeText {
+            waitsForOwner = false
+            turnEndedWait = true
+        }
+        let text = Self.withoutContradiction(input)
         let outcomes = actionFeed.outcomesBlock(for: input)
-        let prompt = outcomes.map { "\($0)\n\n\(input.text)" } ?? input.text
+        let prompt = outcomes.map { "\($0)\n\n\(text)" } ?? text
         // A Retry of a turn whose reply was lost after its writes landed.
         guard !input.alreadyApplied.isEmpty else { return prompt }
         let done = input.alreadyApplied.map { "- \($0.summary)" }.joined(separator: "\n")
         return "Your previous attempt at this turn already applied these changes (do NOT apply them again):\n"
             + "\(done)\n\n\(prompt)"
+    }
+
+    /// Follow-ups that go out together, one written before the accepted text
+    /// and one after: "Continue with the task." gives way to the wait.
+    private static func withoutContradiction(_ input: ChatTurnInput) -> String {
+        let joined = input.followUps.joined(separator: "\n")
+        guard input.followUps.contains(where: { $0.hasSuffix(FollowUpEnding.wait.rawValue) }),
+              input.text.hasPrefix(joined) else { return input.text }
+        let goOn = " " + FollowUpEnding.goOn.rawValue
+        let kept = input.followUps.map { $0.hasSuffix(goOn) ? String($0.dropLast(goOn.count)) : $0 }
+        return kept.joined(separator: "\n") + input.text.dropFirst(joined.count)
     }
 
     // MARK: - Commands
@@ -391,6 +456,200 @@ final class TargetChatViewModel {
         briefTurn = nil
     }
 
+    /// D14: this chat holds only the brainstorm `text` — one owner message,
+    /// the same text — and not a word or a step of a reply, and that message
+    /// can be retried (its run failed; after a restart the stored reply says
+    /// so). Not a conversation yet: Brainstorm pressed again retries here.
+    /// False while a turn is busy, for any other content, for a failure
+    /// that cannot be retried, and once the brainstorm is no longer open.
+    func awaitsBrainstormReply(to text: String) -> Bool {
+        guard !engine.isBusy else { return false }
+        refreshBrainstorm()
+        guard brainstorm == .open else { return false }
+        engine.refresh()
+        let rows = engine.messages
+        let owners = rows.filter(\.message.isUser)
+        guard owners.count == 1, let owner = owners.first?.message,
+              TargetComposerLogic.isSameBrainstorm(owner.text, text) else { return false }
+        let silent = rows.allSatisfy { row in
+            row.message.isUser || (row.message.isAssistant && row.steps.isEmpty
+                && row.message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        guard silent else { return false }
+        engine.offerRetryOfStoredReply(hiddenPrompt: owner.text)
+        return engine.canRetry
+    }
+
+    /// Retries the failed latest turn, as the chat's Retry does: the owner's
+    /// message is not written again. The run's own turn once it started (or
+    /// waits for a slot), nil when it did not.
+    func retryBrainstorm() async -> BriefTurn? {
+        guard !isStreaming else { return nil }
+        errorMessage = nil
+        engine.retry()
+        guard isStreaming else { return nil }
+        let turn = BriefTurn()
+        briefTurn = turn
+        await engine.started()
+        if case .notStarted = turn.end { return nil }
+        return turn
+    }
+
+    // MARK: - Brainstorm
+
+    enum BrainstormOpening: Equatable {
+        case opened
+        /// The owner used this chat meanwhile; its mark is as it was.
+        case taken
+        /// The mark was not written; the reason.
+        case failed(String)
+    }
+
+    /// Marks this empty chat as a brainstorm, before its first message goes
+    /// out. Go refuses a chat that already has messages; one whose first
+    /// message was on its way while the mark was written loses it again,
+    /// unless it had the mark before. A mark that is stored as open counts,
+    /// whatever became of the answer.
+    func openBrainstorm() async -> BrainstormOpening {
+        guard !isTaken else { return .taken }
+        // Unreadable: it may have been open, so it is not taken back.
+        let wasOpen = [nil, .open].contains(try? readBrainstorm())
+        isOpeningBrainstorm = !wasOpen
+        defer { isOpeningBrainstorm = false }
+        var failure: String?
+        do {
+            try await writeBrainstorm(.open)
+        } catch {
+            failure = error.localizedDescription
+        }
+        guard isTaken else {
+            guard let failure, (try? readBrainstorm()) != .open else { return .opened }
+            return .failed(failure)
+        }
+        // Also after a failure: an answer that never came may hide a mark that was written.
+        guard !wasOpen, brainstorm == .open else { return .taken }
+        do {
+            try await writeBrainstorm(.none)
+        } catch {
+            NSLog("TargetChat: the mark of a chat in use was not taken back: %@", error.localizedDescription)
+        }
+        return .taken
+    }
+
+    /// End Brainstorm: an ordinary chat again. On a failure it stays open and
+    /// `brainstormError` says why.
+    func endBrainstorm() async {
+        guard brainstorm == .open, !isEndingBrainstorm else { return }
+        isEndingBrainstorm = true
+        defer { isEndingBrainstorm = false }
+        brainstormError = nil
+        do {
+            try await writeBrainstorm(.none)
+        } catch {
+            if brainstorm == .open { brainstormError = error.localizedDescription }
+        }
+    }
+
+    /// How a follow-up ends. After the accepted text the assistant waits for
+    /// the owner, and says the brainstorm is over only when that was saved.
+    private enum FollowUpEnding: String {
+        case goOn = "Continue with the task."
+        case over = "The brainstorm is over. Wait for the owner's next message; change nothing until then."
+        case wait = "Wait for the owner's next message; change nothing until then."
+    }
+
+    /// The owner accepted, and the app applied, this target's text: the one
+    /// change that ends a brainstorm. A mark that could not be written leaves
+    /// it open, and the chat keeps asking. Either way the assistant now waits
+    /// for the owner's next message.
+    private func brainstormAccepted() async -> FollowUpEnding {
+        refreshBrainstorm()
+        guard brainstorm == .open else { return followUpEnding }
+        waitsForOwner = true
+        lastMessageBeforeText = engine.lastOwnerMessage
+        // Again after the write: a message sent during it goes out before this follow-up.
+        defer { waitsForOwner = true }
+        do {
+            try await writeBrainstorm(.accepted)
+        } catch {
+            NSLog("TargetChat: the end of a brainstorm was not saved: %@", error.localizedDescription)
+        }
+        return brainstorm == .open ? .wait : .over
+    }
+
+    /// The ending of any other decision's follow-up.
+    private var followUpEnding: FollowUpEnding { waitsForOwner ? .wait : .goOn }
+
+    private func isOwnText(_ action: ProposedAction) -> Bool {
+        action.type == .updateIntent && (action.targetId ?? target.id) == target.id
+    }
+
+    /// A turn is under way or a message is stored; a failed read counts as one.
+    private var isTaken: Bool {
+        guard !engine.isBusy, !engine.hasPendingWork else { return true }
+        do {
+            return try !dbManager.dbPool.read { db in
+                try ChatMessageQueries.fetchByConversation(db, conversationID: conversationID)
+            }.isEmpty
+        } catch {
+            NSLog("TargetChat: messages not read: %@", String(describing: error))
+            return true
+        }
+    }
+
+    private func readBrainstorm() throws -> BrainstormState {
+        try dbManager.dbPool.read { db in
+            try ChatConversationQueries.brainstorm(db, conversationID: conversationID)
+        }
+    }
+
+    private func refreshBrainstorm() {
+        do {
+            brainstorm = try readBrainstorm()
+        } catch {
+            NSLog("TargetChat: brainstorm mark not read: %@", String(describing: error))
+            brainstorm = .open
+        }
+        if brainstorm != .open { brainstormError = nil }
+    }
+
+    /// Go writes the mark. After a failure `brainstorm` is what is stored.
+    private func writeBrainstorm(_ state: BrainstormState) async throws {
+        brainstormWrites += 1
+        defer { brainstormWrites -= 1 }
+        let id = conversationID
+        do {
+            let _: ChatDone = try await writes.perform(.chatSetBrainstorm) {
+                ChatSetBrainstormRequest(requestID: $0, conversationID: id, state: state.rawValue)
+            }
+            brainstorm = state
+        } catch {
+            refreshBrainstorm()
+            throw error
+        }
+    }
+
+    /// The card of one action of a brainstorm's reply. A text is approved only
+    /// over the Intent it was written from: the one the turn's prompt was built
+    /// on, or, for a task the prompt did not list, the one stored now.
+    private func brainstormCard(_ action: ProposedAction, messageID: UUID) -> TargetActionCard {
+        var card = TargetActionCard(messageID: messageID, action: action, state: .pending)
+        guard action.type == .updateIntent else { return card }
+        let id = action.targetId ?? target.id
+        if let intent = turnStart.intents[id] {
+            card.expectedIntent = intent
+            return card
+        }
+        do {
+            card.expectedIntent = try dbManager.dbPool.read { db in try TargetQueries.fetchByID(db, id: id)?.intent }
+        } catch {
+            card.state = .failed(error.localizedDescription)
+        }
+        return card
+    }
+
+    // MARK: - Turns
+
     /// Stops the running turn or withdraws a queued one; a turn whose rows
     /// are still being written (board #670) ends as stopped once they
     /// landed, and is never sent.
@@ -404,6 +663,9 @@ final class TargetChatViewModel {
     /// ValueObservation cannot see — the turn boundary is where they have to
     /// appear. The host re-reads the task.
     private func turnFinished(_ outcome: EmbeddedChatEngine.TurnOutcome) {
+        // The owner's message is back in the box: still nothing from the owner.
+        if case .notStarted = outcome, turnEndedWait { waitsForOwner = true }
+        turnEndedWait = false
         switch outcome {
         case .failed(_, let message), .notStarted(let message):
             errorMessage = message
@@ -457,15 +719,22 @@ final class TargetChatViewModel {
     /// texts (one apply-run summary + a warning per malformed block), which
     /// the engine stores AFTER the reply, keeping the transcript in
     /// assistant-then-system order.
+    /// In a brainstorm (open when the turn started, or now), and after its
+    /// accepted text until the owner writes, nothing applies by itself,
+    /// whatever the mode, and the reply holds each proposed text.
     private func surfaceActions(_ input: ChatPostTurnInput) async -> ChatPostTurnResult {
         // Actions only from the text after the last tool call started: a block the
         // model revised after a tool result is applied once (TGT-BRIEF-03).
         let parsed = TargetActionParser.parse(reply: input.reply, finalText: input.finalText)
+        refreshBrainstorm()
+        let brainstorming = turnStart.brainstorm || brainstorm == .open || waitsForOwner
+        let prose = brainstorming
+            ? TargetBrainstorm.reply(prose: parsed.text, actions: parsed.actions, targetID: target.id) : parsed.text
         // When the AI emits only an action block, visible prose is empty; show a
         // placeholder so the turn isn't blank and gets persisted into the transcript.
         let displayText: String
-        if !parsed.text.isEmpty {
-            displayText = parsed.text
+        if !prose.isEmpty {
+            displayText = prose
         } else if !parsed.actions.isEmpty {
             displayText = "(proposed \(parsed.actions.count) action(s))"
         } else if !parsed.errors.isEmpty {
@@ -491,14 +760,17 @@ final class TargetChatViewModel {
         var failedSummaries: [String] = []
         var heldForApproval = 0
         for action in parsed.actions {
-            let card = TargetActionCard(messageID: assistantMessageID, action: action, state: .pending)
+            let card = brainstorming ? brainstormCard(action, messageID: assistantMessageID)
+                : TargetActionCard(messageID: assistantMessageID, action: action, state: .pending)
             actionCards.append(card)
-            if action.isExecute && !action.autoApplies(inChatFor: target.id) {
-                heldForApproval += 1
-            }
-            guard action.autoApplies(inChatFor: target.id) else { continue }
+            let autoApplies = action.autoApplies(inChatFor: target.id)
             let key = action.changeKey
-            if let done = alreadyApplied.firstIndex(where: { $0.key == key }) {
+            let done = autoApplies ? alreadyApplied.firstIndex { $0.key == key } : nil
+            guard autoApplies, !brainstorming || done != nil else {
+                if action.isExecute { heldForApproval += 1 }
+                continue
+            }
+            if let done {
                 appliedChanges.append(alreadyApplied.remove(at: done))
                 setState(.applied("already applied before the retry"), of: card.id)
                 continue
@@ -536,8 +808,9 @@ final class TargetChatViewModel {
             // Worded as "not applied automatically" rather than promising an
             // Approve: an action addressed outside the vertical line is held
             // here too, and approving that one fails at resolveActionTarget.
-            systemMessages.append(
-                "\(heldForApproval) change(s) aimed at another task were NOT applied " +
+            systemMessages.append(brainstorming
+                ? "\(heldForApproval) change(s) were NOT applied — decide on their cards."
+                : "\(heldForApproval) change(s) aimed at another task were NOT applied " +
                 "automatically — decide on their cards."
             )
         }
@@ -578,12 +851,14 @@ final class TargetChatViewModel {
     func approve(_ card: TargetActionCard, as kind: TargetActionKind? = nil) async {
         guard isDecidable(card.id) else { return }
         let action = Self.resolved(card.action, overrideKind: kind)
-        switch await applyAction(action, cardID: card.id) {
+        switch await applyAction(action, cardID: card.id, expectedIntent: card.expectedIntent) {
         case .success(let summary):
-            sendFollowUp("Action applied: \(summary). Continue with the task.")
+            let ending = isOwnText(action) ? await brainstormAccepted() : followUpEnding
+            sendFollowUp("Action applied: \(summary). \(ending.rawValue)")
         case .failure(let error):
             sendFollowUp("Action FAILED: \(error.localizedDescription). " +
-                         "Do NOT assume it was applied; suggest how to proceed.")
+                         "Do NOT assume it was applied; suggest how to proceed."
+                         + (waitsForOwner ? " " + FollowUpEnding.wait.rawValue : ""))
         }
         // A decided action is target activity whether or not the write stuck —
         // the host screen must re-derive its staleness badge either way.
@@ -596,12 +871,14 @@ final class TargetChatViewModel {
     /// reload again so the chat context stays current. The card counts as
     /// applying while the write waits. The caller decides what (if anything)
     /// is fed back into the conversation.
-    private func applyAction(_ action: ProposedAction, cardID: UUID) async -> Result<String, Error> {
+    private func applyAction(
+        _ action: ProposedAction, cardID: UUID, expectedIntent: String? = nil
+    ) async -> Result<String, Error> {
         applyingCardIDs.insert(cardID)
         defer { applyingCardIDs.remove(cardID) }
         reloadTarget()
         do {
-            let summary = try await applyLive(action)
+            let summary = try await applyLive(action, expectedIntent: expectedIntent)
             setState(.applied(summary), of: cardID)
             reloadTarget()
             return .success(summary)
@@ -612,10 +889,11 @@ final class TargetChatViewModel {
     }
 
     /// One action on the live task (or the task of its tree it addresses).
-    private func applyLive(_ action: ProposedAction) async throws -> String {
+    private func applyLive(_ action: ProposedAction, expectedIntent: String?) async throws -> String {
         try requireLiveTarget()
         let applyTarget = try resolveActionTarget(action)
-        var summary = try await TargetActionExecutor.apply(action, target: applyTarget, viewModel: viewModel)
+        var summary = try await TargetActionExecutor.apply(action, target: applyTarget, viewModel: viewModel,
+                                                           expectedIntent: expectedIntent)
         if applyTarget.id != target.id { summary += " [in task #\(applyTarget.id)]" }
         return summary
     }
@@ -660,11 +938,13 @@ final class TargetChatViewModel {
 
         var applied: [String] = []
         var failed: [String] = []
+        var acceptedText = false
         for card in pending {
             do {
-                let summary = try await applyLive(card.action)
+                let summary = try await applyLive(card.action, expectedIntent: card.expectedIntent)
                 setState(.applied(summary), of: card.id)
                 applied.append(summary)
+                if isOwnText(card.action) { acceptedText = true }
             } catch {
                 setState(.failed(error.localizedDescription), of: card.id)
                 failed.append(error.localizedDescription)
@@ -688,7 +968,7 @@ final class TargetChatViewModel {
             parts.append("Actions FAILED (\(failed.count)): \(failed.joined(separator: "; ")). " +
                          "Do NOT assume they were applied.")
         }
-        parts.append("Continue with the task.")
+        parts.append((acceptedText ? await brainstormAccepted() : followUpEnding).rawValue)
         sendFollowUp(parts.joined(separator: " "))
         onTargetActivity?()
     }
@@ -961,6 +1241,12 @@ final class TargetChatViewModel {
     /// assistant can address them with "target_id". Empty string when the task
     /// has neither a parent nor sub-tasks (the block is then omitted).
     nonisolated static func taskTreeBlock(target: Target, dbPool: DatabasePool) -> String {
+        taskTree(target: target, dbPool: dbPool).block
+    }
+
+    /// The block, and the Intent of every task it lists as the same read
+    /// found it (by id).
+    nonisolated private static func taskTree(target: Target, dbPool: DatabasePool) -> (block: String, intents: [Int: String]) {
         // PROJ-01: same defensive exclusion as resolveActionTarget's query —
         // this target chat only ever opens for a personal target.
         let all = (try? dbPool.read { db in
@@ -992,7 +1278,10 @@ final class TargetChatViewModel {
         }
         walk(target.id, depth: 0)
 
-        guard !ancestors.isEmpty || !flat.isEmpty else { return "" }
+        guard !ancestors.isEmpty || !flat.isEmpty else { return ("", [:]) }
+        // Cap so a huge tree cannot flood the prompt; the cut is reported.
+        let cap = 50
+        let listed = ancestors + flat.prefix(cap).map(\.node)
 
         func describe(_ t: Target) -> String {
             "#\(t.id) \"\(t.text)\" (\(t.status), \(Int((t.progress * 100).rounded()))%)"
@@ -1004,8 +1293,6 @@ final class TargetChatViewModel {
         }
         if !flat.isEmpty {
             lines.append("Sub-tasks (with their sub-items):")
-            // Cap so a huge tree cannot flood the prompt; the cut is reported.
-            let cap = 50
             for (depth, node) in flat.prefix(cap) {
                 let indent = String(repeating: "  ", count: depth)
                 lines.append("\(indent)- \(describe(node))")
@@ -1017,12 +1304,13 @@ final class TargetChatViewModel {
             }
             if flat.count > cap { lines.append("(… \(flat.count - cap) more sub-tasks omitted)") }
         }
-        return """
+        let block = """
 
         === TASK TREE ===
         Tasks you may also act on with "target_id" (this task's parents and sub-tasks):
         \(lines.joined(separator: "\n"))
         """
+        return (block, Dictionary(listed.map { ($0.id, $0.intent) }) { first, _ in first })
     }
 
     /// This target's subjects for the MEMORY block: every track linked via
@@ -1079,7 +1367,10 @@ final class TargetChatViewModel {
         memoryVaultDir: String? = Constants.memoryVaultDir(),
         skillsDir: String? = SkillsCatalog.defaultDir(),
         toolsAvailable: Bool = true,
-        localOnly: LocalOnlySettings = .current()
+        localOnly: LocalOnlySettings = .current(),
+        brainstorm: Bool = false,
+        // The TASK TREE block when the caller already rendered it; nil = render it here.
+        treeBlock: String? = nil
     ) -> String {
         let ws: Workspace? = try? dbPool.read { db in
             try WorkspaceQueries.fetchWorkspace(db)
@@ -1121,7 +1412,7 @@ final class TargetChatViewModel {
         task (target) tracked in their workspace.
 
         \(Self.taskContextBlock(target))
-        \(Self.taskTreeBlock(target: target, dbPool: dbPool))
+        \(treeBlock ?? Self.taskTreeBlock(target: target, dbPool: dbPool))
         \(Self.watchActivityBlock(target: target, dbPool: dbPool))\(Self.labelsInUseBlock(dbPool: dbPool))
 
         \(memoryBlock)\(Self.taskActionsContract)
@@ -1155,12 +1446,14 @@ final class TargetChatViewModel {
         - Every referenced message MUST have a link
         - Link text describes WHAT is linked, not "link" or "click here"\(linkSourceRule)
         - NEVER link to a channel when the user asked for a specific message — resolve the actual ts first
+        - \(ChatPromptRules.inboxSetupLinkRule)
 
         === RESPONSE STYLE ===
         - Be concise and direct
         - Match the user's language
         - Use markdown for readability
-        """ + skillsSuffix + "\n\n" + ChatQuestionsContract.promptBlock
+        """ + skillsSuffix + "\n\n" + (brainstorm ? TargetBrainstorm.promptBlock + "\n\n" : "")
+            + ChatQuestionsContract.promptBlock
     }
 }
 

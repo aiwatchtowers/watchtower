@@ -11,7 +11,8 @@ package daemon
 // startupCalendarSync before the first cycle on the same goroutine), so
 // two cycle phases never race to open or close it. The phases run off the
 // cycle (approval-hook on a DB hook, automation-events inside a cycle,
-// built-in-sweep from the executor's probe) ask HeldNow and open nothing:
+// built-in-sweep from the executor's probe, and the step of a new hold with
+// the Inbox re-match, lease_held.go) ask HeldNow and open nothing:
 // their writes are short; one in flight when the lease goes is fenced off
 // by the runner (its epoch no longer holds) and re-derived by the next
 // holder from the journal.

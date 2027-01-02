@@ -2,7 +2,7 @@
 
 `internal/inbox/` finds what waits for the owner (mentions, direct messages, replies, assigned issues, invitations, mail) and closes it when the owner answers at the source. It is mechanical: no AI calls. Daemon phase `phaseInbox`, switch `inbox.enabled` (feature `secretary-inbox`, `CostNone`).
 
-Contracts: [docs/inventory/inbox-pulse.md](../inventory/inbox-pulse.md) (INBOX-02, 05 and 09 are in force; 01, 03, 04, 06 and 07 are retired). Design: [2026-09-14-inbox-demolition-design.md](../superpowers/specs/2026-09-14-inbox-demolition-design.md). The Inbox screen itself: [inbox-core.md](inbox-core.md).
+Contracts: [docs/inventory/inbox-pulse.md](../inventory/inbox-pulse.md) (INBOX-02, 05, 09, 10 and 11 are in force; 01, 03, 04, 06 and 07 are retired). Design: [2026-09-14-inbox-demolition-design.md](../superpowers/specs/2026-09-14-inbox-demolition-design.md). The Inbox screen itself: [inbox-core.md](inbox-core.md).
 
 ## One run
 
@@ -15,6 +15,8 @@ Contracts: [docs/inventory/inbox-pulse.md](../inventory/inbox-pulse.md) (INBOX-0
 5. Watermark `inbox_last_processed_ts` (INBOX-09). Any detector error, or a Slack sync error, leaves it where it was, so the next run looks at the same period again. One source's error never stops the others.
 
 A run without an owner identity does nothing. A manual run that did not wait for a clean sync leaves the watermark to the daemon's next clean one (`HoldWatermark`).
+
+After the one-time clearing of the Inbox every source detector also asks whether a record was there before it: [inbox-clearing.md](inbox-clearing.md). Each writer that adds a message to an item matches it against the owner's rules in the same transaction: [inbox-rules.md](inbox-rules.md).
 
 ## Grouping of Slack messages
 
@@ -35,7 +37,7 @@ A run without an owner identity does nothing. A manual run that did not wait for
 
 ## Who reads the items
 
-- **The Inbox's Messages filter and its badge** (`InboxQueries.fetchOpenMessages`, `unreadOpenMessageCount`): open actionable items, newest `MAX(created_at, mentioned_at)` first, at most 200. Both use Home's clause (`HomeFeedQueries.openMessageClause`) without Home's 72-hour window, over the same rows, so the badge never counts a message the list does not show.
+- **The Inbox's Messages filter and its badge** (`InboxQueries.fetchOpenMessages`, `unreadOpenMessageCount`): open actionable items that no rule folds, the raised ones first, then newest `MAX(created_at, mentioned_at)`, at most 200. Both use Home's clause (`HomeFeedQueries.openMessageClause`) without Home's 72-hour window, over the same rows, so the badge never counts a message the list does not show.
 - **Catch-Up** gathers and acknowledges by `MAX(created_at, mentioned_at)` (CATCHUP-01).
 - **The daily briefing** lists each message of an accumulated item once, each sender as `Name (id)`.
 - **Meeting prep**, **custom tracks** and the **Slack reaction sync** read them as material.

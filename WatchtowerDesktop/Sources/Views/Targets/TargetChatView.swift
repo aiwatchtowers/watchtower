@@ -183,9 +183,39 @@ struct TargetChatPane: View {
 
     /// Below the feed: proposals whose turn never persisted a message (a
     /// stream that died mid-turn — without a slot of their own they would be
-    /// unreachable), the feed's last gesture error and a deleted task.
-    @ViewBuilder
+    /// unreachable), the feed's last gesture error and a deleted task. Last,
+    /// next to the input: the line of an open brainstorm.
     private var footer: some View {
+        VStack(spacing: 0) {
+            unattached
+            if chatVM.brainstorm == .open, !chatVM.targetGone { brainstormLine }
+        }
+    }
+
+    /// Says why nothing applies by itself, and is the way out.
+    private var brainstormLine: some View {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            HStack(spacing: Spacing.small) {
+                Text("Brainstorm: every change waits for your Approve")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("End Brainstorm") { Task { await chatVM.endBrainstorm() } }
+                    .buttonStyle(.kitSecondary)
+                    .controlSize(.small)
+                    .disabled(chatVM.isEndingBrainstorm)
+                    .accessibilityIdentifier("chat.target.endBrainstorm")
+            }
+            if let error = chatVM.brainstormError {
+                Text(error).font(.caption).foregroundStyle(Tone.error)
+            }
+        }
+        .padding(.horizontal, Spacing.large)
+        .padding(.vertical, Spacing.small)
+    }
+
+    @ViewBuilder
+    private var unattached: some View {
         let orphans = AgentActionFeed.unattached(
             rows: chatVM.actionFeed.rows,
             messageTurnIDs: Set(chatVM.engine.messages.map(\.message.turnID).filter { !$0.isEmpty })

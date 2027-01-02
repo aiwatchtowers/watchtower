@@ -89,6 +89,27 @@ enum InboxFixtures {
         return card
     }
 
+    /// "Folded by your rules" with rows 1...n, newest first, as Go builds it
+    /// (`foldedCard`): each item with its rule's label and an open ref that
+    /// does not wait.
+    static func folded(_ n: Int) throws -> Card {
+        try legacy("legacy:folded", kind: .messages, stamp: "2026-11-16T09:00:00Z", unread: false, group: .folded) { card in
+            card.title = "Folded by your rules"
+            card.waiting = 0
+            card.waitingOlder = 0
+            card.legacy?.items = (1...n).map { index in
+                LegacyItem(
+                    refKind: .inboxItem, id: Int64(index), title: "Colleague \(index) in #release", subtitle: "Slack", preview: "",
+                    stamp: "2026-11-16T09:00:00Z", end: "", unread: false, high: false, stopped: false, done: false, date: "",
+                    rule: "Thread replies in #release", older: false
+                )
+            }
+            card.refFacts = (1...n).map { index in
+                ref(.inboxItem, Int64(index), waits: false, reply: true) { $0.title = "Colleague \(index) in #release" }
+            }
+        }
+    }
+
     static func folder(
         _ id: Int64,
         kind: FolderKind = .owner,

@@ -99,7 +99,7 @@ The v2 `error` event arrives as `StreamEvent.failure` with its code. `EmbeddedCh
 - On a provider without the chat gate (Codex, OpenCode, `agy`, Copilot) a turn that reads a folder has no write tools and no Quick Connections, and no chat has built-ins.
 - `EmbeddedChatReplay.historyUnreadableContextTypes` is a copy of Go's `boundConversation` list. Both are checked against `internal/tools/testdata/history_unreadable_context_types.json`, so a new bound context type goes to all three.
 - The task chat's `watchtower-action` cards live in memory only.
-- `TargetBriefCenter` runs count against the 3-turn limit. A brief whose turn cannot start lands in the task chat's composer, after any draft there.
+- `TargetBriefCenter` runs count against the 3-turn limit. A brief whose turn cannot start lands in the task chat's composer, after any draft there; a brainstorm whose mark was not written puts nothing there.
 - The setup assistants own their memory engines directly; the window is their lifetime, and nothing of theirs survives a restart. They share the app's gate. The connect assistant's chat has no draft mirror either.
 - Waiting messages after a restart come back as **one** draft: their texts joined by line breaks, quotes as plain text, files lost. The typed draft is not saved, and neither are words already returned to a field: those live in memory only. A kill between the stored owner row and the clear shows that text again as a draft.
 - The quit waits for the draft writes at most 3 s (`DatabaseDraftMirror.settleForQuit`); a write that has not landed by then may be lost. A failed write goes again with the next one and once at the quit.

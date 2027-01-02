@@ -360,6 +360,27 @@ final class HomeWaitingInboxTests: XCTestCase {
         XCTAssertFalse(tower.acts.contains { $0.verb != .read }, "Home proposes no reply: \(tower.acts.dropFirst(before))")
     }
 
+    /// Reply on a row behind the card's "▸ N more threads": the fold opens on it.
+    func testHomeReplyOpensTheThreadFold() async throws {
+        let pool = try pool()
+        try await pool.write { db in
+            for id in 1...8 {
+                try db.execute(sql: """
+                    INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, status)
+                    VALUES (?, '1:C1', ?, '1:U2', 'mention', 'Can you look?', '', 'pending')
+                    """, arguments: [id, "\(id).0"])
+            }
+        }
+        let tower = FeedCaseTransport(serving: InboxListFeeds.feed(cards: [try InboxListFeeds.threads(n: 8)]), pool: pool)
+        try tower.seedFolders()
+        let vm = try strip(pool)
+        await vm.followWriting(tower)
+        XCTAssertFalse(vm.listEntries.contains { $0.id == "o7#inbox_item:8" }, "folded before the press")
+        await vm.openFromHome(cardID: "o7", replyTo: 8)
+        XCTAssertEqual(vm.selectedEntryID, "o7#inbox_item:8")
+        XCTAssertEqual(vm.replyState(8), .composing(text: "", error: nil))
+    }
+
     /// On an Inbox that has not read yet the draft waits for the first read
     /// holding the item, so the read's cleanup cannot drop it.
     func testHomeReplyOnColdInboxOpensAfterFirstRead() async throws {
@@ -399,7 +420,7 @@ final class HomeWaitingInboxTests: XCTestCase {
     }
 
     /// An item answered elsewhere meanwhile: the pending reply is dropped,
-    /// no draft opens (the card pane's "This card is gone" is Task 10's).
+    /// no draft opens (the card pane's gone line is Task 10's).
     func testHomeReplyItemGoneClearsThePendingReply() async throws {
         let (vm, _) = try await following("desktop_folder_pane_reply_row")
         await vm.openFromHome(cardID: "o1", replyTo: 99)
@@ -610,7 +631,7 @@ final class HomeWaitingInboxTests: XCTestCase {
         let pane = ActionStripActionsView(
             vm: vm, cheatSheetRows: [], feature: .on(lastCheck: nil), isEnabling: false, featureError: nil,
             onEnable: {}, onOpenSettings: {}, onOpen: { _ in })
-        XCTAssertNoThrow(try pane.inspect().find(viewWithAccessibilityIdentifier: "inbox.cardGone").find(text: "This card is gone"))
+        XCTAssertNoThrow(try pane.inspect().find(viewWithAccessibilityIdentifier: "inbox.cardGone").find(text: "This card is no longer in the Inbox"))
         XCTAssertThrowsError(try pane.inspect().find(text: "Select a card"))
     }
 

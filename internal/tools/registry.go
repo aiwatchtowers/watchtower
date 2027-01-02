@@ -16,9 +16,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
@@ -604,6 +606,10 @@ type Registry struct {
 	hiddenSources func() []string
 	// recipeSources lists the sources a recipe may read (SetRecipeSources).
 	recipeSources func(automationID int64) []string
+	// unreadMarks holds the chats whose brainstorm mark could not be read at
+	// their last call, so a repeated failure is logged once; a Fenced copy
+	// shares it.
+	unreadMarks *sync.Map
 }
 
 // Fenced returns a copy of the registry whose decision writes ask fence
@@ -632,7 +638,7 @@ func (r *Registry) wdb() *db.DB { return r.db.WithWriteFence(r.fence) }
 
 // New creates a registry backed by d.
 func New(d *db.DB) *Registry {
-	return &Registry{db: d, tools: map[string]*Tool{}, reads: newReadBudget()}
+	return &Registry{db: d, tools: map[string]*Tool{}, reads: newReadBudget(), unreadMarks: &sync.Map{}}
 }
 
 // Register adds a tool; names are unique and write tools need a schema.
@@ -1331,8 +1337,10 @@ func directApplyGate(t *Tool, b Binding) error {
 // External — the read side decides too (AGENT-03). DirectApply is execute for
 // this call only; the stored trust row is not consulted or changed. An
 // AlwaysAsk tool is ask on the same grounds as External, and so is every
-// call of an AskOnly binding and every call the binding's CardOnly names (a
-// Watchman check-in's goal and instruction writes). Otherwise the row
+// call of an AskOnly binding, every call the binding's CardOnly names (a
+// Watchman check-in's goal and instruction writes) and every call of a chat
+// whose brainstorm is open or whose mark cannot be read (read at each call, so
+// the stored trust works again once the brainstorm ended). Otherwise the row
 // for the binding's own surface decides: an execute set for another surface
 // does not apply here. The automation surface has its own order
 // (resolveAutomationTrust); auto reports that an automation grant decided.
@@ -1343,6 +1351,9 @@ func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessa
 		if ask, err := t.AskFirst(ctx, r.db, args, b); ask || err != nil {
 			return TrustAsk, false, nil //nolint:nilerr // an error is an answer here: the owner's Approve
 		}
+	}
+	if r.brainstormOpen(ctx, b.ConversationID) {
+		return TrustAsk, false, nil
 	}
 	if b.AskOnly || (b.CardOnly != nil && b.CardOnly(t.Name)) {
 		return TrustAsk, false, nil
@@ -1362,6 +1373,20 @@ func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessa
 	}
 	trust, err = r.Trust(t.Name, b.Surface)
 	return trust, false, err
+}
+
+// brainstormOpen reports whether a chat's brainstorm is open; a mark that
+// cannot be read counts as open and is logged, once until it reads again.
+func (r *Registry) brainstormOpen(ctx context.Context, conversationID int64) bool {
+	open, err := r.db.ChatBrainstormOpen(ctx, conversationID)
+	if err != nil {
+		if _, logged := r.unreadMarks.LoadOrStore(conversationID, true); !logged {
+			log.Printf("tools: %v; its changes wait for Approve", err)
+		}
+		return true
+	}
+	r.unreadMarks.Delete(conversationID)
+	return open
 }
 
 // resolveAutomationTrust is the trust order on the automation surface (spec

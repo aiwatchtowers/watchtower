@@ -11,6 +11,7 @@ import (
 	"html"
 	"log"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/freshstart"
 	"watchtower/internal/prompts"
 	watchtowerslack "watchtower/internal/slack"
 )
@@ -405,7 +407,7 @@ func (p *Pipeline) detectAll(ctx context.Context, owner db.Owner, own trackerOwn
 		}
 	}
 	var e error
-	slack, e = p.detectSlackAccounts(lastTS)
+	slack, e = p.detectSlackAccounts(ctx, lastTS)
 	record("slack", e)
 	jira, e = detectJira(ctx, p.db, owner, own.jira, sinceTime)
 	record("jira", e)
@@ -443,7 +445,7 @@ func (p *Pipeline) detectAll(ctx context.Context, owner db.Owner, own trackerOwn
 // retries syncCurrentUser whenever current_user_id is empty,
 // internal/sync/orchestrator.go), so the residual exposure is at most the
 // messages synced during that single cycle, not an unbounded window.
-func (p *Pipeline) detectSlackAccounts(lastTS float64) (int, error) {
+func (p *Pipeline) detectSlackAccounts(ctx context.Context, lastTS float64) (int, error) {
 	accounts, err := p.db.ListEnabledSlackAccounts()
 	if err != nil {
 		return 0, fmt.Errorf("listing enabled slack accounts: %w", err)
@@ -456,7 +458,7 @@ func (p *Pipeline) detectSlackAccounts(lastTS float64) (int, error) {
 			p.logger.Printf("inbox: slack account %d: current_user_id not yet resolved, skipping", acct.ID)
 			continue
 		}
-		n, e := p.detectSlackTriggers(acct.ID, acct.CurrentUserID, lastTS)
+		n, e := p.detectSlackTriggers(ctx, acct.ID, acct.CurrentUserID, lastTS)
 		created += n
 		if e != nil {
 			errs = append(errs, fmt.Errorf("account %d: %w", acct.ID, e))
@@ -466,9 +468,11 @@ func (p *Pipeline) detectSlackAccounts(lastTS float64) (int, error) {
 }
 
 // detectSlackTriggers detects @mentions, DMs, thread replies and reactions
-// from Slack messages for one connected account. Returns the count of newly
-// created inbox items.
-func (p *Pipeline) detectSlackTriggers(accountID int64, currentUserID string, lastTS float64) (int, error) {
+// from Slack messages for one connected account. A message known to be stored
+// before the Inbox was cleared is left out (freshstart); a reaction carries no
+// storing time and is not checked. Returns the count of newly created inbox
+// items.
+func (p *Pipeline) detectSlackTriggers(ctx context.Context, accountID int64, currentUserID string, lastTS float64) (int, error) {
 	mentions, err := p.db.FindPendingMentions(accountID, currentUserID, lastTS)
 	if err != nil {
 		return 0, fmt.Errorf("finding mentions: %w", err)
@@ -493,11 +497,16 @@ func (p *Pipeline) detectSlackTriggers(accountID int64, currentUserID string, la
 		errs = append(errs, fmt.Errorf("finding reaction requests: %w", err))
 	}
 
+	fresh, err := freshstart.Load(ctx, p.db)
+	if err != nil {
+		return 0, errors.Join(append(errs, err)...)
+	}
 	candidates := append(mentions, dms...)
 	candidates = append(candidates, threadReplies...)
+	candidates = slices.DeleteFunc(candidates, func(c db.InboxCandidate) bool { return fresh.MessageSeen(c.SyncedAt, c.TSUnix) })
 	candidates = append(candidates, reactions...)
 
-	created, err := p.createItemsFromCandidates(candidates, currentUserID, false)
+	created, err := p.createItemsFromCandidates(candidates, currentUserID)
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -531,20 +540,16 @@ func (p *Pipeline) detectSlackTriggers(accountID int64, currentUserID string, la
 // unrelated mention in the same channel.
 //
 // currentUserID is used only for the closing-signal reply check
-// (CheckUserRepliedBefore). dryRun has no live caller today —
-// detectSlackTriggers always passes false. When dryRun is true every read
-// still runs, so the returned count matches exactly what a real run would
-// create, but both writes that mutate inbox_items (the fold into an existing
-// item, and CreateInboxItem for a new item) are skipped.
+// (CheckUserRepliedBefore).
 //
 // A failed read or write does not stop the remaining groups; every failure is
 // joined into the returned error (a UNIQUE conflict is an already-surfaced
 // message, not a failure) so the caller's watermark gate sees it (INBOX-09).
-func (p *Pipeline) createItemsFromCandidates(candidates []db.InboxCandidate, currentUserID string, dryRun bool) (int, error) {
+func (p *Pipeline) createItemsFromCandidates(candidates []db.InboxCandidate, currentUserID string) (int, error) {
 	created := 0
 	var errs []error
 	for key, grp := range groupCandidates(candidates) {
-		n, err := p.surfaceGroup(key, grp, currentUserID, dryRun)
+		n, err := p.surfaceGroup(key, grp, currentUserID)
 		created += n
 		if err != nil {
 			errs = append(errs, err)
@@ -603,6 +608,19 @@ func (g *candidateGroup) candidates(thread bool) []db.InboxCandidate {
 	return kept
 }
 
+// messages is the sender and trigger of every message of the group, oldest
+// first, for the owner's Inbox rules. The ones that are not surfaced (a
+// thread's earlier messages, a closing signal) are here too.
+func (g *candidateGroup) messages() []db.InboxMention {
+	all := append([]db.InboxCandidate(nil), g.all...)
+	sort.SliceStable(all, func(i, j int) bool { return all[i].TSUnix < all[j].TSUnix })
+	out := make([]db.InboxMention, 0, len(all))
+	for _, c := range all {
+		out = append(out, db.InboxMention{TS: c.MessageTS, SenderID: c.SenderUserID, Trigger: c.TriggerType})
+	}
+	return out
+}
+
 // surfaceable drops the messages with nothing to show and the closing
 // signals ("thanks", "ok", …) the owner already answered, each on its own.
 // It returns one mention per message left, the newest of them and its
@@ -629,7 +647,7 @@ func (p *Pipeline) surfaceable(kept []db.InboxCandidate, currentUserID string) (
 
 // surfaceGroup creates the group's item, or folds it into the pending item
 // already covering the thread or channel. It returns 1 when it created one.
-func (p *Pipeline) surfaceGroup(key candidateKey, grp *candidateGroup, currentUserID string, dryRun bool) (int, error) {
+func (p *Pipeline) surfaceGroup(key candidateKey, grp *candidateGroup, currentUserID string) (int, error) {
 	thread := key.threadTS != ""
 	mentions, c, snippet, ok := p.surfaceable(grp.candidates(thread), currentUserID)
 	if !ok {
@@ -651,22 +669,24 @@ func (p *Pipeline) surfaceGroup(key candidateKey, grp *candidateGroup, currentUs
 		Permalink:      c.Permalink,
 		WaitingUserIDs: toWaitingJSON(senderList),
 	}
-	if !thread {
-		latest.Mentions, latest.MentionsEarlier = db.PackInboxMentions(mentions)
+	// What the owner's Inbox rules need about the messages the item will not
+	// list: a thread item lists none, so every message of the group; a
+	// channel item those that do not fit its list.
+	group := grp.messages()
+	if thread {
+		latest.UnlistedMessages = db.PackUnlistedMessages(group)
+	} else {
+		var fell []db.InboxMention
+		latest.Mentions, latest.MentionsEarlier, fell = db.PackInboxMentions(mentions)
+		latest.UnlistedMessages = db.PackUnlistedMessages(fell)
 	}
 
 	existingID, err := p.db.FindPendingInboxByThread(c.ChannelID, c.ThreadTS)
 	if err != nil {
 		return 0, err
 	}
-	if dryRun {
-		if existingID > 0 {
-			return 0, nil
-		}
-		return 1, nil
-	}
 	if existingID > 0 {
-		return 0, p.foldInto(existingID, thread, latest, mentions, senderList)
+		return 0, p.foldInto(existingID, thread, latest, mentions, group, senderList)
 	}
 	if _, err := p.db.CreateInboxItem(latest); err != nil {
 		if isUniqueConflict(err) {
@@ -679,12 +699,14 @@ func (p *Pipeline) surfaceGroup(key candidateKey, grp *candidateGroup, currentUs
 
 // foldInto folds a group into the pending item already covering it: a thread
 // item takes the thread's latest message, a channel item appends the new
-// messages (and is left untouched when none is new).
-func (p *Pipeline) foldInto(id int, thread bool, latest db.InboxItem, mentions []db.InboxMention, senders []string) error {
+// messages (and is left untouched when none is new). group is every message
+// of the group: a thread item shows only the latest, and the owner's Inbox
+// rules still count the others.
+func (p *Pipeline) foldInto(id int, thread bool, latest db.InboxItem, mentions, group []db.InboxMention, senders []string) error {
 	grew := true
 	var err error
 	if thread {
-		err = p.db.UpdateInboxItemSnippet(id, latest.MessageTS, latest.SenderUserID, latest.Snippet, latest.Context, latest.RawText, latest.Permalink)
+		err = p.db.UpdateInboxItemSnippet(id, latest.MessageTS, latest.SenderUserID, latest.Snippet, latest.Context, latest.RawText, latest.Permalink, group)
 	} else {
 		grew, err = p.db.AppendInboxMentions(id, latest, mentions)
 	}

@@ -11,6 +11,8 @@ struct InboxRefHooks {
     let vm: ActionStripViewModel
     let navScreens: Set<String>
     var workbenches: [Workbench] = []
+    /// The output whose rows these are; nil in a legacy list.
+    var cardID: Int64?
     /// `MacAgentActionCard.sessionHoldsCall` for a proposal (a connector call).
     var sessionHoldsCall: (AgentAction) -> Bool = { _ in false }
     /// The idea verdicts' `IdeasViewModel` is there; without it an idea
@@ -21,7 +23,7 @@ struct InboxRefHooks {
 
     var hooks: ArtifactRefHooks {
         Self.make(
-            isShown: { vm.folderMenu.snapshot.refState.isShown($0) },
+            isShown: { vm.folderMenu.snapshot.refState.isShown($0, in: cardID) },
             content: content, subject: subject, workbenches: workbenches, onCommand: onCommand, onPress: onPress)
     }
 
@@ -112,7 +114,8 @@ struct InboxRefHooks {
     /// Whether the item has a write path is Go's (`reply` on the Messages
     /// card's item).
     func messageReply(_ row: HomeFeedInboxRow) -> InboxRowActionsContent? {
-        guard vm.folderMenu.snapshot.waitingForMe.messagesStandIn, vm.canReply(Int64(row.item.id)) else { return nil }
+        guard vm.folderMenu.snapshot.waitingForMe.messagesStandIn || vm.selectedCard?.group == .folded,
+              vm.canReply(Int64(row.item.id)) else { return nil }
         let id = row.item.id
         return InboxRowActionsContent(
             kind: .inboxItem(openLabel: nil, openEnabled: false, canReply: true, showsHandToAgent: true),
@@ -125,6 +128,12 @@ struct InboxRefHooks {
     static func replyHost(_ item: InboxListItem?) -> String {
         guard case let .output(card)? = item else { return "Messages" }
         return card.title.isEmpty ? "Automation output" : card.title
+    }
+
+    /// The output `item` is, nil for any other card.
+    static func cardID(_ item: InboxListItem?) -> Int64? {
+        guard case let .output(card)? = item else { return nil }
+        return card.id
     }
 
     private func kind(_ ref: InboxRef) -> InboxRowActionsContent.Kind? {

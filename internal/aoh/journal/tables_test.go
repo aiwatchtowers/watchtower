@@ -159,7 +159,7 @@ var fillRules = []string{"''", "NULL", "@recipe_path"}
 var (
 	naturalKeyRules = []string{"@automation_key"}
 	scrubRules      = []string{"@drop_attention_sources", "@drop_workbench_automation_notes"}
-	accountRules    = []string{"@inbox_source_key", "@agent_action_context", "@agent_action_args", "@calendar_account", "@learned_rule_scope"}
+	accountRules    = []string{"@inbox_source_key", "@agent_action_context", "@agent_action_args", "@calendar_account", "@learned_rule_scope", "@inbox_rule_ids"}
 )
 
 func shipped(c Class) bool {
@@ -272,6 +272,9 @@ func TestAOHColumnAllowListCoversSchema(t *testing.T) {
 				"%s: an AccountRef names a column", name)
 			if a.IDColumn != "" || len(a.ByKind) > 0 {
 				require.NotEmptyf(t, a.Source, "%s: an account id column needs its Source", name)
+			}
+			if a.ZeroIsNone {
+				require.Truef(t, strings.HasPrefix(a.Source, "@") && a.IDColumn != "", "%s: ZeroIsNone reads an id column whose kind a row column names", name)
 			}
 			if col, ok := strings.CutPrefix(a.Source, "@"); ok {
 				require.Containsf(t, spec.Columns, col, "%s: account source column %s must ship", name, col)
@@ -556,6 +559,7 @@ var namespacedEmbedded = []string{
 	"tracks.channel_ids", "tracks.participants", "track_states.participants",
 	"user_profile.reports", "user_profile.peers", "user_profile.starred_channels", "user_profile.starred_people",
 	"inbox_items.waiting_user_ids", "user_interactions.shared_channel_ids", "inbox_learned_rules.scope_key",
+	"inbox_items.mentions", "inbox_items.unlisted_messages",
 	"reminders.message_ref", "briefings.team_pulse", "briefings.coaching", "briefings.attention",
 }
 
@@ -566,6 +570,8 @@ var namespacedByRule = map[string]string{
 	"inbox_items.sender_user_id": "@inbox_source_key",
 	"agent_actions.context_id":   "@agent_action_context",
 	"agent_actions.args_json":    "@agent_action_args",
+	"inbox_rules.senders":        "@inbox_rule_ids",
+	"inbox_rules.channels":       "@inbox_rule_ids",
 }
 
 // TestAOHNamespacedSlackIDsDeclared: a Slack id carries the local account

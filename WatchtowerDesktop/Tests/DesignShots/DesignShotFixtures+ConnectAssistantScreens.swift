@@ -19,11 +19,11 @@ enum ConnectAssistantScreenFixtures {
                 AnyView(GoogleDetailAgentScene(harness: .fixture("claude")))
             },
             DesignShot(name: "connect-onboarding-step", size: NSSize(width: 860, height: 0)) {
-                AnyView(OnboardingConnectAgentScene(harness: .fixture("claude")))
+                AnyView(OnboardingConnectScene(harness: .fixture("claude")))
             },
             // The step beside the 380 pt panel in the 800 pt minimum window: the pair stacks.
             DesignShot(name: "connect-onboarding-step-narrow", size: NSSize(width: 420, height: 0)) {
-                AnyView(OnboardingConnectAgentScene(harness: .fixture("claude")))
+                AnyView(OnboardingConnectScene(harness: .fixture("claude")))
             }
         ]
     }
@@ -88,55 +88,39 @@ private struct GoogleDetailAgentScene: View {
     }
 }
 
-/// Onboarding step 2 from its own rows (`OnboardingConnectSourceRow`):
-/// **Connect with Claude** first on every source and today's **Connect**
-/// second; **Continue** stays the one prominent button.
-private struct OnboardingConnectAgentScene: View {
-    let harness: ConnectHarness
-
-    private static let sources: [(letter: String, title: String, subtitle: String)] = [
-        ("S", "Slack", "Messages, mentions, threads · for work communication"),
-        ("G", "Google", "Calendar and Gmail · for meetings and mail"),
-        ("J", "Jira", "Issues and boards · for tasks"),
-        ("L", "Linear", "Issues, cycles and projects · for tasks")
-    ]
+/// Onboarding step 2 from its own parts (`OnboardingConnectLayout`,
+/// `OnboardingConnectSourceRow`), with the cards and the line `OnboardingConnectPlan` gives the real step. With a
+/// harness, **Connect with Claude** comes first on every source and today's
+/// **Connect** second; **Continue** stays the one prominent button.
+struct OnboardingConnectScene: View {
+    var harness: ConnectHarness?
+    var goals = Set(OnboardingGoal.allCases)
+    var policy = ManagedPolicy.none
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.large) {
             OnboardingStepIndicator(steps: [.purpose, .connect, .aiConsent], current: .connect)
                 .frame(maxWidth: .infinity)
-            VStack(alignment: .leading, spacing: Spacing.compact) {
-                Text("Connect your sources").font(.headline)
-                Text("Only what your goals need. Skip any of them and connect later in the Connections tab.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            VStack(spacing: Spacing.small) {
-                ForEach(Self.sources, id: \.title) { source in
-                    OnboardingConnectSourceRow(
-                        letter: source.letter, title: source.title, subtitle: source.subtitle,
-                        connect: {}, agent: (harness, {}))
-                }
-            }
-            Label(ConnectAssistantPresentation.onboardingFootnote(harness), systemImage: "lock")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            HStack {
-                Button("Back") {}
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("You can continue without any")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button {} label: { Text("Continue").fontWeight(.semibold).frame(minWidth: 120) }
-                    .onboardingPrimaryButton()
-            }
-            .padding(.top, Spacing.regular)
+            OnboardingConnectLayout(
+                line: OnboardingConnectPlan.line(for: goals, policy: policy),
+                sources: OnboardingConnectPlan.sources(for: goals, policy: policy),
+                harness: harness, onBack: {}, onContinue: {}, row: { row($0) }, notice: { EmptyView() })
         }
         .padding(.horizontal, 48)
         .padding(.vertical, 28)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(Surface.window)
+    }
+
+    private func row(_ source: OnboardingConnectSource) -> some View {
+        let copy: (letter: String, title: String, subtitle: String) = switch source {
+        case .slack: ("S", "Slack", "Messages, mentions, threads · for work communication")
+        case .google: ("G", "Google", CompanyConnectionsPresentation.onboardingGoogleSubtitle(offersGmail: false))
+        case .jira: ("J", "Jira", "Issues and boards · for tasks")
+        case .linear: ("L", "Linear", "Issues, cycles and projects · for tasks")
+        }
+        return OnboardingConnectSourceRow(
+            letter: copy.letter, title: copy.title, subtitle: copy.subtitle,
+            connect: {}, agent: harness.map { ($0, {}) })
     }
 }

@@ -6,6 +6,7 @@ import WatchtowerCore
 import WatchtowerInterface
 import WatchtowerSync
 import ChatUI
+import ChatWire
 
 @MainActor
 @Observable
@@ -17,8 +18,16 @@ final class AppState {
     /// `WatchtowerApp` describes cannot arise. Tests still construct their own
     /// `AppState()` instances.
     static let shared = AppState()
-    var selectedDestination: SidebarDestination = .home
-    var isHelpChatShown = false // the ⌘/ chat popup over the current tab (in-app help)
+    var selectedDestination: SidebarDestination = .home {
+        didSet {
+            inboxSetup.destinationSet()
+            if selectedDestination != oldValue { closeScreenHelp() }
+        }
+    }
+    let inboxSetup = InboxSetupCenter() // the Inbox's one setup and when its tab shows it (`AppState+InboxSetup`)
+    var chatPanel: ChatPanelKind? // the chat panel over the current tab: the ⌘/ chat or help (`AppState+HelpChat`)
+    let helpChat = HelpChatState() // the help chat's model and what goes with it
+    let screenHelp = ScreenHelpState() // the "?" card over the tab (`AppState+ScreenHelp`)
     var welcomeTour = WelcomeTourState() // the welcome tour over the main screen (`AppState+WelcomeTour.swift`)
 
     /// Which feature ids are currently disabled — drives sidebar visibility,
@@ -69,6 +78,7 @@ final class AppState {
     @ObservationIgnored private(set) lazy var readinessCenter = ReadinessCenter(
         environment: readinessEnvironmentOverride ?? makeLiveReadinessEnvironment()
     )
+    @ObservationIgnored private(set) lazy var modules = makeModuleStateStore() // Try, Remove, Bring Back (`AppState+Modules`)
 
     /// The Home snapshot and the Getting ready memory, here so a read
     /// survives tab switches. Started with the main app's DB wiring, right
@@ -144,7 +154,7 @@ final class AppState {
     /// indicator survives navigating away from a track's detail.
     let trackScanCenter = TrackScanCenter()
 
-    /// App-wide, single-slot registry for the "Extract with AI" target
+    /// App-wide, single-slot registry for the "Split into several…" target
     /// extraction call, so its state survives the New Target sheet being
     /// closed mid-extraction.
     let targetExtractCenter = TargetExtractCenter()
@@ -164,11 +174,13 @@ final class AppState {
     @ObservationIgnored private var idleReleaseSweep: Timer?
     var embeddedChatCenter: EmbeddedChatCenter { embeddedChats.center }
 
-    /// App-wide, single-slot registry for the creation-time "brief the
-    /// secretary" chat run, so the send + streaming + execute-mode auto-apply
-    /// survive the composer sheet being dismissed and any navigation away.
-    /// Its chat-VM factory is wired below once the DB pool opens.
+    /// App-wide queue for a target's brainstorm chat run, so the send +
+    /// streaming + execute-mode auto-apply survive the New Target sheet being
+    /// dismissed and any navigation away. Its chat-VM factory is wired below
+    /// once the DB pool opens.
     let targetBriefCenter = TargetBriefCenter()
+    /// The Brainstorm button of a target's page: a press survives leaving it.
+    let targetPageBrainstorm = TargetPageBrainstorm()
 
     /// App-wide, single-slot registry for meeting recording + transcription, so
     /// an in-flight recording and its transcription survive navigating away from
@@ -264,6 +276,7 @@ final class AppState {
     /// The one connection to the engine (`chat.sock`), shared by the chat
     /// window, the ⌘/ panel and the quit's `chat_shutdown`.
     private(set) var chatClient: SocketChatClient?
+    @ObservationIgnored var chatEnvironment = ChatEnvironment() // tests: the chats' client, clock and saved keys
     /// Re-reads the Inbox strip when a chat's state changes (`followChatForActionStrip`).
     @ObservationIgnored var chatActionStripWatch: Task<Void, Never>?
     /// Every main chat's running turn, from the engine's list (`followChatForActionStrip`): the Inbox strip's
@@ -569,7 +582,7 @@ final class AppState {
     /// children or ask macOS for permissions; nil runs the real thing
     /// (`daemonManager`, `wireAppDatabase`'s body).
     @ObservationIgnored var daemonControlOverride: (any DaemonControl)?
-    /// The tower client the screens share (`AppState+Tower`); tests set their own. Only the Mac's load has another (`AppState+MacLoad`).
+    /// The tower client the screens share (`AppState+Tower`); tests set their own. The Mac's load and the Inbox setup have their own.
     @ObservationIgnored lazy var towerClient: TowerClient = makeTowerClient()
     @ObservationIgnored lazy var macLoad = makeMacLoadModel() // AppState+MacLoad: Usage → This Mac and the tray line
     @ObservationIgnored lazy var notificationsViewModel = makeNotificationsViewModel() // AppState+Tower
@@ -666,21 +679,25 @@ final class AppState {
         }
     }
 
-    /// Ensures the chat's client and view models exist (lazy, from the Chat
-    /// tab, the ⌘/ panel or a link into a chat).
+    /// Ensures the chat's client and view models exist, help's too (lazy, from
+    /// the Chat tab, the ⌘/ panel, a help question or a link into a chat).
     func ensureChatViewModels() {
         guard let db = databaseManager, chatViewModel == nil else { return }
-        let client = ensureChatClient(db)
+        let client: any ChatClient = chatEnvironment.client ?? ensureChatClient(db)
         let cvm = makeMainChatViewModel(db, client: client)
-        let panel = ChatPanelModel(list: cvm.list, workspace: db.dbPool.path)
+        let panel = ChatPanelModel(list: cvm.list, workspace: db.savedStateScope)
         Self.wireChat(cvm, panel: panel)
         cvm.onStartDaemon = { [weak self] in self?.startChatDaemon() }
-        onboardingGoals.onProviderSwitched = { [weak cvm] provider in
-            cvm?.routing.selectProvider(AIProvider.fromConfig(provider).rawValue)
+        let help = makeHelpChatViewModel(db, client: client, beside: cvm)
+        onboardingGoals.onProviderSwitched = { [weak cvm, weak help] provider in
+            let id = AIProvider.fromConfig(provider).rawValue
+            cvm?.routing.selectProvider(id)
+            help?.routing.selectProvider(id)
         }
-        cvm.start()
         chatViewModel = cvm
         chatPanelModel = panel
+        cvm.start()
+        help.start()
     }
 
     /// The engine's client for this workspace: `<workspace>/chat.sock` (or its
@@ -720,17 +737,13 @@ final class AppState {
     /// its own TargetsViewModel — the ad-hoc-VM precedent from
     /// CreateTargetSheet's promote path.
     private func wireTargetBriefCenter() {
-        targetBriefCenter.makeChatVM = { [weak self] target in
+        targetBriefCenter.wire { [weak self] target in
             guard let self, let manager = self.databaseManager else { return nil }
-            // Route through the assistant center so the detail screen
-            // later resolves the SAME container (and tab VM) — never
-            // two VMs on one conversation.
-            let container = self.targetAssistantCenter.container(
+            return self.targetAssistantCenter.container(
                 for: target,
                 viewModel: TargetsViewModel(dbManager: manager, tower: screenTower),
                 dbManager: manager
             )
-            return await container.readyChat()
         }
         targetBriefCenter.targetExists = { [weak self] id in
             guard let manager = self?.databaseManager else { return true }
@@ -835,7 +848,7 @@ final class AppState {
                     self?.stopHubCenterForQuit()
                     self?.automationsViewModel?.stop(); self?.automationSessionCenter?.stop(); self?.automationPushCenter?.stop()
                     self?.homeCenter.endReading(); self?.learnCenter.stop()
-                    self?.readinessCenter.stop(); self?.localSentWatch?.stop(); NotificationRoutesStore.shared.stop()
+                    self?.readinessCenter.stop(); self?.modules.stop(); self?.localSentWatch?.stop(); NotificationRoutesStore.shared.stop()
                 }
             }
         }
@@ -1062,7 +1075,10 @@ final class AppState {
             onboarding.goTo(.purpose)
         }
         onboarding.settle(route: route)
-        needsOnboarding = !skipThisLaunch && onboarding.currentStep != .complete
+        let needed = !skipThisLaunch && onboarding.currentStep != .complete
+        // Before anything reads the saved goals (the model download, Learn).
+        if !needed { onboardingGoals.adoptFinishedInstall() }
+        needsOnboarding = needed
     }
 
     /// Settings' account changes (Add, Remove, re-login) while onboarding is
@@ -1311,11 +1327,6 @@ final class AppState {
         emptyStateTurnOnErrors = emptyStateTurnOnErrors.filter { $0.key != featureID && !$0.value.featureWasOn }
     }
 
-    /// A first run of onboarding opens Home, whatever the goals.
-    private func landOnHome() {
-        if !showPendingSlackConnect() { selectedDestination = .home }
-    }
-
     /// Called when onboarding flow completes successfully.
     func completeOnboarding() {
         isOnboardingRerun = false
@@ -1532,10 +1543,9 @@ final class AppState {
         return failure
     }
 
-    /// Ensure the daemon is running against the current CLI binary.
-    /// If an old instance is already running (e.g. from a stale dev rebuild), stop it first,
-    /// then start a fresh one. Paired with the QuitCoordinator daemon stop on app terminate
-    /// so UI quit/launch cycles the daemon lifecycle. On the one start chain.
+    /// Ensure the daemon is running against the current CLI binary. If an old instance is already running (e.g. from a
+    /// stale dev rebuild), stop it first, then start a fresh one. Paired with the QuitCoordinator daemon stop on app
+    /// terminate so UI quit/launch cycles the daemon lifecycle. On the one start chain.
     /// `noSync` starts it with `--no-sync` (before onboarding finishes).
     func ensureDaemonRunning(noSync: Bool = false) {
         let daemon = daemonControl
@@ -1552,8 +1562,7 @@ final class AppState {
                 await self.waitForStartedDaemon(daemon)
                 self.daemonStartQueue.succeeded()
             } else if oldStillRunning, daemon.daemonIsRunning() {
-                // The old daemon is still there (still exiting, or it did not
-                // stop): the new one never came up. Retry restarts it.
+                // The old daemon is still there (still exiting, or it did not stop): the new one never came up. Retry restarts it.
                 self.daemonStartFailure = Self.daemonOldStillRunningText(manager.errorMessage)
             } else {
                 self.startRefused(daemon)
@@ -1613,6 +1622,7 @@ final class AppState {
         startDigestWatcher(dbPool: manager.dbPool)
         startMeetingReminders(dbPool: manager.dbPool); initLocalSentWatch(dbPool: manager.dbPool); readLocalModelSetup()
         startWarmEnginePolicy(dbPool: manager.dbPool)
+        startModules(pool: manager.dbPool) // before readiness: its first read marks the first outputs
         readinessCenter.start(pool: manager.dbPool)
         homeCenter.beginReading(pool: manager.dbPool)
         startLearn(pool: manager.dbPool)
@@ -1627,8 +1637,8 @@ final class AppState {
         calendarViewModel = CalendarViewModel(dbPool: dbPool, defaults: defaults)
     }
 
-    private func initDayPlan(dbPool: DatabasePool) {
-        guard let runner = ProcessCLIRunner.makeDefault() else { return }
+    func initDayPlan(dbPool: DatabasePool, runner: (any CLIRunnerProtocol)? = nil) {
+        guard let runner = runner ?? ProcessCLIRunner.makeDefault() else { return }
         dayPlanViewModel = DayPlanViewModel(databasePool: dbPool, cliRunner: runner, tower: screenTower)
     }
 
@@ -1824,6 +1834,7 @@ final class AppState {
         Task { await vm.refresh() }
         actionStripViewModel = vm
         inboxArtifactMenu = makeInboxArtifactMenu(strip: vm)
+        startInboxSetup(dbPool: dbPool)
     }
 
     /// Not `private`: tests build the VM on a test pool (the
@@ -2060,6 +2071,7 @@ final class AppState {
         guard generation > appliedConnectedSourcesGeneration else { return }
         appliedConnectedSourcesGeneration = generation
         featureVisibility.connectedSources = sources
+        featureVisibility.sourcesRead = true
         let previous = lastReadConnectedSources
         lastReadConnectedSources = sources
         // Onboarding's own connects (before or after the read) pick

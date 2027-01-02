@@ -109,6 +109,8 @@ The code is `internal/db/account_purge_steps.go`. All sources also delete the ac
 
 **Kept on purpose.** A new table with an account column must get a step or an entry in `purgeKeptTables` (`TestPurge02_EveryAccountTableCovered`). Kept tables include `imap_messages` (IMAP is not a purge source), `account_purges`, `jira_user_map`, `linear_user_map` and `account_secrets` (the runner deletes sign-ins through their stores, under the account lock, not in a step). AI text that mixes sources is kept: briefings, Catch-Up recaps, ideas and decisions, memory, chats, automation outputs, transcripts, and digests and tracks that span several accounts.
 
+The owner's Inbox rules and what the Inbox's one-time clearing remembered go too: [revoke-purge-inbox.md](revoke-purge-inbox.md).
+
 ## Slack remove
 
 `slack remove` and `auth logout` revoke the account's token at Slack (`auth.revoke`, best effort, 10 s) before the sign-in is deleted. That ends the user's authorization of the app everywhere, so another Mac with the same sign-in sees a revoked token and deletes its own copy after its own notice, if its purge is on. A failed revoke never blocks the remove; it prints "Slack did not confirm the token was revoked; it may stay valid until a workspace admin removes the app". The policy text for the site is `docs/legal/2026-11-17-privacy-policy-slack-changes.md`.

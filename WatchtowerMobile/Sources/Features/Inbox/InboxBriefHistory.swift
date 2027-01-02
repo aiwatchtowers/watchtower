@@ -57,12 +57,27 @@ struct InboxBriefHistory: Equatable {
 
     /// "Fri, Nov 27" of "2026-11-27"; the date as given when it does not read.
     static func label(_ date: String) -> String {
-        guard let day = day(date) else { return date }
+        text(date, "EEE, MMM d") ?? date
+    }
+
+    /// The day of a brief card in full, "Tuesday, December 8": its id's date, else its stamp's day here.
+    static func longLabel(_ card: InboxCard, timeZone: TimeZone = .current) -> String {
+        let format = "EEEE, MMMM d"
+        if let date = date(of: card.id), let label = text(date, format) { return label }
+        return InboxCardRowModel.date(card.stamp).map { text($0, format, timeZone: timeZone) } ?? ""
+    }
+
+    /// A civil date ("2026-11-27") in `format`; nil when it does not read.
+    static func text(_ date: String, _ format: String) -> String? {
+        day(date).map { text($0, format, timeZone: .gmt) }
+    }
+
+    private static func text(_ date: Date, _ format: String, timeZone: TimeZone) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "EEE, MMM d"
-        return formatter.string(from: day)
+        formatter.timeZone = timeZone
+        formatter.dateFormat = format
+        return formatter.string(from: date)
     }
 
     /// A civil date, read at UTC midnight so no zone moves it.

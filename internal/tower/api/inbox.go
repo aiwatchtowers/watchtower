@@ -40,6 +40,10 @@ type FeedRequest struct {
 	// page (LegacySection.HistoryMore): the days strictly before it. "" =
 	// the first page, the days before the root brief card's own.
 	HistoryBefore string `json:"history_before,omitempty"`
+	// FoldedLimit caps the rows of the folded card (Card.Group "folded"):
+	// the newest FoldedLimit, 200 when it is 0. Feed.Folded is the full
+	// count.
+	FoldedLimit int `json:"folded_limit,omitempty"`
 }
 
 // Feed is the Inbox as one read-only snapshot: every folder with its counts
@@ -56,6 +60,27 @@ type Feed struct {
 	// (the fold's "earlier" entries first, then Limit's ""), so a reader
 	// sums a folder's entries.
 	More []FolderMore `json:"more,omitempty"`
+	// Setup is where the Inbox setup and the one-time fresh start stand.
+	// Absent from a tower that predates it: then nothing is offered.
+	Setup *FeedSetup `json:"setup,omitempty"`
+	// Folded is how many open items the owner's rules fold, past the rows
+	// the folded card carries too; 0 while Waiting for me is turned off.
+	Folded int `json:"folded,omitempty"`
+}
+
+// FeedSetup is the Inbox setup as the screens read it (inbox_setup).
+type FeedSetup struct {
+	// State is new (not set up), rules or skipped.
+	State string `json:"state"`
+	// FreshStart is none, pending or done; FreshStartAt the moment it ran
+	// (Unix seconds, 0 = never) and FreshStartError why its last try failed.
+	FreshStart      string `json:"fresh_start"`
+	FreshStartAt    int64  `json:"fresh_start_at,omitempty" swift:"zero"`
+	FreshStartError string `json:"fresh_start_error,omitempty" swift:"zero"`
+	// Waiting is how many items wait on the owner, every one counted (no
+	// limit), approvals and folded items left out; 0 while Waiting for me is
+	// turned off.
+	Waiting int `json:"waiting"`
 }
 
 // FolderKind is a folder's kind: the one root, the one Needs approval, or
@@ -150,10 +175,13 @@ const (
 	// GroupEarlier: everything else (an older, a later or an unreadable
 	// Stamp).
 	GroupEarlier CardGroup = "earlier"
+	// GroupFolded: the one card of the items the owner's rules fold, last in
+	// the root. It waits for nothing and is never unread.
+	GroupFolded CardGroup = "folded"
 )
 
 // EnumValues lists every CardGroup.
-func (CardGroup) EnumValues() []string { return []string{"waiting", "today", "earlier"} }
+func (CardGroup) EnumValues() []string { return []string{"waiting", "today", "earlier", "folded"} }
 
 // Card is one entry of a folder's list.
 type Card struct {
@@ -207,9 +235,14 @@ type Card struct {
 	Link string `json:"link"`
 	// ContentHash is the version drawn (an output's content hash, a native
 	// approval's args SHA-256): every guarded write carries it back.
-	ContentHash string       `json:"content_hash"`
-	Actions     []CardAction `json:"actions"`
-	RefFacts    []RefFacts   `json:"ref_facts"`
+	ContentHash string `json:"content_hash"`
+	// Unwritten: Blocks and Body are the shipped Waiting for me card as its
+	// next run will write it, because the stored one lacks an item it should
+	// list. It has no Done and Dismiss of its own until then: they would
+	// close the stored card, and this one would come straight back.
+	Unwritten bool         `json:"unwritten,omitempty"`
+	Actions   []CardAction `json:"actions"`
+	RefFacts  []RefFacts   `json:"ref_facts"`
 	// Approval is set on approval cards only.
 	Approval *Approval `json:"approval,omitempty"`
 	// Legacy is set on legacy cards only.
@@ -306,7 +339,8 @@ func (RefKind) EnumValues() []string {
 type RefFacts struct {
 	Kind RefKind `json:"kind"`
 	ID   int64   `json:"id"`
-	// Open: the row is drawn. Waits: it waits on the owner (counted).
+	// Open: the row is drawn. Waits: it waits on the owner (counted): an
+	// item a rule folds is open and does not wait.
 	Open  bool `json:"open"`
 	Waits bool `json:"waits"`
 	// Reply: the record can be replied to; ReplyWaiting: a reply proposal
@@ -337,6 +371,9 @@ type RefFacts struct {
 	// Older: Stamp is more than 7 × 24 h before the read (false when Stamp
 	// is "").
 	Older bool `json:"older,omitempty" swift:"zero"`
+	// Top: the owner's rules raise this inbox item: it comes first among
+	// the messages.
+	Top bool `json:"top,omitempty"`
 }
 
 // Approval is an approval card's proposal.
@@ -479,9 +516,106 @@ type LegacySection struct {
 	HistoryMore bool `json:"history_more,omitempty" swift:"zero"`
 	// DayTitle is a Morning brief day card's own day in one line, the
 	// title its BriefDay carries in History once the day is past ("3
-	// meetings · 1 urgent", "Your day"); "" on every other card. Omitted
-	// when "" (swift:"zero": a payload without it decodes as "").
+	// meetings · 1 urgent", "Your day"); "" on every other card. Today's
+	// says what Short does: "3 things for today", "Nothing urgent today",
+	// "Nothing due today". Omitted when "" (swift:"zero": a payload without
+	// it decodes as "").
 	DayTitle string `json:"day_title,omitempty" swift:"zero"`
+	// Short is a Morning brief day card's short brief; nil on every other
+	// card, on a day without a readable brief, while no account names the
+	// owner, and from an older tower: the client then draws Items and
+	// Attention as before.
+	Short *ShortBrief `json:"short,omitempty"`
+}
+
+// ShortBrief is a brief's few lines of the owner's own
+// (docs/superpowers/specs/2026-12-30-short-brief-design.md). Go decides all
+// of it; the clients only draw it.
+type ShortBrief struct {
+	// Lines are at most three, in the order they are drawn.
+	Lines []BriefLine `json:"lines"`
+	// Waiting is the number in the sentence nothing_due: what waits in the
+	// Inbox. 0 = the sentence names no number.
+	Waiting int `json:"waiting,omitempty" swift:"zero"`
+	// Sentence is what is said when today has no lines; "" = nothing is.
+	Sentence BriefSentence `json:"sentence,omitempty" swift:"zero"`
+	// RestOpen: the full brief ("What else happened") starts open.
+	RestOpen bool `json:"rest_open,omitempty" swift:"zero"`
+}
+
+// BriefSentence is the sentence of a brief without lines.
+type BriefSentence string
+
+const (
+	// BriefNothingUrgent: "Nothing of yours is urgent today".
+	BriefNothingUrgent BriefSentence = "nothing_urgent"
+	// BriefNothingDue: "Nothing is due today.", and with ShortBrief.Waiting
+	// how many wait in the Inbox.
+	BriefNothingDue BriefSentence = "nothing_due"
+)
+
+// EnumValues lists every BriefSentence.
+func (BriefSentence) EnumValues() []string { return []string{"nothing_urgent", "nothing_due"} }
+
+// BriefLine is one line of the short brief: a record, why it matters and
+// its one button.
+type BriefLine struct {
+	Title string `json:"title"`
+	// Reason is why it is here. A meeting's is without its hour, which the
+	// client adds from Start in its own zone.
+	Reason string `json:"reason"`
+	// Action is the line's button; "" (or one the client does not know) = a
+	// line without a button.
+	Action  BriefAction  `json:"action,omitempty" swift:"zero"`
+	RefKind BriefRefKind `json:"ref_kind"`
+	// RefID is the record's id: a number, an issue's key, or an event's id.
+	RefID string `json:"ref_id"`
+	// Link is an issue's page.
+	Link string `json:"link,omitempty" swift:"zero"`
+	// Detail is a target's text and intent, clipped: what the phone's Open
+	// shows in place.
+	Detail string `json:"detail,omitempty" swift:"zero"`
+	// Due is a target's or an issue's due date (yyyy-MM-dd, the client's day).
+	Due string `json:"due,omitempty" swift:"zero"`
+	// Start is a meeting's start, RFC 3339 UTC. The line leaves then, so the
+	// client reads the feed again at that time.
+	Start string `json:"start,omitempty" swift:"zero"`
+}
+
+// BriefAction is a brief line's button.
+type BriefAction string
+
+const (
+	// BriefReply opens the Reply of an inbox item.
+	BriefReply BriefAction = "reply"
+	// BriefPrepare opens a meeting with its preparation.
+	BriefPrepare BriefAction = "prepare"
+	// BriefOpen opens the record.
+	BriefOpen BriefAction = "open"
+)
+
+// EnumValues lists every BriefAction.
+func (BriefAction) EnumValues() []string { return []string{"reply", "prepare", "open"} }
+
+// BriefRefKind is the kind of a brief line's record.
+type BriefRefKind string
+
+const (
+	BriefInboxItem BriefRefKind = "inbox_item"
+	BriefTarget    BriefRefKind = "target"
+	// BriefTrack is a thread (Track my threads).
+	BriefTrack BriefRefKind = "track"
+	// BriefIssue is a Jira or a Linear issue.
+	BriefIssue BriefRefKind = "issue"
+	// BriefEvent is a calendar event (calendar_events.id).
+	BriefEvent BriefRefKind = "event"
+	// BriefWorkbench is a workbench (projects.id).
+	BriefWorkbench BriefRefKind = "workbench"
+)
+
+// EnumValues lists every BriefRefKind.
+func (BriefRefKind) EnumValues() []string {
+	return []string{"inbox_item", "target", "track", "issue", "event", "workbench"}
 }
 
 // BriefDay is one past day of the brief card's History: it opens through
@@ -532,6 +666,13 @@ type LegacyItem struct {
 	Done bool `json:"done"`
 	// Date is a Morning brief's day (yyyy-MM-dd); "" otherwise.
 	Date string `json:"date"`
+	// Rule is the label of the rule that folds the item (the folded card's
+	// rows only).
+	Rule string `json:"rule,omitempty"`
+	// Older: a track, an idea or a decision with nothing new since the
+	// one-time clearing of the Inbox (inbox_setup.fresh_start_at). Such rows
+	// come last, are never Unread and are in no count.
+	Older bool `json:"older,omitempty" swift:"zero"`
 }
 
 // WatchRequest opens a watch (inbox.watch): the call answers ok, then the

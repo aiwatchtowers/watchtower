@@ -36,7 +36,7 @@ A model never writes. A write tool records a proposal, the owner approves it, an
 
 ## Trust
 
-- Trust is per tool **and** surface, never global: `ask` by default, `execute` with `watchtower actions trust <tool> ask|execute [--surface <s>]`. `Propose` reads the row of its own surface.
+- Trust is per tool **and** surface, never global: `ask` by default, `execute` with `watchtower actions trust <tool> ask|execute [--surface <s>]`. `Propose` reads the row of its own surface. In a target chat whose brainstorm is open, or whose mark cannot be read, `Registry.resolveTrust` answers `ask` whatever the row says ([target-brief-chat-brainstorm.md](target-brief-chat-brainstorm.md)).
 - **Without `--surface`** the command sets every trust surface of the tool except `automation` (`trustTargetSurfaces`), so an `execute` meant for chats never applies automation calls by itself.
 - `project`, `inbox` and `targets` are no trust places; `SetTrust` refuses them.
 - A tool that is `External` or `AlwaysAsk` can never be `execute`. `SetTrust` refuses it and `Propose` checks again, so an old `tool_trust` row grants nothing (AGENT-03).

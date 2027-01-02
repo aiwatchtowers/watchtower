@@ -45,6 +45,7 @@ struct SystemSettings: View {
                     await appState.accountPurgeCenter?.reloadStatus()
                 }
                 await appState.chatViewModel?.refreshRoutingStatus()
+                await appState.helpViewModel?.refreshRoutingStatus()
             }
         }
     }

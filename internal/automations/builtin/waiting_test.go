@@ -430,3 +430,94 @@ func TestWaitingForMe_WebLinkKeepsOnlyLinksTheBlocksAdmit(t *testing.T) {
 		}
 	}
 }
+
+// storedWaiting is the blocks_json and body of Waiting for me's one card.
+func (f *fixture) storedWaiting(t *testing.T) (blocksJSON, body string) {
+	t.Helper()
+	if err := f.d.QueryRow(`SELECT blocks_json, body FROM automation_outputs WHERE automation_id = ? AND kind = 'inbox'`,
+		f.rowOf(t, waitingID).ID).Scan(&blocksJSON, &body); err != nil {
+		t.Fatal(err)
+	}
+	return blocksJSON, body
+}
+
+// WaitingDocument is byte for byte what the shipped recipe stores: every
+// trigger type, a counted item, one past 24 hours, no link, no text, no
+// names, no items, and 200 items whose texts meet the byte budget. A change
+// of the recipe or of waitingRow alone fails here.
+func TestWaitingDocument_SameAsTheShippedRecipe(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seed func(t *testing.T, f *fixture)
+	}{
+		{"nothing open", func(*testing.T, *fixture) {}},
+		{"the shared fixture", func(t *testing.T, f *fixture) {
+			f.clock.Set(db.SeedTestOpenItemsFixture(t, f.d, openItemsFixture).Now)
+		}},
+		{"no names, no text, no stamp", func(t *testing.T, f *fixture) {
+			f.insertItem(t, "1000.0001", "mention", f.clock.Now())
+			f.insertItem(t, "1000.0002", "dm", f.clock.Now().Add(-30*time.Hour))
+			if _, err := f.d.Exec(`INSERT INTO inbox_items (channel_id, message_ts, sender_user_id, trigger_type, snippet, created_at)
+				VALUES ('C009', '1000.0003', 'U009', 'mention', '  a  <b> & "c"  ', 'not a time')`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"the byte budget", func(t *testing.T, f *fixture) {
+			for i := 1; i <= WaitingLimit+50; i++ {
+				if _, err := f.d.Exec(`INSERT INTO inbox_items (channel_id, message_ts, sender_user_id, trigger_type, snippet, permalink, created_at)
+					VALUES ('C009', ?, 'U009', 'mention', ?, ?, ?)`, fmt.Sprintf("1000.%04d", i), strings.Repeat("Ж\"", 300),
+					fmt.Sprintf("https://acme.slack.com/archives/C009/p1000%04d", i),
+					f.clock.Now().Add(-time.Duration(i)*time.Minute).UTC().Format(time.RFC3339)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			tc.seed(t, f)
+			f.sync(t)
+			if run := f.runOnce(t, waitingID); run.Status != db.RunSucceeded {
+				t.Fatalf("run = %s (%s)", run.Status, run.Error)
+			}
+			open, err := f.d.OpenInboxItems(context.Background(), f.clock.Now(), WaitingLimit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := WaitingDocument(open, f.clock.Now(), f.d.InboxMentionSenderNames)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := doc.Canonical()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, body := f.storedWaiting(t)
+			if string(got) != want {
+				t.Errorf("document\n%.600s\nwant the recipe's\n%.600s", got, want)
+			}
+			if text := blocks.PlainText(doc, automations.MaxOutputBodyBytes); text != body {
+				t.Errorf("body %.200q, want %.200q", text, body)
+			}
+		})
+	}
+}
+
+// A new item a rule folds leaves the fingerprint as it is: no run starts,
+// so nothing notifies.
+func TestWaitingFingerprint_FoldedItemStartsNoRun(t *testing.T) {
+	f := newFixture(t)
+	ctx, now := context.Background(), f.clock.Now()
+	f.insertItem(t, "1000.0001", "mention", now.Add(-time.Hour))
+	first, err := WaitingFingerprint(ctx, f.d, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.insertItem(t, "1000.0002", "mention", now)
+	if _, err := f.d.Exec(`UPDATE inbox_items SET rule_action = 'fold' WHERE message_ts = '1000.0002'`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := WaitingFingerprint(ctx, f.d, now); err != nil || got != first {
+		t.Errorf("fingerprint moved for a folded item (%v)", err)
+	}
+}

@@ -1,0 +1,9 @@
+{
+  "request_id": "6f1c2d3e-0000-4000-8000-0000000000d1",
+  "state": "rules",
+  "words": "Quiet reactions in #release",
+  "revision": 3,
+  "rules": [
+    {"key": "", "action": "fold", "label": "Reactions in #release", "origin": "words", "senders": [], "channels": ["1:C1"], "projects": [], "kinds": ["reaction"]}
+  ]
+}

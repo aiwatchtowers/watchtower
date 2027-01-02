@@ -6,7 +6,7 @@ import WatchtowerKit
 /// A card's screen (mockups §2, §4, §5): the header line, the blocks through `PhoneArtifactView` with each button's
 /// state and each ref row's native actions, or the text when there are no blocks (with the newer-version banner
 /// when the blocks do not read here); Dismiss and Done at the bottom of an artifact, which mark only the drawn
-/// version; the ⋯ menu with Run Now; the brief's History. Opening an unread card marks it read, by its hash too. A past
+/// version; the ⋯ menu with Run Now; the brief's few lines over its full text (`InboxShortBriefView`) and its History. Opening an unread card marks it read, by its hash too. A past
 /// brief day opens from its record (`InboxCenter.card`).
 struct InboxCardDetailView: View {
     let center: InboxCenter
@@ -105,8 +105,10 @@ struct InboxCardDetailView: View {
 
     private func scrollContent(_ model: InboxCardModel, header: InboxCardHeader) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            // A decision card carries its own context line.
-            if !InboxCardRowModel.isDecision(model.card) {
+            // A decision card carries its own context line, a short brief its title and day.
+            if model.card.legacy?.short != nil {
+                InboxShortBriefHeader(card: model.card)
+            } else if !InboxCardRowModel.isDecision(model.card) {
                 Text(header.line).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.large)
             }
             if let refusal = runNotice ?? Self.refusal(center.rowState(model.id), barShown: Self.showsArtifactBar(model.card, header: header)) {
@@ -115,7 +117,11 @@ struct InboxCardDetailView: View {
             if Self.showsUnconfirmedBanner(model.card, center.rowState(model.id)) {
                 InboxUnconfirmedCard(center: center, card: model).padding(.horizontal, Spacing.small)
             }
-            content(model)
+            if let short = model.card.legacy?.short {
+                InboxShortBriefView(center: center, cardID: model.id, short: short, inputs: inputs) { content(model) }
+            } else {
+                content(model)
+            }
             if model.card.legacy?.kind == .morningBrief {
                 InboxBriefHistorySection(history: InboxBriefHistory(card: model.card, recorded: Set(center.briefDays.keys), host: inputs.host))
                     .id(Self.historyAnchor)
@@ -148,13 +154,14 @@ struct InboxCardDetailView: View {
         artifactBar(card, showsTitle: header.showsTitle)
     }
 
-    /// The card has Done: its screen draws the artifact bar (the list's Done swipe, `InboxSwipeActions`).
+    /// The card has Done: its screen draws the artifact bar (the list's Done swipe, `InboxSwipeActions`). A card the
+    /// feed built ahead of its automation's write (`Card.unwritten`) has none until that write.
     static func hasDone(_ card: InboxCard) -> Bool {
         artifactBar(card, showsTitle: InboxCardHeader.showsTitle(card))
     }
 
     private static func artifactBar(_ card: InboxCard, showsTitle: Bool) -> Bool {
-        card.cardKind == .artifact && !showsTitle && !InboxCardRowModel.isDecision(card)
+        card.cardKind == .artifact && !showsTitle && card.unwritten != true && !InboxCardRowModel.isDecision(card)
     }
 
     @ViewBuilder

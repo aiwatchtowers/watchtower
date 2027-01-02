@@ -17,12 +17,16 @@ public final class ChatListModel {
     public let client: any ChatClient
     public let store = ChatListStore()
     /// The chat whose delete waits for the Undo window to end.
-    public private(set) var pendingDelete: Int64?
+    public private(set) var pendingDelete: Int64? {
+        didSet { if pendingDelete != oldValue { onChange?() } }
+    }
     public private(set) var notice: String?
     public private(set) var searchResult: ChatSearch?
 
     /// The engine deleted a chat: what the app holds of it can go.
     @ObservationIgnored public var onDeleted: ((Int64) -> Void)?
+    /// The engine sent the list, or a delete began to wait, was undone or went through.
+    @ObservationIgnored public var onChange: (() -> Void)?
     @ObservationIgnored private let clock: any ChatUIClock
     @ObservationIgnored private var listTask: Task<Void, Never>?
     @ObservationIgnored var pendingCommit: Task<Void, Never>?
@@ -46,6 +50,7 @@ public final class ChatListModel {
             for await update in updates {
                 guard let self else { return }
                 self.store.apply(update)
+                self.onChange?()
             }
         }
     }

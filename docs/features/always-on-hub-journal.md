@@ -107,6 +107,7 @@ Guards: `internal/aoh/journal/cursor_void_test.go`, `TestAOHFencedHostShipsNoWat
 **It skips, and never lets one row stop its writer:**
 
 - Each row runs under a savepoint. One that the database refuses is recorded in `handback_apply_skipped` as `row_error` (`TestAOHApplySkipsRowTheDatabaseRefuses`). A FOREIGN KEY failure counts as a missing parent and waits.
+- **A card's Inbox folder does not wait on the primary** (`automation_outputs.folder_id`, `outputFolderGone`). The primary owns the folder tree, so a folder it lacks was deleted there: a new card is inserted with no folder of its own and follows its automation's route, else the root (`TestApply_CardIntoADeletedFolder`); a card already here keeps its folder (`TestApply_ChangeOfACardMovedOffADeletedFolder`). On the always-on host the folder may still come with the config record, so there the batch waits (`TestApply_CardIntoAFolderStillToCome`).
 - A missing parent waits until `OrphanAfter` (1 hour of relay time) after the resend ask, then its rows are recorded as `orphan` and the rest applies. The hour counts from the ask, not the save, so a seq saved days ago still gets its resend (`TestAOHApplySkipsOrphansAnHourAfterTheResendAsk`).
 - `OneWay` rows are taken from the primary only, and rows of a class that never ships are dropped.
 - A row that left the `Where` here (a target moved into a workbench) keeps the local state (`TestAOHApplySkipsRowThatLeftTheWhere`).

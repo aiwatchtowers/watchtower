@@ -94,7 +94,7 @@ The daemon skips the hour gate for the first briefing and the first day plan. Th
 | Briefing | `briefingFresh`, used in `shouldRunBriefingAt` | `FeatureReadiness` |
 | Day plan | `dayPlanFresh`, used in `shouldRunDayPlan` | `FeatureReadiness` |
 
-- **Briefing is fresh** when there is no `last_briefing.txt` stamp **and** no `briefings` row for any user (`db.HasAnyBriefing`). The row check matters: Reset LLM data wipes the stamp, and an old install must not get an early briefing (`TestShouldRunBriefingAt_StampWipedRowsExistKeepsHourGate`).
+- **Briefing is fresh** when there is no `last_briefing.txt` stamp **and** no `briefings` row for any user (`db.HasAnyBriefing`). The row check matters: Reset LLM data wipes the stamp, and an old install must not get an early briefing (`TestShouldRunBriefingAt_StampWipedRowsExistKeepsHourGate`). Also the Inbox was never cleared (`inbox_setup.fresh_start_at` is 0): the clearing deletes every briefing, and a cleared install is not a new one (`TestBriefing_ClearedIsNotANewInstall`).
 - **Day plan is fresh** when `day_plans` has no row at all (`db.HasAnyDayPlan`). Go keeps its last day-plan date in memory and loses it on restart, so Swift reads no stamp for it.
 - **No database or a database error reads as not fresh** in Go: the hour gate stays and the error is logged. The query runs only when the hour gate refuses.
 - **Everything else is unchanged:** the same-day check, the attempt budget (`maxDailyAIAttempts`), the owner check. A first briefing without data spends no attempt and runs again next cycle (`TestDaemon_FirstBriefingNoDataKeepsBudget`).
@@ -114,9 +114,10 @@ The daemon skips the hour gate for the first briefing and the first day plan. Th
 ## Empty states
 
 - **One owner of the text.** `EmptyStateCopyTable` (`WatchtowerCore/Services/EmptyStateCopy.swift`) holds the icon, title, "what lands here", the feature whose readiness shows, and the main action. `{hour}` is the briefing hour, `{folder}` the Inbox folder's name.
-- **Keys.** A `SidebarDestination` raw value (Workbench's is `projects`), or a key from `InboxFolderListContent.emptyCopyKey`, `InboxLegacyList.emptyCopyKey` or `WatchmanJournalCopy.emptyCopyKey`.
-- **Exempt tabs** keep their own states: `usage`, `mcpServer`, `chat`, `home`, `connections`, `notifications`. `EmptyStateCopyCoverageTests` checks that each tab either has copy or is exempt, and that the icon is the sidebar's.
+- **Keys.** A `SidebarDestination` raw value, or a key from `InboxFolderListContent.emptyCopyKey`, `InboxLegacyList.emptyCopyKey` or `WatchmanJournalCopy.emptyCopyKey`.
+- **Exempt tabs** keep their own states: `usage`, `mcpServer`, `chat`, `home`, `connections`, `notifications`, and Workbench (`projects`), which explains the first workbench itself ([workbench-desktop.md](workbench-desktop.md)). `EmptyStateCopyCoverageTests` checks that each tab either has copy or is exempt, and that the icon is the sidebar's.
 - **Views.** `FeatureEmptyState` takes values and closures only. `TabEmptyState` binds it to a tab from `AppState.emptyStateContext`. `ContentAwareEmptyState` keeps a tab's own "nothing here" while its feature is `ready`. A read error shows before the empty state.
+- **A module that is not set up**, or is closed by the organization: `TabEmptyState` draws `ModuleNotSetUpView` (what it does, Try, Remove) instead of the readiness line and button; `extra` stays under it. "Getting ready", used but empty, and "not known yet" keep the empty state ([quiet-start.md](quiet-start.md)).
 - **Catch Up** shows the readiness of `digests` only: the component takes one feature.
 
 ### The one button

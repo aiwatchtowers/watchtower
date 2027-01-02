@@ -88,7 +88,7 @@ final class InboxListScreenTests: XCTestCase {
             MetaItem(text: InboxText.dailyBrief, tone: .blue, role: .status), MetaItem(text: "10 days", tone: .secondary, role: .info)
         ], "its History's length")
         XCTAssertEqual(brief.time, "08:02")
-        XCTAssertEqual(brief.detail, "2 meetings · 1 urgent")
+        XCTAssertEqual(brief.detail, "3 things for today", "the short brief's row (mockup short-brief §7)")
         let tracks = try XCTUnwrap(rows(today).first { $0.id == Seed.tracks })
         XCTAssertEqual(tracks.icon, .session(tone: .secondary, isRing: true), "read: a hollow dot")
 

@@ -63,7 +63,8 @@ action: chat:Dismiss every auto track older than a month
 3. Press **Done** when you have read it. **Open in Slack**, **Discuss in Chat** and **Hand to Agent…** sit beside it.
 4. The **⋯** menu has **Stop watching**, which takes the track off the list. A mined track adds **Make a Task**, which creates a [target](targets.md) and opens it; a custom track adds **Go to Target** when it is linked to one, and **Delete…**, which asks inline.
 5. Stopped tracks fold into **Stopped · N** at the end of Track my threads; **Show** lists them and **Restore** on a card brings it back.
-6. To clean up many at once, ask [Chats](ai-chat.md), for example "dismiss every auto track older than a month". It proposes the exact set and waits for your **Approve**.
+6. After an update [cleared the Inbox once](../troubleshooting/tab-is-empty.md#an-update-cleared-the-inbox-once), tracks with nothing new since then fold into **Older · N**, the last group. They aren't marked unread or counted, and their buttons still work. A track goes back up when it gets something new. The iPhone shows the group open.
+7. To clean up many at once, ask [Chats](ai-chat.md), for example "dismiss every auto track older than a month". It proposes the exact set and waits for your **Approve**.
 
 ### Custom tracks on the card
 

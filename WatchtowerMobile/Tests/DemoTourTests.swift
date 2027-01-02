@@ -177,7 +177,8 @@ final class DemoTourTests: XCTestCase {
         XCTAssertTrue(MacsView.offersAdd(backend: .live))
     }
 
-    /// Mobile Inbox spec §11: every frame of mockup §§1–6 has one named shot in `ScreenshotTourTests.testTheInboxShots`.
+    /// Mobile Inbox spec §11: every frame of mockup §§1–6, and the quiet start's two phone frames (mockup screens 8
+    /// and 13), has one named shot in `ScreenshotTourTests.testTheInboxShots`.
     func testEveryInboxMockupFrameHasAShot() {
         XCTAssertEqual(InboxTourFrames.all.map(\.slug), [
             "inbox-root", "inbox-owner-folder", "inbox-waiting-swiped", "inbox-row-busy-failed", "inbox-row-detail",
@@ -185,9 +186,11 @@ final class DemoTourTests: XCTestCase {
             "inbox-card-menu", "inbox-card-unsupported", "inbox-legacy-brief", "inbox-legacy-tracks", "inbox-legacy-ideas",
             "inbox-loading", "inbox-empty", "inbox-empty-folder", "inbox-mac-away", "inbox-too-old", "inbox-policy",
             "inbox-didnt-confirm", "inbox-older-cards", "inbox-list-swiped", "inbox-list-pressed", "inbox-brief-history",
-            "inbox-brief-day", "inbox-tune-sheet", "inbox-tune-scrolled-back", "inbox-watchman-scrolled-back"
+            "inbox-brief-day", "inbox-tune-sheet", "inbox-tune-scrolled-back", "inbox-watchman-scrolled-back",
+            "inbox-setup-line", "inbox-fresh-start-folded", "inbox-short-brief", "inbox-short-brief-target",
+            "inbox-short-brief-waiting", "inbox-short-brief-rest-open"
         ])
-        XCTAssertEqual(Set(InboxTourFrames.all.map(\.slug)).count, 30, "one shot per frame")
+        XCTAssertEqual(Set(InboxTourFrames.all.map(\.slug)).count, 36, "one shot per frame")
         // Each frame builds its own screen: a path, a state or a view of its own.
         let now = Date()
         for (_, slug) in InboxTourFrames.all where slug != "inbox-root" {

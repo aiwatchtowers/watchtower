@@ -36,7 +36,7 @@ final class InboxMacFolderRowsTests: XCTestCase {
 
     private func item(_ id: Int64, title: String = "t", stamp: String = "2026-11-16T09:00:00Z") -> LegacyItem {
         LegacyItem(refKind: .action, id: id, title: title, subtitle: "", preview: "", stamp: stamp, end: "",
-                   unread: false, high: false, stopped: false, done: false, date: "")
+                   unread: false, high: false, stopped: false, done: false, date: "", older: false)
     }
 
     func testArtifactRowCountsWaitingRowsAndShowsTheRun() throws {

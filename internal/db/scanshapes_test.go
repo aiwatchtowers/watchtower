@@ -77,8 +77,8 @@ func TestScanShapesForBench_AreProductionSQL(t *testing.T) {
 		defer rows.Close()
 		for rows.Next() {
 			var ch, ts, thread, user, text, link string
-			var tsUnix float64
-			if err := rows.Scan(&ch, &ts, &thread, &user, &text, &link, &tsUnix); err != nil {
+			var tsUnix, syncedAt float64
+			if err := rows.Scan(&ch, &ts, &thread, &user, &text, &link, &tsUnix, &syncedAt); err != nil {
 				t.Fatal(err)
 			}
 			out = append(out, ch+"/"+ts)

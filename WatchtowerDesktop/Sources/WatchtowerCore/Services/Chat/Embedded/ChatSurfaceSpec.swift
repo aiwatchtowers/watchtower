@@ -68,19 +68,29 @@ package struct ChatTurnInput: Sendable {
     /// The turn goes to a model elsewhere while a source is kept on this Mac:
     /// the prompt says no more than the status of earlier actions.
     package let leavesOutLocalText: Bool
+    /// The number of the owner's message this turn sends, in the order they
+    /// were sent, not started (`EmbeddedChatEngine.lastOwnerMessage`); nil for
+    /// follow-ups on their own, a hidden prompt and a Retry.
+    package let ownerMessage: Int?
+    /// The follow-ups `text` begins with, one per line break, in order.
+    package let followUps: [String]
 
     package init(
         text: String,
         previousOwnerMessageAt: Date?,
         turnID: String,
         alreadyApplied: [ChatAppliedChange] = [],
-        leavesOutLocalText: Bool = false
+        leavesOutLocalText: Bool = false,
+        ownerMessage: Int? = nil,
+        followUps: [String] = []
     ) {
         self.text = text
         self.previousOwnerMessageAt = previousOwnerMessageAt
         self.turnID = turnID
         self.alreadyApplied = alreadyApplied
         self.leavesOutLocalText = leavesOutLocalText
+        self.ownerMessage = ownerMessage
+        self.followUps = followUps
     }
 }
 

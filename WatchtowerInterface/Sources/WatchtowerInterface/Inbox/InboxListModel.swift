@@ -25,6 +25,9 @@ public struct InboxListModel: Equatable, Sendable {
     /// cut cards are not named, a line with no count while any shown folder
     /// had waiting cards cut. nil on the Mac, which reads with no limit.
     public let waitingMoreLine: String?
+    /// "Folded by your rules", after the groups: under All only, and never
+    /// before the Inbox is set up. No group of the list holds its card.
+    public let folded: InboxFoldedGroup?
 
     /// `expanding` holds the cards whose "▸ N more threads" fold is open (P3a);
     /// `olderOpen` opens the Older fold (All only; view state, never saved).
@@ -42,7 +45,7 @@ public struct InboxListModel: Equatable, Sendable {
         let scope = InboxListScope(feed.folders, filter: filter)
         title = scope.title
         var byGroup: [CardGroup: [Card]] = [:]
-        for card in feed.cards where !hidden.isHidden(card: card) {
+        for card in feed.cards where card.group != .folded && !hidden.isHidden(card: card) {
             let card = InboxGrouping.normalized(card, now: now, timeZone: timeZone)
             if scope.lists(card) { byGroup[card.group, default: []].append(card) }
         }
@@ -60,6 +63,7 @@ public struct InboxListModel: Equatable, Sendable {
             Self.sessionGroup(.earlier, byGroup[.earlier] ?? [], now: now, timeZone: timeZone)
         ].compactMap { $0 }
         waitingMoreLine = platform == .phone ? scope.cutLine(feed.more ?? []) : nil
+        folded = filter == .all && feed.setup?.isNew != true ? InboxFoldedGroup(feed: feed, hidden: hidden, now: now, timeZone: timeZone) : nil
     }
 
     /// How All splits off the rows older than 7 days: whether the fold is
@@ -70,8 +74,18 @@ public struct InboxListModel: Equatable, Sendable {
         let cut: Int
     }
 
+    /// Where a waiting card stands under All (Go's `waitingKindRank`).
+    private static func waitingRank(_ card: Card) -> Int {
+        switch InboxCardClass(card) {
+        case .approval: 0
+        case .reminder: 1
+        case .other: card.refFacts.contains { $0.top == true && $0.waits } ? 2 : 3
+        }
+    }
+
     /// The waiting cards. Under All (`older` set) they are approvals, then
-    /// reminders, then the rest (P4): a stable partition by `InboxCardClass`
+    /// reminders, then a card with a waiting message the owner's rules raise,
+    /// then the rest (P4): a stable partition
     /// (Go's `waitingKindRank`), each rank in the feed's order. Go ranks
     /// waiting cards only within one folder (`sortRoot`) and lays the folders
     /// out one after another, root first (`compose`), so All, which merges
@@ -110,7 +124,7 @@ public struct InboxListModel: Equatable, Sendable {
         var count = 0
         var olderCount = 0
         let ordered = split != nil
-            ? [InboxCardClass.approval, .reminder, .other].flatMap { rank in cards.filter { InboxCardClass($0) == rank } }
+            ? (0...3).flatMap { rank in cards.filter { waitingRank($0) == rank } }
             : cards
         /// A whole-card row: to the fold when the card is older under All.
         func place(_ entry: InboxListEntry, _ card: Card) {
@@ -175,6 +189,11 @@ public struct InboxListModel: Equatable, Sendable {
 
 }
 
+extension FeedSetup {
+    /// The owner has neither set the Inbox up nor skipped it.
+    public var isNew: Bool { state == "new" }
+}
+
 /// One group of the list.
 public struct InboxListGroup: Equatable, Sendable {
     public let group: CardGroup
@@ -223,7 +242,8 @@ public struct InboxThreadFold: Equatable, Sendable {
 /// (native, or a Needs approval recipe card with no proposal: Go's
 /// `approvalCard` gives the recipe's card an `Approval` when it draws an
 /// action, so one without is a reminder by construction, ref fact or not),
-/// or the rest. Each row carries its card's (`InboxListEntry.cardClass`), so
+/// or the rest (Go puts a card with a message the owner's rules raise first
+/// among them). Each row carries its card's (`InboxListEntry.cardClass`), so
 /// a client never re-derives it.
 public enum InboxCardClass: Equatable, Sendable {
     case approval, reminder, other

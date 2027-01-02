@@ -4,12 +4,9 @@ import WatchtowerInterface
 
 /// The list panel's header (Inbox redesign, mockup §1 and §3), the Workbench
 /// switcher's pattern: "Inbox ⌄" with the filter's name opens the menu of
-/// filters and folders; `?` opens the reaction commands, "+" a new
-/// automation.
+/// filters and folders; "+" opens a new automation.
 struct InboxListSwitcher: View {
     let vm: ActionStripViewModel
-    var showsCheatSheetButton = true
-    var onCheatSheet: () -> Void = {}
     var onNewAutomation: () -> Void = {}
     var onOpenAux: (InboxAuxPane) -> Void = { _ in }
     @State private var showsMenu = false
@@ -40,15 +37,6 @@ struct InboxListSwitcher: View {
                     onOpenAux(pane)
                 }, onPicked: { showsMenu = false })
                 .popoverSurface()
-            }
-            if showsCheatSheetButton {
-                Button(action: onCheatSheet) {
-                    Image(systemName: "questionmark.circle")
-                }
-                .buttonStyle(.kitIcon(isOn: false))
-                .help("Reaction commands")
-                .accessibilityLabel("Reaction commands")
-                .accessibilityIdentifier("actionStrip.cheatSheetButton")
             }
             Button(action: onNewAutomation) {
                 Image(systemName: "plus")

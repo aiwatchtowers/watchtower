@@ -41,7 +41,7 @@ Limit: the lock is Watchtower's, not the child's. A codex that outlives a killed
 |---|---|---|---|
 | `automation_draft_cache` | last 5 drafts of an automation editor chat | Go, `draft_automation` | Desktop Draft panel; the Desktop deletes the rows of a saved or discarded draft |
 | `pending_transcripts` | recordings not saved yet: event, title, kept transcript; `{"dismissed":true}` is a dismissal | Desktop `MeetingRecorderCenter` through `PendingTranscriptStore` | Desktop recovery scan, retry |
-| `chat_queued_drafts` | one row per embedded chat: the texts of its turn not started and of its waiting messages | Desktop `DatabaseDraftMirror` | the same |
+| `chat_queued_drafts` | one row per embedded chat: the texts of its turn not started and of its waiting messages; under `inbox_setup.draft` the Inbox setup's unsaved words and marks | Desktop `DatabaseDraftMirror`, `InboxSetupWordsTable` | the same |
 
 **Old copies are imported once, then deleted.**
 
@@ -66,10 +66,10 @@ Limit: the lock is Watchtower's, not the child's. A codex that outlives a killed
 
 ## Chat reading places
 
-- One UserDefaults value per scope, `chat.readingPlaces.<scope>`: the database path on the Mac, the hub id on the phone. Nothing is synced. `ChatReadingPlaceStore` (`WatchtowerChat`).
+- One UserDefaults value per scope, `chat.readingPlaces.<scope>`: the database's path and creation time on the Mac (`SavedStateScope`, [unified-chat.md](unified-chat.md)), the hub id on the phone. Nothing is synced. `ChatReadingPlaceStore` (`WatchtowerChat`).
 - Per chat: a key, the row name at the top of the view, how much of it was hidden, the newest row's name, whether the chat was at its end, and when. No text, no title. At most 200 records; the oldest goes first.
 - Written 2 s after the last change, when a chat goes out of sight and at quit. One store per scope and process. If two processes wrote one scope, the last write would win; a lost or damaged record only means that the chat opens at its end.
-- "Remove everything" closes the store before it deletes the value, so no late write brings it back. The phone removes a hub's value with the hub.
+- "Remove everything" closes the store before it deletes the value, so no late write brings it back. The phone removes a hub's value with the hub. The value of a database that Start fresh set aside stays until "Remove everything".
 
 ## Lock files
 

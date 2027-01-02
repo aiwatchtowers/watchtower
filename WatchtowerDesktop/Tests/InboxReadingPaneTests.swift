@@ -75,6 +75,20 @@ final class InboxReadingPaneTests: XCTestCase {
         ])
     }
 
+    /// A card the feed built ahead of its automation's write (quiet start
+    /// C19) has no Done or Dismiss of its own; a written one has both.
+    func testAnUnwrittenCardHasNoDoneOrDismiss() throws {
+        var feedCard = TestInboxFeeds.artifact(5)
+        feedCard.contentHash = ""
+        feedCard.blocks = #"{"v":1,"blocks":[{"type":"text","text":"Hello"}]}"#
+        XCTAssertTrue(try buttonLabels(pane(card().showing(feedCard))).contains("Done"))
+        feedCard.unwritten = true
+        let labels = try buttonLabels(pane(card().showing(feedCard)))
+        XCTAssertFalse(labels.contains("Done"))
+        XCTAssertFalse(labels.contains("Dismiss"))
+        XCTAssertTrue(labels.contains("Discuss in Chat"))
+    }
+
     func testOpenSourceHiddenWithoutLink() throws {
         let sut = pane(card(actions: twoActions))
 
@@ -358,9 +372,10 @@ final class InboxReadingPaneTests: XCTestCase {
     }
 
     /// The Inbox's header, above the menu, the list and the reading pane
-    /// (b-01): its title and the `?`, which opens the cheat sheet in the
-    /// reading pane; the header has no pop-up and no filter segments.
-    func testHeaderShowsTheTitleAndTheCheatSheetButton() async throws {
+    /// (b-01): its title, and no `?` of its own; the cheat sheet is a
+    /// question of the "?" card (quiet start spec §4.1). The header has no
+    /// pop-up and no filter segments.
+    func testHeaderShowsTheTitleAndNoCheatSheetButton() async throws {
         let (pool, path) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: path) }
         let suite = "InboxReadingPaneTests.\(UUID().uuidString)"
@@ -375,7 +390,8 @@ final class InboxReadingPaneTests: XCTestCase {
             onEnable: {}, onOpenSettings: {}, onOpen: { _ in })
 
         XCTAssertNoThrow(try sut.inspect().find(text: "Inbox"))
-        XCTAssertNoThrow(try sut.inspect().find(viewWithAccessibilityIdentifier: "actionStrip.cheatSheetButton"))
+        XCTAssertThrowsError(try sut.inspect().find(InboxListSwitcher.self).find(viewWithAccessibilityLabel: "Reaction commands"))
+        XCTAssertTrue(ScreenHelpTable.help(for: .inbox).questions.contains { $0.action == .reactionCheatSheet })
         // "Inbox ⌄ All" names the list's filter (Inbox redesign); no filter segments.
         XCTAssertNoThrow(try sut.inspect().find(InboxListSwitcher.self).find(text: "All"))
         for gone in ["Day", "Automations"] {

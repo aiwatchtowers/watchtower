@@ -48,18 +48,27 @@ package enum InboxTowerEntries {
         return entry(for: row, card: card, records: records)
     }
 
+    /// The message a row of "Folded by your rules" opens; nil until a GRDB
+    /// read holds its record.
+    package static func foldedMessage(refKey: String?, records: InboxFeedSnapshot) -> InboxFolderEntry? {
+        records.messages.first { "\(InboxRef.Kind.inboxItem.rawValue):\($0.item.id)" == refKey }.map(InboxFolderEntry.message)
+    }
+
     /// A legacy entry's list (Track my threads, Idea finder, Messages): its
     /// items in the feed's order, grouped as the Mac groups them — ideas
     /// awaiting a verdict under Waiting for you (the list's own word for
     /// what waits on the owner), the rest under Today and Earlier by the
-    /// client's day, and the Stopped fold of stopped tracks.
+    /// client's day, then the Stopped fold of stopped tracks and the Older
+    /// fold of what has nothing new since the Inbox was cleared (Go's
+    /// `older`; a stopped track stays under Stopped).
     package static func sections(
         _ list: InboxLegacyList,
         feed: Feed,
         records: InboxFeedSnapshot,
         now: Date,
         calendar: Calendar,
-        showsStopped: Bool
+        showsStopped: Bool,
+        showsOlder: Bool
     ) -> [InboxSection] {
         let cardID = switch list {
         case .tracks: "tracks"
@@ -72,10 +81,15 @@ package enum InboxTowerEntries {
         var today: [InboxListItem] = []
         var earlier: [InboxListItem] = []
         var stopped: [InboxListItem] = []
+        var older: [InboxListItem] = []
+        var newsAt: [InboxSelection: Date] = [:]
         for item in items {
             guard let listItem = record(item, list: list, records: records) else { continue }
+            if list == .tracks { newsAt[listItem.id] = parse(item.stamp) }
             if item.stopped {
                 stopped.append(listItem)
+            } else if item.older {
+                older.append(listItem)
             } else if list == .ideas, item.unread {
                 decisions.append(listItem)
             } else if (parse(item.stamp) ?? .distantPast) >= startOfToday {
@@ -85,13 +99,15 @@ package enum InboxTowerEntries {
             }
         }
         var sections = [
-            InboxSection(title: TowerText.waitingForYou, items: decisions),
-            InboxSection(title: TowerText.today, items: today),
-            InboxSection(title: TowerText.earlier, items: earlier)
+            InboxSection(title: TowerText.waitingForYou, items: decisions, newsAt: newsAt),
+            InboxSection(title: TowerText.today, items: today, newsAt: newsAt),
+            InboxSection(title: TowerText.earlier, items: earlier, newsAt: newsAt)
         ].filter { !$0.items.isEmpty }
         if list == .tracks, !stopped.isEmpty {
-            sections.append(InboxSection(
-                title: InboxSection.stoppedTitle(stopped.count), items: showsStopped ? stopped : [], foldable: true))
+            sections.append(InboxSection(.stopped, of: stopped, newsAt: newsAt, isOpen: showsStopped))
+        }
+        if !older.isEmpty {
+            sections.append(InboxSection(.older, of: older, newsAt: newsAt, isOpen: showsOlder))
         }
         return sections
     }
@@ -124,6 +140,7 @@ package enum InboxTowerEntries {
         var refs: [Int64: [InboxRef]] = [:]
         var shown: Set<InboxRef> = []
         var waiting: Set<InboxRef> = []
+        var hidden: [Int64: Set<InboxRef>] = [:]
         for card in feed.cards {
             for fact in card.refFacts {
                 guard let kind = InboxRef.Kind(rawValue: fact.kind.rawValue) else { continue }
@@ -135,12 +152,15 @@ package enum InboxTowerEntries {
             refs[id] = card.refFacts.compactMap { fact in
                 InboxRef.Kind(rawValue: fact.kind.rawValue).map { InboxRef(kind: $0, id: fact.id) }
             }
+            hidden[id] = Set(card.refFacts.filter { !$0.open }.compactMap { fact in
+                InboxRef.Kind(rawValue: fact.kind.rawValue).map { InboxRef(kind: $0, id: fact.id) }
+            })
             if card.folderID != approvalsFolder { artifacts[card.folderID, default: 0] += 1 }
         }
         let counts = Dictionary(feed.folders.map { ($0.id, $0.count) }) { first, _ in first }
         return InboxFolderMenuSnapshot(
             tree: tree(read.tree, feed: feed), counts: counts, artifacts: artifacts, refs: refs,
-            refState: InboxRefState(shown: shown, waiting: waiting), waitingForMe: read.waitingForMe,
+            refState: InboxRefState(shown: shown, waiting: waiting, hidden: hidden), waitingForMe: read.waitingForMe,
             needsApproval: read.needsApproval, ideaFinderPresent: read.ideaFinderPresent)
     }
 
@@ -166,7 +186,7 @@ package enum InboxTowerEntries {
             return .legacyDay(.placeholder(date: date, stamp: parse(card.stamp) ?? Date()))
         case .tracks?: return .legacyTracks
         case .ideas?: return .legacyIdeas
-        case .messages?: return .legacyMessages
+        case .messages?: return card.group == .folded ? nil : .legacyMessages
         case .watchman?: return .watchman
         case .threadBriefs?, .unknown?, nil: return nil
         }

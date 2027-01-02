@@ -3,18 +3,21 @@ import WatchtowerInterface
 
 /// Home's ways into the Inbox (Inbox redesign Task 15): Review, a thread
 /// row's Reply and "N more ›" (`openFromHome`), settled after a read asked
-/// for after the press. Its stored state lives in the class
-/// (`pendingReply`, `pendingHomeCard`, `homeOpenRequest`, `homeShowsAll`).
+/// for after the press. The short brief's message lines come in the same way
+/// (`openBriefMessage`). Its stored state lives in the class
+/// (`pendingReply`, `pendingMessage`, `pendingHomeCard`, `homeOpenRequest`, `homeShowsAll`).
 extension ActionStripViewModel {
     /// Home's Review (`replyTo` nil), a thread row's Reply or "N more ›"
     /// (`cardID` nil): the list on All, so no folder filter hides the card,
     /// without overwriting the owner's saved filter; then, after the answer
     /// of a read asked for after the press, the card's row selected by the
     /// owner and, for a Reply, that row's own inline composer open and
-    /// empty (an older row opens the Older fold on itself). `openOlder`
-    /// (Older's "N more in Inbox ›") opens the Older fold. The owner's next
+    /// empty (an older row opens the Older fold on itself, one behind the
+    /// card's "▸ N more threads" opens that fold). `openOlder`
+    /// (Older's "N more in Inbox ›") opens the Older fold. `message` selects
+    /// that message's row on the card, with no composer. The owner's next
     /// filter or row pick, or leaving the Inbox, cancels what is still pending.
-    package func openFromHome(cardID: String?, replyTo: Int?, openOlder: Bool = false) async {
+    package func openFromHome(cardID: String?, replyTo: Int?, message: Int? = nil, openOlder: Bool = false) async {
         cancelHomeOpen()
         homeOpenRequest = feedLoader?.requested ?? 0
         homeShowsAll = true
@@ -32,6 +35,7 @@ extension ActionStripViewModel {
         guard let cardID else { return }
         pendingHomeCard = cardID
         pendingReply = replyTo
+        pendingMessage = replyTo ?? message
         await rereadFeed()
     }
 
@@ -41,7 +45,7 @@ extension ActionStripViewModel {
         guard let cardID = pendingHomeCard, let towerFeed, let feedLoader,
               feedLoader.answeredRequest > homeOpenRequest else { return }
         let rowID: String
-        if let itemID = pendingReply {
+        if let itemID = pendingMessage {
             let facts = refFacts(InboxRef(kind: .inboxItem, id: Int64(itemID)))
             guard let facts, facts.open, towerFeed.cards.contains(where: { $0.id == cardID }) else {
                 showGoneHomeCard(cardID)
@@ -50,6 +54,8 @@ extension ActionStripViewModel {
             // The feed lists it; its record arrives with the read this feed started.
             guard isOpenRecord(.message(itemID)) else { return }
             rowID = "\(cardID)#\(InboxRefRowModel.key(facts))"
+            // Past the card's five drawn rows: its "▸ N more threads" opens.
+            if !isListed(entryID: rowID) { expandedThreadFolds.insert(cardID) }
         } else {
             guard let row = listEntries.first(where: { $0.cardID == cardID })?.id else {
                 showGoneHomeCard(cardID)
@@ -70,11 +76,13 @@ extension ActionStripViewModel {
     }
 
     /// Home's card is no longer in the feed: its id becomes the owner's
-    /// selection, so the pane says "This card is gone" (`selectedCardGone`)
+    /// selection, so the pane says the card left the Inbox (`selectedCardGone`)
     /// instead of showing another card.
     private func showGoneHomeCard(_ cardID: String) {
         clearHomeOpen()
         selectListEntryNow(cardID, byOwner: true)
+        // The row it was pressed from is not the one that is gone: no title of it over the pane.
+        if paneEntry == nil { lastSelectedEntry = nil }
     }
 
     /// The owner picked a filter or a row, Home opened again, or the Inbox
@@ -107,5 +115,6 @@ extension ActionStripViewModel {
     private func clearHomeOpen() {
         pendingHomeCard = nil
         pendingReply = nil
+        pendingMessage = nil
     }
 }

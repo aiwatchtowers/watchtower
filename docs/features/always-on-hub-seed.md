@@ -64,7 +64,7 @@ The primary's settings reach the always-on host as one sealed record (`internal/
 **In it:**
 
 - The `config.yaml` subtrees in `RecordKeyPaths`: sources and channels, briefing hour, language, feature switches, `ai.provider` and tiers.
-- The tables that the class list marks `Config`: customised prompts, owner instructions, Inbox folders and routes, `user_profile`, `watch_list`, `people_card_exclusions`, notification choices.
+- The tables that the class list marks `Config`: customised prompts, owner instructions, Inbox folders and routes, the owner's Inbox rules (`inbox_rules`) and setup row (`inbox_setup`), `user_profile`, `watch_list`, `people_card_exclusions`, notification choices.
 - The recipe files, read through `automations.ReadRecipeFile` (never through a symlink). A file over `automations.MaxRecipeBytes` travels as a stand-in that is also over the limit, so the host refuses it as the primary does and does not read it as a removal.
 - The accounts that the owner removed.
 
@@ -76,17 +76,31 @@ The primary's settings reach the always-on host as one sealed record (`internal/
 
 ### The always-on host
 
-`Applier` applies a record when its hash differs from `aoh-config-applied.json`, in this order: recipe files, `config.yaml` keys, the owner's account removals, the tables in one transaction, and last the state file.
+`Applier` applies a record when its hash differs from `aoh-config-applied.json`, when the last apply was partial, or when that state was written by a build that applied another set of tables. For the last case the state keeps `applies`, a fingerprint of the Config tables with their keys, columns and account mapping (`appliesFingerprint`, `TestAOHConfigFingerprintCoversTheMapping`): a build that did not know a table stored the record's hash all the same, so after the host's update the same record is applied once more (`TestAOHConfigAppliesAgainAfterTheHostLearnsATable`). The order is: recipe files, `config.yaml` keys, the owner's account removals, the tables in one transaction, and last the state file.
 
 - **Account removals** go through the source's own remove path, which deletes the stored credentials first and keeps the row when that fails. They run before the tables and also when the files could not be written.
-- **Tables** are written directly, not through the stores' compare-and-set writers, so that the whole record lands in one transaction and folder ids stay the primary's. The transaction runs under the journal's no-echo marker, so moved outputs are not logged back.
+- **Tables** are written directly, not through the stores' compare-and-set writers, so that the whole record lands in one transaction and folder ids stay the primary's. The transaction runs under the journal's no-echo marker, so moved outputs are not logged back. A table for which the record has no array is one its writer did not know (an older Mac) and is left as it is; an empty array deletes (`TestAOHConfigRecordNamesEveryTable`, `TestAOHConfigRecordWithoutATableLeavesIt`).
 - **Prompts and folders.** A local customisation that is not in the record is reset. Content of a deleted folder moves to the nearest folder above that still exists.
 - **The recipe folder** then holds exactly the record's files. A local recipe that is not in the record is removed; a name that the primary could not have sent (a dotfile, an invalid name) stays. A folder that is a symlink is refused; a file that is a symlink is replaced, never followed.
 - **`config.yaml`** is written under the config write lock. In a file with YAML aliases every alias is expanded first, so an anchor's other users keep their values. A file whose aliases expand to more than 100,000 nodes, or into themselves, is refused.
-- **Partial apply.** A row whose account or automation is not there yet waits, that table's deletes are skipped, and the record is tried again every `DefaultPartialRetry` (5 min) (`TestAOHConfigPartialApplyCompletesLater`). A reference to an account that is gone drops the row.
-- **Crash.** The record is marked in progress first, so it is applied again in full; each step is safe to repeat (`TestAOHConfigApplyIsAtomicAndRepeatable`, `TestAOHConfigCorruptStateReapplies`).
+- **Partial apply.** A row whose account or automation is not there yet waits, the row the host has under that key stays as it is, and the record is tried again every `DefaultPartialRetry` (5 min) (`TestAOHConfigPartialApplyCompletesLater`). A reference to an account that is gone drops the row.
+  - Meanwhile the table's deletes are skipped only when its natural key names an account (`journal.KeyNamesAccount`: `watch_list`, `people_card_exclusions`), since the key a waiting row has here is not known yet. Any other table deletes at once, so a rule the owner deleted never keeps working here because another rule waits (`TestAOHConfigDeletedRuleGoesWhilePartial`).
+- **Crash.** The record is marked in progress first, so it is applied again in full (`once` in the state keeps saying that an apply ran to its end before, which the seed's gate reads); each step is safe to repeat (`TestAOHConfigApplyIsAtomicAndRepeatable`, `TestAOHConfigCorruptStateReapplies`).
 - **Restart.** The daemon reads `config.yaml` and the built-in recipes only at start. So an apply that changed them, or removed an account, ends the daemon with exit code 75 and systemd starts it again (`TestAOHConfigRestartsOnStartupSettings`). The restart waits until both files and keys are written (`TestAOHConfigNoRestartBeforeConfigWritten`) and still happens when a later step fails (`TestAOHConfigRestartSurvivesFailedApply`). A change of tables only needs none.
 - **Who wins.** The applier is the only writer of these paths, tables and files on that host. An edit in its console loses on the next record change.
+
+### The owner's Inbox rules on both hosts
+
+Every writer that adds a message to an Inbox item decides its rule result with the rules its host has ([inbox-rules.md](inbox-rules.md)). Two re-matches keep the hosts in step (`internal/daemon/lease_held.go`):
+
+- **Each time a daemon begins to hold the writer lease** (at the start when unlinked, at the first gated check after the lease arrives or comes back, also when only the epoch changed) it matches every open item again before any gated work. So when a handback ends, the Mac re-matches what the host wrote under an earlier or missing rule, and the changed rows ship as usual.
+- **While it keeps the lease**, each gated phase compares the stored rules with the ones of its last re-match (one read, no write lock; the fingerprint is taken in the re-match's own transaction) and matches again when they differ. This is how the host follows a rule that lands later.
+
+Neither runs without the lease. A failed re-match is logged, leaves the phase to run and is tried again at the next gated phase (`TestLeaseBack_RematchesOnce`, `TestLeaseHeld_RematchesWhenTheRulesChange`).
+
+**Limit: an edited rule waits whole.** A rule edited on the Mac so that it names somebody of an account this host is not signed in to waits for that account, and until then the host uses the version it has. Items it writes meanwhile follow that version until the rule lands or the handback ends. A new rule that waits is simply not there yet.
+
+This host never clears the Inbox itself ([inbox-clearing.md](inbox-clearing.md)): it learns the state and the moment from the setup row, and the rest from the journal.
 
 ### On This Mac Only on the always-on host
 

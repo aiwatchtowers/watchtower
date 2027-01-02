@@ -40,6 +40,14 @@ const (
 	codeQuestionContext    = "code_question"
 	reviewerContext        = "review_reviewer"
 	automationDraftContext = "automation_draft"
+	targetContext          = "target"
+)
+
+// The brainstorm marks of a target's chat (chat_conversations.brainstorm);
+// an empty one is no brainstorm.
+const (
+	brainstormOpen     = "open"
+	brainstormAccepted = "accepted"
 )
 
 // The refusal sentences, shown by both clients as is.
@@ -48,9 +56,12 @@ const (
 	sentenceMessageGone   = "This message no longer exists."
 	sentenceBadRequest    = "Watchtower couldn't apply this: the request is incomplete. Update the app."
 	sentenceMacOnly       = "Only the Mac can do this."
+	sentenceNotDesktop    = "Couldn't change the brainstorm: the owner changes it in Watchtower Desktop."
 	sentenceEmbeddedOnly  = "This chat's replies are written by its own session."
 	sentenceMainChat      = "Watchtower's chat writes this chat itself. Update the app."
 	sentenceWorkbenchGone = "This workbench no longer exists."
+	sentenceTargetOnly    = "Only a target's chat can hold a brainstorm."
+	sentenceChatStarted   = "This chat already has messages."
 )
 
 // errMainChat: a conversation-level command for a main chat (context_type
@@ -85,9 +96,30 @@ var ErrNotEmbedded = errors.New("not an embedded chat")
 // embeddedOnly is what chat.reply.finish and chat.message.append accept: the
 // Mac (over its socket) writing an embedded chat's notice or reply end —
 // never the hub's `chat` grant, and never a main chat's reply (review M3).
+// Any process of the owner's passes it: a command that lifts an Approve asks
+// desktopOnly.
 func embeddedOnly(c *tower.Ctx) error {
 	if c.Origin.Transport != "socket" {
 		return tower.Refuse(api.CodeNotPermitted, sentenceMacOnly)
+	}
+	return nil
+}
+
+// desktopOnly is what chat.set_brainstorm accepts: the signed Watchtower
+// Desktop on the socket (Origin.Desktop, the check of an AGENT-07 owner
+// gesture), so an agent in a terminal cannot end the brainstorm that holds
+// writes for the owner's Approve. The hub is refused too. Why a check failed
+// is logged: one that ran out of time is not a stranger.
+func desktopOnly(ctx context.Context, c *tower.Ctx) error {
+	if err := embeddedOnly(c); err != nil {
+		return err
+	}
+	if c.Origin.Desktop == nil {
+		return tower.Refuse(api.CodeNotPermitted, sentenceNotDesktop)
+	}
+	if err := c.Origin.Desktop(ctx); err != nil {
+		log.Printf("chat.set_brainstorm: refused, the caller is not the checked Desktop: %v", err)
+		return tower.Refuse(api.CodeNotPermitted, sentenceNotDesktop)
 	}
 	return nil
 }
@@ -136,6 +168,7 @@ func RegisterCommands(r *tower.Registry) {
 	register(r, "chat.delete", []string{"chat_conversations", "chat_messages", "chat_attachments"}, chatDelete)
 	register(r, "chat.set_model", tConversations, chatSetModel)
 	register(r, "chat.select_branch", tConversations, chatSelectBranch)
+	register(r, "chat.set_brainstorm", tConversations, chatSetBrainstorm)
 	register(r, "chat.context", tConversations, chatContext)
 	register(r, "chat.reviewer_thread", []string{"chat_conversations", "review_reviewer_threads"}, chatReviewerThread)
 	register(r, "chat.code_question.delete_empty", tConversations, chatDeleteEmptyCodeQuestions)
@@ -381,6 +414,49 @@ func chatSelectBranch(ctx context.Context, c *tower.Ctx, q api.ChatSelectBranchR
 			return api.ChatDone{}, err
 		}
 		return api.ChatDone{}, selectEmbeddedBranchTx(ctx, tx, q.ConversationID, q.MessageID)
+	})
+}
+
+// chatSetBrainstorm writes a target chat's brainstorm mark, from the signed
+// Desktop only: ending a brainstorm lifts the Approve of a trusted tool
+// (tools.Registry.resolveTrust). A chat with messages never becomes a
+// brainstorm; accepting and ending change only an open one, and on any other
+// row are done with nothing written. updated_at stays: the mark is no turn.
+func chatSetBrainstorm(ctx context.Context, c *tower.Ctx, q api.ChatSetBrainstormRequest) (api.ChatDone, error) {
+	// Before the transaction: the check runs codesign.
+	if err := desktopOnly(ctx, c); err != nil {
+		return api.ChatDone{}, err
+	}
+	if !slices.Contains([]string{"", brainstormOpen, brainstormAccepted}, q.State) {
+		return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
+	}
+	return write(ctx, c, "", func(tx *sql.Tx) (api.ChatDone, error) {
+		var contextType sql.NullString
+		var started bool
+		err := tx.QueryRow(`SELECT context_type, EXISTS (SELECT 1 FROM chat_messages WHERE conversation_id = c.id)
+			FROM chat_conversations c WHERE id = ?`, q.ConversationID).Scan(&contextType, &started)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return api.ChatDone{}, ErrConversationGone
+		case err != nil:
+			return api.ChatDone{}, fmt.Errorf("reading chat conversation %d: %w", q.ConversationID, err)
+		case !contextType.Valid:
+			return api.ChatDone{}, errMainChat
+		case contextType.String != targetContext:
+			return api.ChatDone{}, tower.Refuse(api.CodeNotPermitted, sentenceTargetOnly)
+		case q.State == brainstormOpen && started:
+			return api.ChatDone{}, tower.Refuse(api.CodeChanged, sentenceChatStarted)
+		}
+		if q.State == brainstormOpen {
+			_, err = tx.Exec(`UPDATE chat_conversations SET brainstorm = ? WHERE id = ?`, q.State, q.ConversationID)
+		} else {
+			_, err = tx.Exec(`UPDATE chat_conversations SET brainstorm = ? WHERE id = ? AND brainstorm = ?`,
+				q.State, q.ConversationID, brainstormOpen)
+		}
+		if err != nil {
+			return api.ChatDone{}, fmt.Errorf("marking the brainstorm of chat %d: %w", q.ConversationID, err)
+		}
+		return api.ChatDone{}, nil
 	})
 }
 

@@ -43,7 +43,7 @@ The account purge covers every one of these tables that carries an account.
 | `JournalOwner` | The holder inserts. The owner's state (read, done, dismissed) is edited on either host and merged by relay order. |
 | `HostScoped` | Each host's own ledger (`pipeline_runs`, `llm_calls` and their children), keyed by `(host, origin_id)` or `call_id`. |
 | `Config` | The primary's settings, published in the config record. |
-| `HostLocal` | Stays on its host: account grants, meters, caches, the journal's own tables. |
+| `HostLocal` | Stays on its host: account grants, meters, caches, the Desktop's `module_state`, the journal's own tables. |
 | `Never` | Private or workbench data (AOH-03). The `Deny` prefixes win over everything. |
 
 - `automation_runs` and its children use `(host, origin_id)` keys but are `Journal`: see [automations](always-on-hub-effects.md).
@@ -84,6 +84,8 @@ Each shipped column that holds a host-local id names the rule by which the recei
 - `@media_parent`: parent key and scope are computed again from the translated parent.
 - `@agent_action_context` (`agent_actions.context_id`): a run id, `<output id>:<index>:<hash>` or an Inbox item id, by `context_type`. The action waits for its run or output.
 - `@action_source` (`targets.source_id` = `action:<id>`, a task made by an approved `create_target`): it lands as `action:0` when the action itself never ships.
+- `@inbox_rule_ids` (`inbox_rules.senders` and `channels`): a JSON array whose every element is mapped like `@inbox_source_key`. A mail address passes. An element of an account gone here leaves the array, and a rule whose named array is left empty is dropped, because an empty array means "any".
+- `inbox_fresh_seen.ref` is a calendar event id (`@calendar_id`) only when `kind` is `event` (`RemapIf`).
 
 Two gotchas of `@action_source`. A duplicate pair that main migration 181 renamed (`action:<id>:dup<n>`) keeps its `:dup<n>` tag, so it stays two values of `idx_targets_action_source` (`TestAOHActionSourceDuplicatePairShips`). `personal_targets:<proposal_id>:<i>` of `create_personal_targets` is not an action source and ships as plain text (`TestAOHPersonalItemSourceIsPlainText`).
 
@@ -98,9 +100,9 @@ Two gotchas of `@action_source`. A duplicate pair that main migration 181 rename
 
 The account of a row decides its tag, its translation and its purge.
 
-- An id column with its `Source`, or `ByKind` when another column names the kind (`media_items`, by `parent_kind`).
+- An id column with its `Source`, or `ByKind` when another column names the kind (`media_items`, by `parent_kind`). `ZeroIsNone` says that 0 names no account: an `inbox_fresh_seen` row of a calendar that names no account, always `('google', 0)`, ships under the no-account tag.
 - `NamespacedColumns`: one Slack id `<slack account>:<raw id>`, in Jira and Linear assignee columns too.
-- `NamespacedEmbedded`: such ids inside JSON or in a prefixed key (`tracks.channel_ids`, `user_profile.reports`, `inbox_learned_rules.scope_key`, `reminders.message_ref`). An entry may name a JSON path, as `team_pulse:$[*].user_id` of briefings.
+- `NamespacedEmbedded`: such ids inside JSON or in a prefixed key (`tracks.channel_ids`, `user_profile.reports`, `inbox_learned_rules.scope_key`, `reminders.message_ref`). An entry may name a JSON path, as `team_pulse:$[*].user_id` of briefings. `inbox_items` declares `mentions:$[*].sender` and `unlisted_messages:$[*].sender`: the owner's rules name a person by the namespaced id and are matched against these lists, so without the mapping they would not match on the other host (`TestAOH_InboxMessageSendersAreRemapped`).
 - `Rules`: columns whose account depends on the row. `@inbox_source_key` reads `inbox_items.channel_id` and `sender_user_id` by `trigger_type`; `@agent_action_context` reads a reaction's `<namespaced channel>@<ts>`; `@agent_action_args` reads the account ids inside `args_json`; `@learned_rule_scope` and `@calendar_account` read the scope of a learned rule and the calendar behind an event.
 
 `automation_run_steps.ask_id` ships but is always NULL. Only a workbench recipe may declare `ask:owner`, and workbench runs are never journalled, so the ask stays on the primary and `owner_asks` stays `Never` (`TestAOHAutomationAsksStayWithTheirRecipe`).

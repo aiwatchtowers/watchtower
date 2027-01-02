@@ -53,7 +53,7 @@ since: 0.32.0
 - **The tour opens at every launch.** That is the default until you press **Don't show again**.
 - **The tour didn't open after setup or an update.** It waits for What's New, the **Background AI** question, the calendar reconnect window and any open dialog, or you pressed **Don't show again** earlier. Open it from **Help → Welcome to Watchtower**.
 - **Help → Welcome to Watchtower is greyed out or does nothing.** Another prompt is up: the **Background AI** question, What's New, the calendar reconnect window, the offer to turn on features, or a dialog in the main window. Answer it first.
-- **A module is dim and has no Open button.** Its tab is hidden now. The module says why: "Turned off in Settings → Features." or "Shows up once you connect …". See [Turning features on and off](../concepts/features-on-and-off.md).
+- **A module is dim and has no Open button.** Its tab is hidden now. The module says why: "Turned off in Settings → Features." "Shows up once you connect …" or "You removed it. Bring it back in Settings → Features." See [Turning features on and off](../concepts/features-on-and-off.md).
 - **"The interactive map could not load. In short:"** The map did not start within 3 seconds or hit an error, so you get the three ideas in one line each. Press **Start using Watchtower**, and try **Help → Welcome to Watchtower** again later.
 
 ## Related

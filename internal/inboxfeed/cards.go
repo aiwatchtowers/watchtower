@@ -18,6 +18,8 @@ const (
 	TracksCardID   = "tracks"
 	IdeasCardID    = "ideas"
 	MessagesCardID = "messages"
+	// FoldedCardID is the card of the items the owner's rules fold.
+	FoldedCardID = "legacy:folded"
 	// WatchmanCardID is Watchman's morning journal.
 	WatchmanCardID = "watchman"
 )
@@ -68,7 +70,7 @@ func ParseCardID(id string) (kind string, num int64, date string, err error) {
 		return KindTracks, 0, "", nil
 	case IdeasCardID:
 		return KindIdeas, 0, "", nil
-	case MessagesCardID:
+	case MessagesCardID, FoldedCardID:
 		return KindMessages, 0, "", nil
 	case WatchmanCardID:
 		return KindWatchman, 0, "", nil
@@ -103,8 +105,10 @@ type output struct {
 	Name, BuiltinID         string
 	// Inputs is its recipe's start form (automations.inputs_json); "" for
 	// none.
-	Inputs                  string
-	Title, Body, Priority   string
+	Inputs                string
+	Title, Body, Priority string
+	// Key is a living card's key, "" for a feed card.
+	Key                     string
 	BlocksJSON, ContentHash string
 	Living, Unread          bool
 	CreatedAt, WrittenAt    time.Time
@@ -116,6 +120,14 @@ type output struct {
 	// Reply press (the flattened index, the run it queued).
 	ActionsJSON, Link           string
 	PressedAction, PressedRunID sql.NullInt64
+	// Closed: the owner pressed Done or Dismiss. Read only for the shipped
+	// Waiting for me card, which may have to come back (refreshWaiting).
+	Closed bool
+	// Overridden: the built-in runs the owner's edited copy.
+	Overridden bool
+	// Unwritten: BlocksJSON and Body were built for this feed
+	// (Card.Unwritten).
+	Unwritten bool
 	// Recipe is its automation as the Reply buttons read it.
 	Recipe recipeState
 }
@@ -130,8 +142,9 @@ const startFormSQL = `CASE
 		ELSE a.inputs_json END`
 
 // readOutputs reads the open inbox outputs (neither done nor dismissed,
-// read or not), the most recently changed first.
-func readOutputs(ctx context.Context, tx *sql.Tx) ([]output, error) {
+// read or not), the most recently changed first, and automation waiting's
+// shipped card also when it is closed (0 = no such automation).
+func readOutputs(ctx context.Context, tx *sql.Tx, waiting int64) ([]output, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT o.id, o.automation_id, o.run_id, o.title, o.body, o.priority,
 			o.created_at, o.read_at IS NULL, o.blocks_json, o.output_key IS NOT NULL, o.content_hash,
 			COALESCE(o.written_at, ''), COALESCE(o.changed_at, ''),
@@ -141,11 +154,13 @@ func readOutputs(ctx context.Context, tx *sql.Tx) ([]output, error) {
 			a.parse_error != '', a.removed_at IS NOT NULL,
 			a.parse_error = '' AND a.removed_at IS NULL AND a.confirmed_hash != a.approval_hash,
 			a.parse_error = '' AND a.enabled AND a.removed_at IS NULL AND a.confirmed_hash != ''
-				AND a.confirmed_hash = a.approval_hash
+				AND a.confirmed_hash = a.approval_hash,
+			o.done_at IS NOT NULL OR o.dismissed_at IS NOT NULL, a.overridden, COALESCE(o.output_key, '')
 		FROM automation_outputs o JOIN automations a ON a.id = o.automation_id
 		LEFT JOIN inbox_artifact_folders f ON f.output_id = o.id
-		WHERE o.kind = 'inbox' AND o.done_at IS NULL AND o.dismissed_at IS NULL
-		ORDER BY o.changed_at DESC, o.id DESC`)
+		WHERE o.kind = 'inbox' AND ((o.done_at IS NULL AND o.dismissed_at IS NULL)
+			OR (o.automation_id = ? AND o.output_key = '`+waitingOutputKey+`' AND a.overridden = 0))
+		ORDER BY o.changed_at DESC, o.id DESC`, waiting)
 	if err != nil {
 		return nil, fmt.Errorf("inboxfeed: reading the artifacts: %w", err)
 	}
@@ -157,7 +172,8 @@ func readOutputs(ctx context.Context, tx *sql.Tx) ([]output, error) {
 		if err := rows.Scan(&o.ID, &o.AutomationID, &o.RunID, &o.Title, &o.Body, &o.Priority,
 			&created, &o.Unread, &o.BlocksJSON, &o.Living, &o.ContentHash, &written, &changed,
 			&o.Name, &o.BuiltinID, &o.Inputs, &o.FolderID, &o.ActionsJSON, &o.Link, &o.PressedAction, &o.PressedRunID,
-			&o.Recipe.parseError, &o.Recipe.removed, &o.Recipe.needsConfirmation, &o.Recipe.runnable); err != nil {
+			&o.Recipe.parseError, &o.Recipe.removed, &o.Recipe.needsConfirmation, &o.Recipe.runnable,
+			&o.Closed, &o.Overridden, &o.Key); err != nil {
 			return nil, fmt.Errorf("inboxfeed: reading an artifact: %w", err)
 		}
 		o.CreatedAt = parseStamp(created)
@@ -225,6 +241,9 @@ func (s *snapshot) cards(f folderRow) []api.Card {
 			out = append(out, s.artifactCard(o, f.ID))
 		}
 		out = append(out, s.legacyCards(f.ID)...)
+		if s.folded > 0 {
+			out = append(out, foldedCard(s.legacy.folded, s.folded, f.ID, s.refState))
+		}
 		if !s.tree.hasApprovals() {
 			out = append(out, s.approvalCards(f.ID)...)
 		}
@@ -277,6 +296,14 @@ func (s *snapshot) artifactCard(o output, folder int64) api.Card {
 		Automation:   &api.CardAutomation{ID: o.AutomationID, Name: o.Name, BuiltinID: o.BuiltinID, RunID: o.RunID},
 		Blocks:       o.BlocksJSON, Body: o.Body, Link: o.Link, ContentHash: o.ContentHash,
 		Actions: s.cardActions(o, s.now), RefFacts: s.refState.refFacts(refs, texts),
+		Unwritten: o.Unwritten,
+	}
+	if o.AutomationID == s.waitingForMe.shownID() {
+		// A folded message leaves this card and no other. Its document may
+		// still hold the row (applyRules): the fact hides it.
+		for i, f := range c.RefFacts {
+			c.RefFacts[i].Open = f.Open && (f.Waits || f.Kind != api.RefInboxItem)
+		}
 	}
 	if o.Inputs != "" {
 		c.Automation.Inputs = json.RawMessage(o.Inputs)

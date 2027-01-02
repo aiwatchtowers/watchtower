@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,7 @@ var accountTableSources = map[string][]string{
 	"history_backfill":            {"slack", "google", "jira"}, // source_kind slack | gmail | jira (imap is no purge source)
 	"stream_digests":              {"google", "jira", "linear"},
 	"ideas_extraction_windows":    {"google", "jira"},
+	"inbox_fresh_seen":            {"google", "jira", "linear"}, // source google | imap | calendar | jira | linear (mail and calendar accounts are deleted, not purged)
 	"history_backfill_considered": {"slack"},
 	"history_backfill_daily":      {"slack"},
 	"reaction_commands":           {"slack"},
@@ -720,4 +722,247 @@ func TestPurgeSteps_StreamDigestMarksGo(t *testing.T) {
 	if n := count(t, d, `SELECT count(*) FROM stream_digests WHERE id = 7`); n != 0 {
 		t.Fatal("digest 7 must go")
 	}
+}
+
+// freshSeenRows lists inbox_fresh_seen as "source/account/kind/ref", sorted.
+func freshSeenRows(t *testing.T, d *DB) []string {
+	t.Helper()
+	rows, err := d.Query(`SELECT source || '/' || account_id || '/' || kind || '/' || ref FROM inbox_fresh_seen ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestPurge02_FreshSeenGoesWithItsAccount: what the fresh start remembered
+// of an account goes with that account and with no other, on every path
+// that removes an account's data: the purge of a Google, Jira or Linear
+// account, and the delete of a Google, CalDAV, ICS or IMAP account. The row
+// of a calendar that names no account, ('google', 0), belongs to no Google
+// account: purging or deleting one leaves it.
+func TestPurge02_FreshSeenGoesWithItsAccount(t *testing.T) {
+	seed := func(t *testing.T) (d *DB, google, caldav, ics, imap [2]int64) {
+		t.Helper()
+		d = OpenTestDB(t)
+		var err error
+		for i := range 2 {
+			if google[i], err = d.CreateGoogleAccount(GoogleAccount{Email: fmt.Sprintf("g%d@example.com", i)}); err != nil {
+				t.Fatal(err)
+			}
+			if caldav[i], err = d.CreateCalendarAccount(CalendarAccount{Provider: "caldav", Username: "u", URL: fmt.Sprintf("https://dav%d.example.com/", i)}); err != nil {
+				t.Fatal(err)
+			}
+			if ics[i], err = d.CreateCalendarAccount(CalendarAccount{Provider: "ics", LabelHint: fmt.Sprintf("feed%d.example.com", i)}); err != nil {
+				t.Fatal(err)
+			}
+			if imap[i], err = d.CreateEmailAccount(EmailAccount{Provider: "imap", EmailAddress: fmt.Sprintf("m%d@example.com", i), Host: "imap.example.com", Security: "ssl"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ins := func(source string, account int64, kind, ref string) {
+			t.Helper()
+			if _, err := d.Exec(`INSERT INTO inbox_fresh_seen (source, account_id, kind, ref, version) VALUES (?, ?, ?, ?, 'v')`,
+				source, account, kind, ref); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range 2 {
+			ins("google", google[i], "mail", "m1")
+			ins("google", google[i], "event", "ev1")
+			ins("calendar", caldav[i], "event", fmt.Sprintf("caldav:%d:cal:ev1", caldav[i]))
+			ins("calendar", ics[i], "event", fmt.Sprintf("ics:%d:ev1", ics[i]))
+			ins("imap", imap[i], "mail", "7:INBOX:1")
+			// Jira and Linear accounts 1 and 2, and the same ids under
+			// every other source, so a predicate that forgets the source
+			// shows.
+			ins("jira", int64(i+1), "issue", "DEMO-1")
+			ins("jira", int64(i+1), "comment", "10001")
+			ins("linear", int64(i+1), "issue", "DEMO-2")
+			ins("linear", int64(i+1), "comment", "c1")
+		}
+		ins("google", 0, "event", "ev-of-no-account")
+		return d, google, caldav, ics, imap
+	}
+	const total = 2*9 + 1
+
+	cases := []struct {
+		name   string
+		remove func(t *testing.T, d *DB, google, caldav, ics, imap [2]int64) (source string, account int64)
+	}{
+		{"google purge", func(t *testing.T, d *DB, google, _, _, _ [2]int64) (string, int64) {
+			drainPurge(t, d, "google", google[0], 1)
+			return "google", google[0]
+		}},
+		{"jira purge", func(t *testing.T, d *DB, _, _, _, _ [2]int64) (string, int64) {
+			drainPurge(t, d, "jira", 1, 1)
+			return "jira", 1
+		}},
+		{"linear purge", func(t *testing.T, d *DB, _, _, _, _ [2]int64) (string, int64) {
+			drainPurge(t, d, "linear", 2, 1)
+			return "linear", 2
+		}},
+		{"google delete", func(t *testing.T, d *DB, google, _, _, _ [2]int64) (string, int64) {
+			if err := d.DeleteGoogleAccount(google[1]); err != nil {
+				t.Fatal(err)
+			}
+			return "google", google[1]
+		}},
+		{"caldav delete", func(t *testing.T, d *DB, _, caldav, _, _ [2]int64) (string, int64) {
+			if err := d.DeleteCalendarAccount(caldav[0]); err != nil {
+				t.Fatal(err)
+			}
+			return "calendar", caldav[0]
+		}},
+		{"ics delete", func(t *testing.T, d *DB, _, _, ics, _ [2]int64) (string, int64) {
+			if err := d.DeleteCalendarAccount(ics[1]); err != nil {
+				t.Fatal(err)
+			}
+			return "calendar", ics[1]
+		}},
+		{"imap delete", func(t *testing.T, d *DB, _, _, _, imap [2]int64) (string, int64) {
+			if err := d.DeleteEmailAccount(imap[0]); err != nil {
+				t.Fatal(err)
+			}
+			return "imap", imap[0]
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d, google, caldav, ics, imap := seed(t)
+			before := freshSeenRows(t, d)
+			if len(before) != total {
+				t.Fatalf("seeded %d rows, want %d", len(before), total)
+			}
+			source, account := c.remove(t, d, google, caldav, ics, imap)
+			prefix := fmt.Sprintf("%s/%d/", source, account)
+			var want []string
+			gone := 0
+			for _, r := range before {
+				if strings.HasPrefix(r, prefix) {
+					gone++
+					continue
+				}
+				want = append(want, r)
+			}
+			if gone == 0 {
+				t.Fatalf("no seeded row of %s", prefix)
+			}
+			got := freshSeenRows(t, d)
+			if !slices.Contains(got, "google/0/event/ev-of-no-account") {
+				t.Errorf("removing %s account %d took the row of the calendar that names no account", source, account)
+			}
+			if strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Errorf("after removing %s account %d:\n got %v\nwant %v", source, account, got, want)
+			}
+		})
+	}
+
+	// A Slack purge has nothing to delete here: Slack rows are not
+	// remembered one by one (spec §1.7).
+	t.Run("slack purge", func(t *testing.T) {
+		d, _, _, _, _ := seed(t)
+		drainPurge(t, d, "slack", 1, 500)
+		if got := len(freshSeenRows(t, d)); got != total {
+			t.Errorf("a Slack purge left %d rows, want %d", got, total)
+		}
+	})
+}
+
+// TestPurge02_KeptEventStaysSeen: what the fresh start remembered of an event
+// kept for a recording moves to account 0 when its Google account goes, by a
+// purge or a delete; what it remembered of the deleted events and of the mail
+// goes. A purge stopped after its first chunk goes on where it stopped.
+func TestPurge02_KeptEventStaysSeen(t *testing.T) {
+	seed := func(t *testing.T) (*DB, int64) {
+		t.Helper()
+		d := OpenTestDB(t)
+		id, err := d.CreateGoogleAccount(GoogleAccount{Email: "g@example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.UpsertCalendar(id, CalendarCalendar{ID: "team", Name: "Team", IsSelected: true}); err != nil {
+			t.Fatal(err)
+		}
+		exec := func(q string, args ...any) {
+			t.Helper()
+			if _, err := d.Exec(q, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, ev := range []string{"kept1", "kept2", "kept3", "plain"} {
+			if err := d.UpsertCalendarEvent(CalendarEvent{ID: ev, CalendarID: "team", StartTime: "2026-01-05T10:00:00Z",
+				EndTime: "2026-01-05T11:00:00Z", Attendees: "[]", RawJSON: "{}"}); err != nil {
+				t.Fatal(err)
+			}
+			exec(`INSERT INTO inbox_fresh_seen (source, account_id, kind, ref, version) VALUES ('google', ?, 'event', ?, 'v')`, id, ev)
+			if ev != "plain" {
+				exec(`INSERT INTO meeting_recaps (event_id, source_text, recap_json) VALUES (?, 'x', '{}')`, ev)
+			}
+		}
+		// A mail whose id is an event's is not an event.
+		exec(`INSERT INTO inbox_fresh_seen (source, account_id, kind, ref) VALUES ('google', ?, 'mail', 'kept1')`, id)
+		return d, id
+	}
+	want := "google/0/event/kept1 google/0/event/kept2 google/0/event/kept3"
+	check := func(t *testing.T, d *DB) {
+		t.Helper()
+		if got := strings.Join(freshSeenRows(t, d), " "); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	}
+	t.Run("purge in chunks of one", func(t *testing.T) {
+		d, id := seed(t)
+		drainPurge(t, d, "google", id, 1)
+		check(t, d)
+		steps, err := d.PurgeSteps("google", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		left, err := d.PurgeLeft(context.Background(), steps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(left) != 0 {
+			t.Errorf("left: %v", left)
+		}
+	})
+	t.Run("purge stopped after the first chunk", func(t *testing.T) {
+		d, id := seed(t)
+		steps, err := d.PurgeSteps("google", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, st := range steps {
+			if _, err := d.RunPurgeStep(context.Background(), st, 1); err != nil {
+				t.Fatal(err)
+			}
+			if st.Name == "fresh start records of kept events" {
+				break
+			}
+		}
+		if n := count(t, d, `SELECT count(*) FROM inbox_fresh_seen WHERE account_id = 0`); n != 1 {
+			t.Fatalf("the first chunk moved %d rows, want 1", n)
+		}
+		drainPurge(t, d, "google", id, 1)
+		check(t, d)
+	})
+	t.Run("delete", func(t *testing.T) {
+		d, id := seed(t)
+		if err := d.DeleteGoogleAccount(id); err != nil {
+			t.Fatal(err)
+		}
+		check(t, d)
+	})
 }

@@ -47,6 +47,9 @@ func TierForSource(source string) Tier {
 		// prompt, with a few short blocks of what the session has, to a
 		// one-line goal and a short criteria list Go clips
 		"watchman.draft",
+		// inbox.setup: the owner's words to a short list of rules over given
+		// names, a JSON object Go checks name by name
+		"inbox.setup",
 		// watchman.relevance: one open task, main's log over its paths and a
 		// fixed JSON verdict Go validates against that log
 		"watchman.relevance":

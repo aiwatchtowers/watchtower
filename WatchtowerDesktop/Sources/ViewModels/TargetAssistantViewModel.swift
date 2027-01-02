@@ -21,6 +21,8 @@ final class TargetAssistantViewModel {
     static let newChatTitle = "New chat"
     /// How much of that first message becomes the tab's title.
     static let titleLimit = 30
+    /// A brainstorm's tab (C13): this name, then "Brainstorm 2" and so on.
+    static let brainstormTitle = "Brainstorm"
 
     let targetID: Int
 
@@ -49,6 +51,10 @@ final class TargetAssistantViewModel {
     /// The tab being created, if any: one at a time, so a second `+` (or a
     /// `load` meanwhile) never opens two; `readyChat()` awaits it.
     private var creating: Task<Int64?, Never>?
+    /// Chats whose brainstorm name is being written.
+    private var namingBrainstorm: Set<Int64> = []
+    /// The tab list could not be read: which chats the target has is unknown.
+    private var listUnread = false
     /// Tabs whose close is under way: their Close does nothing meanwhile.
     private(set) var closingIDs: Set<Int64> = []
     @ObservationIgnored private var isStopped = false
@@ -103,9 +109,11 @@ final class TargetAssistantViewModel {
             // falling through to the create below would open a duplicate tab and
             // hide the existing ones. The screen offers "Start a chat" instead.
             conversations = []
+            listUnread = true
             errorMessage = "Failed to load chats: \(error.localizedDescription)"
             return
         }
+        listUnread = false
         if let newest = mostRecentlyUpdated() {
             select(newest.id)
         } else {
@@ -118,6 +126,91 @@ final class TargetAssistantViewModel {
     func readyChat() async -> TargetChatViewModel? {
         if activeChat == nil, let creating { _ = await creating.value }
         return activeChat
+    }
+
+    /// The chat a brainstorm of this target runs in (D12): the active chat when
+    /// it has no messages, otherwise a new tab — a brainstorm never enters a
+    /// conversation, and the other chats keep their messages and any reply
+    /// being written. A new tab has the brainstorm's name (C13) from the start;
+    /// the empty chat gets it once its mark is written (`nameBrainstorm`). Nil when the chats cannot be read (they are read
+    /// again on each call) or the tab could not be created; `errorMessage`
+    /// says why, and nothing changed.
+    func brainstormChat() async -> TargetChatViewModel? {
+        await settleTabs()
+        // Still unknown chats: a new tab would stand beside ones nobody can see.
+        guard !listUnread else { return nil }
+        errorMessage = nil
+        if let id = activeConversationID, let chat = activeChat, isUnused(chat, conversationID: id) { return chat }
+        let title = Self.brainstormTitle(among: conversations.map(\.title))
+        guard let created = await startCreating(title: title).value, activeConversationID == created else { return nil }
+        return activeChat
+    }
+
+    /// The chat whose brainstorm was just opened gets the brainstorm's name
+    /// (C13), unless the owner named it. Queued at once, and its first message
+    /// does not title it meanwhile.
+    func nameBrainstorm(_ chat: TargetChatViewModel) -> Task<Void, Never>? {
+        guard let id = chats.first(where: { $0.value === chat })?.key, isUnnamed(id),
+              let write = renameWrite(id, to: Self.brainstormTitle(among: conversations.map(\.title))) else { return nil }
+        namingBrainstorm.insert(id)
+        return Task { [self] in
+            await write.value
+            namingBrainstorm.remove(id)
+        }
+    }
+
+    /// D14: the active chat, when it holds only this same brainstorm text
+    /// and no word of a reply (`TargetChatViewModel.awaitsBrainstormReply`):
+    /// Brainstorm pressed again retries there instead of opening a tab.
+    /// Nil for every other chat; `brainstormChat()` then chooses as ever.
+    func brainstormRetryChat(for text: String) async -> TargetChatViewModel? {
+        await settleTabs()
+        guard let chat = activeChat, chat.awaitsBrainstormReply(to: text) else { return nil }
+        return chat
+    }
+
+    /// Before a brainstorm chooses its chat: a first tab or a "+" under way
+    /// lands (its tab may be the empty one), and a tab list that could not be
+    /// read is read again, since a failed read is not final.
+    private func settleTabs() async {
+        while let creating { _ = await creating.value }
+        guard listUnread else { return }
+        load()
+        // `load` starts the first tab of a target that has none.
+        while let creating { _ = await creating.value }
+    }
+
+    /// No message, sent or being sent: a failed read counts as "has messages".
+    private func isUnused(_ chat: TargetChatViewModel, conversationID: Int64) -> Bool {
+        guard !chat.hasPendingWork, !chat.isStreaming else { return false }
+        do {
+            return try dbManager.dbPool.read { db in
+                try ChatMessageQueries.fetchByConversation(db, conversationID: conversationID).isEmpty
+            }
+        } catch {
+            return false
+        }
+    }
+
+    /// The tab still carries a name the app gave it before any message.
+    private func isUnnamed(_ conversationID: Int64) -> Bool {
+        guard let title = conversations.first(where: { $0.id == conversationID })?.title else { return false }
+        return Self.isPlaceholderTitle(title) || title == firstTabTitle
+    }
+
+    /// The next brainstorm name among a target's tab titles: one past the
+    /// highest the app has given ("Brainstorm" counts as 1).
+    static func brainstormTitle(among titles: [String]) -> String {
+        let taken = titles.compactMap { title -> Int? in
+            let trimmed = title.trimmingCharacters(in: .whitespaces)
+            if trimmed == brainstormTitle { return 1 }
+            guard trimmed.hasPrefix(brainstormTitle + " "),
+                  let number = Int(trimmed.dropFirst(brainstormTitle.count + 1)), number >= 2,
+                  trimmed == "\(brainstormTitle) \(number)" else { return nil }
+            return number
+        }
+        guard let highest = taken.max() else { return brainstormTitle }
+        return "\(brainstormTitle) \(highest + 1)"
     }
 
     /// Newest by `updated_at`, ties resolved toward the earlier tab (the list is
@@ -310,7 +403,8 @@ final class TargetAssistantViewModel {
     /// Names a still-unnamed tab after its first user message. A tab the user
     /// (or an earlier message) already named is left alone.
     private func autoTitle(conversationID: Int64, from text: String) {
-        guard let conversation = conversations.first(where: { $0.id == conversationID }),
+        guard !namingBrainstorm.contains(conversationID),
+              let conversation = conversations.first(where: { $0.id == conversationID }),
               Self.isPlaceholderTitle(conversation.title) else { return }
         renameWrite(conversationID, to: Self.autoTitle(from: text))
     }

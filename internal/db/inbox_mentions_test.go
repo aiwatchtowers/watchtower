@@ -25,10 +25,13 @@ func TestPackInboxMentions_DedupOrderTruncateCap(t *testing.T) {
 		in = append(in, InboxMention{TS: fmt.Sprintf("%d.0", i), Trigger: "mention", Text: "m"})
 	}
 	in = append(in, InboxMention{TS: "25.0", Text: "dup"}, InboxMention{TS: "26.0", Text: strings.Repeat("x", 400)})
-	raw, dropped := PackInboxMentions(in)
+	raw, dropped, fell := PackInboxMentions(in)
 	list := mustMentions(t, raw)
 	require.Len(t, list, InboxMentionsKeep)
 	assert.Equal(t, 6, dropped, "26 distinct, 20 kept")
+	require.Len(t, fell, 6, "the entries that fell off come back, for unlisted_messages")
+	assert.Equal(t, "1.0", fell[0].TS, "oldest first")
+	assert.Equal(t, "6.0", fell[5].TS)
 	assert.Equal(t, "7.0", list[0].TS, "oldest first, the newest kept")
 	assert.Equal(t, "26.0", list[19].TS)
 	assert.Equal(t, "m", list[18].Text, "a duplicate ts keeps the first entry")
@@ -69,7 +72,7 @@ func TestAppendInboxMentions_SeedDedupOrder(t *testing.T) {
 // Nothing new — the row is left exactly as it was: still read, no bump.
 func TestAppendInboxMentions_NoGrowthWritesNothing(t *testing.T) {
 	d := openTestDB(t)
-	raw, _ := PackInboxMentions([]InboxMention{{TS: "100.0", Trigger: "mention", Text: "a"}, {TS: "200.0", Trigger: "mention", Text: "b"}})
+	raw, _, _ := PackInboxMentions([]InboxMention{{TS: "100.0", Trigger: "mention", Text: "a"}, {TS: "200.0", Trigger: "mention", Text: "b"}})
 	id, err := d.CreateInboxItem(InboxItem{ChannelID: "1:C1", MessageTS: "200.0", SenderUserID: "1:U1",
 		TriggerType: "mention", Snippet: "b", Mentions: raw})
 	require.NoError(t, err)
@@ -92,9 +95,9 @@ func TestAppendInboxMentions_CapAndEarlier(t *testing.T) {
 	d := openTestDB(t)
 	var seed []InboxMention
 	for i := 1; i <= InboxMentionsKeep; i++ {
-		seed = append(seed, InboxMention{TS: fmt.Sprintf("%d.0", i), Trigger: "mention"})
+		seed = append(seed, InboxMention{TS: fmt.Sprintf("%d.0", i), SenderID: "1:U1", Trigger: "mention", Text: "a"})
 	}
-	raw, _ := PackInboxMentions(seed)
+	raw, _, _ := PackInboxMentions(seed)
 	id, err := d.CreateInboxItem(InboxItem{ChannelID: "1:C1", MessageTS: "20.0", SenderUserID: "1:U1",
 		TriggerType: "mention", Mentions: raw})
 	require.NoError(t, err)
@@ -108,7 +111,7 @@ func TestAppendInboxMentions_CapAndEarlier(t *testing.T) {
 	assert.Equal(t, "2.0", mustMentions(t, it.Mentions)[0].TS)
 	assert.Equal(t, "21.0", it.MessageTS)
 
-	grew, err = d.AppendInboxMentions(int(id), InboxItem{MessageTS: "1.0"}, []InboxMention{{TS: "1.0"}})
+	grew, err = d.AppendInboxMentions(int(id), InboxItem{MessageTS: "1.0"}, []InboxMention{seed[0]})
 	require.NoError(t, err)
 	assert.False(t, grew, "the message that fell off is not counted again")
 }
@@ -120,7 +123,7 @@ func TestUpdateInboxItemSnippet_StampsMentionedAt(t *testing.T) {
 	id, err := d.CreateInboxItem(InboxItem{ChannelID: "1:C1", MessageTS: "100.0", ThreadTS: "50.0",
 		SenderUserID: "1:U1", TriggerType: "thread_reply"})
 	require.NoError(t, err)
-	require.NoError(t, d.UpdateInboxItemSnippet(int(id), "200.0", "1:U2", "reply", "", "reply", ""))
+	require.NoError(t, d.UpdateInboxItemSnippet(int(id), "200.0", "1:U2", "reply", "", "reply", "", nil))
 	it, err := d.GetInboxItemByID(int(id))
 	require.NoError(t, err)
 	var mentionedAt string
@@ -133,7 +136,7 @@ func TestInboxMentionSendersAndBatchedNames(t *testing.T) {
 	d := openTestDB(t)
 	_, err := d.Exec(`INSERT INTO users (id, name, display_name) VALUES ('1:U1', 'ann', 'Ann'), ('1:U2', 'bob', '')`)
 	require.NoError(t, err)
-	raw, _ := PackInboxMentions([]InboxMention{{TS: "1", SenderID: "1:U1"}, {TS: "2", SenderID: "1:U2"}, {TS: "3", SenderID: "1:U9"}})
+	raw, _, _ := PackInboxMentions([]InboxMention{{TS: "1", SenderID: "1:U1"}, {TS: "2", SenderID: "1:U2"}, {TS: "3", SenderID: "1:U9"}})
 	names, err := d.InboxMentionSenderNames(raw, "not json")
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"1:U1": "Ann", "1:U2": "bob"}, names)
@@ -187,7 +190,7 @@ func TestCatchupInbox_AccumulatedItemByMentionedAt(t *testing.T) {
 	d := openTestDB(t)
 	_, err := d.Exec(`INSERT INTO users (id, name, display_name) VALUES ('1:U1', 'ann', 'Ann'), ('1:U2', 'bob', 'Bob')`)
 	require.NoError(t, err)
-	raw, _ := PackInboxMentions([]InboxMention{
+	raw, _, _ := PackInboxMentions([]InboxMention{
 		{TS: "1.0", SenderID: "1:U1", Trigger: "mention", Text: "budget?"},
 		{TS: "2.0", SenderID: "1:U2", Trigger: "mention", Text: "deck?"},
 	})

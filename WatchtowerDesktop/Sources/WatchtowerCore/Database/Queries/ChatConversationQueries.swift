@@ -1,6 +1,17 @@
 import Foundation
 import GRDB
 
+/// A target chat's brainstorm mark (`chat_conversations.brainstorm`). Written
+/// by the tower command `chat.set_brainstorm` only.
+package enum BrainstormState: String, Sendable {
+    /// No brainstorm, or one the owner ended.
+    case none = ""
+    /// Every change waits for the owner's Approve.
+    case open
+    /// The owner accepted the target's text: an ordinary chat again.
+    case accepted
+}
+
 package enum ChatConversationQueries {
 
     /// The main chat's list; `has_attachments` lets a message-less chat
@@ -89,6 +100,24 @@ package enum ChatConversationQueries {
         let marks = Array(repeating: "?", count: unique.count).joined(separator: ",")
         return Set(try Int64.fetchAll(db, sql: "SELECT id FROM chat_conversations WHERE id IN (\(marks))",
                                       arguments: StatementArguments(unique)))
+    }
+
+    /// A chat's brainstorm mark. A conversation with no row has none; any
+    /// other failure throws, and the caller counts it as `open`, as Go's
+    /// `ChatBrainstormOpen` does.
+    package static func brainstorm(_ db: Database, conversationID: Int64) throws -> BrainstormState {
+        guard let row = try Row.fetchOne(
+            db, sql: "SELECT brainstorm FROM chat_conversations WHERE id = ?", arguments: [conversationID]
+        ) else { return .none }
+        let mark: String = row["brainstorm"]
+        guard let state = BrainstormState(rawValue: mark) else { throw UnknownBrainstormMark(mark: mark) }
+        return state
+    }
+
+    /// A mark this version does not know.
+    private struct UnknownBrainstormMark: LocalizedError {
+        let mark: String
+        var errorDescription: String? { "unknown brainstorm mark \"\(mark)\"" }
     }
 
     package static func fetchByID(_ db: Database, id: Int64) throws -> ChatConversation? {

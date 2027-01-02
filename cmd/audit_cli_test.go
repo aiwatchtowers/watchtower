@@ -346,6 +346,7 @@ var cliNoContentCommands = map[string]bool{
 	"inbox folders update":            true,
 	"inbox generate":                  true,
 	"inbox resolve":                   true,
+	"inbox setup draft":               true, // refused under an agent; the owner's own words and names
 	"inbox snooze":                    true,
 	"inbox task":                      true,
 	"instructions forget":             true,

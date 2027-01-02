@@ -21,7 +21,7 @@ final class ComposedTextRedrawTests: XCTestCase {
 
     private static let comment: Editor = { AnyView(CommentTextEditor(text: $0)) }
     private static let target: Editor = { text in
-        AnyView(ComposerTextInput(text: text, onSubmit: {}, onSilentSubmit: {}))
+        AnyView(ComposerTextInput(text: text, onCreate: {}, onBrainstorm: {}))
     }
 
     func testARedrawKeepsAPhraseComposedInAComment() throws { try checkARedrawKeepsThePhrase(Self.comment) }
@@ -107,28 +107,137 @@ final class ComposedTextRedrawTests: XCTestCase {
         XCTAssertFalse(view.hasMarkedText())
     }
 
-    /// ⌘Return is the sheet's own shortcut: the editor never sees the key.
+    /// Every press of the Inbox setup that reads its words takes the phrase.
+    func testTheInboxSetupTakesThePhraseStillComposed() async throws {
+        let whole = "less of milk"
+        for button in ["Set Up Inbox", "Just show what waits for me", "Save My Guesses"] {
+            let sample = try await InboxSetupSample.on(button == "Save My Guesses" ? .failed : .words)
+            sample.model.words = "less of"
+            if button == "Save My Guesses" {
+                // An edit keeps the failure, and with it the button.
+                XCTAssertTrue(sample.model.canSaveGuesses)
+            }
+            let (window, _) = host(Box(), height: 700) { _ in AnyView(InboxSetupView(model: sample.model, place: .first)) }
+            defer { window.close() }
+            _ = try composing(" milk", in: window)
+            XCTAssertEqual(sample.model.words, "less of", "the model does not have the phrase yet")
+            try press(button, in: window)
+            XCTAssertEqual(sample.model.words, whole, button)
+            switch button {
+            case "Set Up Inbox": await untilObserved { sample.model.screen == .check }
+                XCTAssertEqual(sample.draft.words, [whole])
+            case "Save My Guesses":
+                XCTAssertEqual(sample.model.screen, .check)
+                XCTAssertNil(sample.model.wordsChangedLine, "the list is of the whole words")
+            default: await untilObserved { sample.model.state == "skipped" }
+                XCTAssertEqual(sample.tower.saves.map(\.words), [whole])
+            }
+        }
+    }
+
+    /// In Tune ‹ and ✕ take it too; ‹ goes back to a list made of other words.
+    func testLeavingTheSetupInTuneTakesThePhraseStillComposed() async throws {
+        for (label, isBack) in [("Back", true), ("Close", false)] {
+            let sample = try await InboxSetupSample.on(.check)
+            sample.model.editWords()
+            sample.model.words = "less of"
+            var closes = 0
+            let (window, _) = host(Box(), height: 700) { _ in
+                AnyView(InboxTuneSetupPane(model: sample.model, onBack: {}, onClose: { closes += 1 }, onSaved: {}))
+            }
+            defer { window.close() }
+            _ = try composing(" milk", in: window)
+            try press(label, in: window)
+            XCTAssertEqual(sample.model.words, "less of milk", label)
+            XCTAssertEqual(sample.model.screen, isBack ? .check : .words)
+            XCTAssertEqual(closes, isBack ? 0 : 1)
+            if isBack { XCTAssertNotNil(sample.model.wordsChangedLine) }
+        }
+    }
+
+    /// Another tab, or Open in the approvals line, takes the field away.
+    func testLeavingTheInboxSetupKeepsThePhraseStillComposed() async throws {
+        let sample = try await InboxSetupSample.on(.words)
+        sample.model.words = "less of"
+        var isOpen = true
+        let (window, draw) = host(Box(), height: 700) { _ in
+            isOpen ? AnyView(InboxSetupView(model: sample.model, place: .first)) : AnyView(Text("Another tab"))
+        }
+        defer { window.close() }
+        _ = try composing(" milk", in: window)
+        isOpen = false
+        draw()
+        XCTAssertEqual(sample.model.words, "less of milk")
+    }
+
+    /// ⌘Return is the sheet's own shortcut (Brainstorm): the editor never sees
+    /// the key, and the target is created with the phrase.
     func testCommandReturnCreatesATargetWithThePhraseStillComposed() async throws {
+        try await checkTheSheetTakesThePhrase(.brainstorm) { window in
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+            ))
+            XCTAssertTrue(window.performKeyEquivalent(with: event))
+        }
+    }
+
+    /// The sheet's buttons take the phrase too, each by its own way.
+    func testCreateButtonTakesThePhraseStillComposed() async throws {
+        try await checkTheSheetTakesThePhrase(.create) { try self.press("Create", in: $0) }
+    }
+
+    func testBrainstormButtonTakesThePhraseStillComposed() async throws {
+        try await checkTheSheetTakesThePhrase(.brainstorm) { try self.press("Brainstorm", in: $0) }
+    }
+
+    /// A phrase composed in the New Target sheet is in the target that
+    /// `submit` makes, and the sheet reports the button that made it.
+    private func checkTheSheetTakesThePhrase(
+        _ action: TargetCreationLanding.Action, _ submit: (NSWindow) throws -> Void
+    ) async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let appState = AppState.isolated()
         appState.databaseManager = manager
         let created = expectation(description: "created")
+        var pressed: [TargetCreationLanding.Action] = []
         let (window, _) = host(Box()) { _ in
-            AnyView(CreateTargetSheet(prefill: nil) { _ in created.fulfill() }.environment(appState))
+            AnyView(CreateTargetSheet(prefill: nil, origin: .subTarget) { _, action in
+                pressed.append(action)
+                created.fulfill()
+            }.environment(appState))
         }
         defer { window.close() }
         let view = try composing("Note ", in: window)
         view.insertText("Note ", replacementRange: NSRange(location: NSNotFound, length: 0))
         _ = try composing("milk", in: window)
-        let event = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
-        ))
-        XCTAssertTrue(window.performKeyEquivalent(with: event))
+        try submit(window)
         await fulfillment(of: [created], timeout: 10)
         let titles = try await manager.dbPool.read { try String.fetchAll($0, sql: "SELECT text FROM targets") }
         XCTAssertEqual(titles, ["Note milk"])
+        XCTAssertEqual(pressed, [action])
+        // Create starts nothing in the target's chat; Brainstorm does.
+        XCTAssertEqual(appState.targetBriefCenter.briefs.isEmpty, action == .create)
+    }
+
+    /// Brainstorm beside a target's Intent: the phrase is saved with the
+    /// Intent and sent with it.
+    func testPageBrainstormTakesThePhraseStillComposedInTheIntent() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        let (window, target) = (page.window, page.target)
+        let view = try composing(" milk", in: window) { $0.string == "Note" }
+
+        try press("Brainstorm", in: window)
+        let center = page.appState.targetBriefCenter
+        await untilObserved { !center.briefs.isEmpty }
+
+        XCTAssertFalse(view.hasMarkedText())
+        XCTAssertEqual(center.briefs.first?.request.text, "Prepare the client demo\n\nNote milk")
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Note milk")
+        XCTAssertNil(page.appState.targetPageBrainstorm.error(for: target.id))
     }
 
     /// macOS switching to dark by itself restyles the page: the phrase stays.
@@ -197,7 +306,48 @@ final class ComposedTextRedrawTests: XCTestCase {
         try await checkANewerIntentStays { page, _ in XCTAssertTrue(page.window.makeFirstResponder(nil)) }
     }
 
-    private func checkANewerIntentStays(_ leave: (IntentPage, NSHostingView<AnyView>) throws -> Void) async throws {
+    /// Brainstorm sends the newer Intent too, not the text the field still shows.
+    func testBrainstormOnAPageNobodyTypedInTakesTheNewerIntent() async throws {
+        var center: TargetBriefCenter?
+        try await checkANewerIntentStays { page, _ in
+            center = page.appState.targetBriefCenter
+            try self.press("Brainstorm", in: page.window)
+            await untilObserved { !page.appState.targetBriefCenter.briefs.isEmpty }
+        }
+        XCTAssertEqual(center?.briefs.first?.request.text, "Prepare the client demo\n\nNewer")
+    }
+
+    /// Another process changed the row, and the open page has not heard.
+    func testBrainstormReadsAnIntentThePageHasNotHeardOf() async throws {
+        let page = try await intentPage()
+        defer { page.close() }
+        try await page.manager.dbPool.write { [id = page.target.id] in
+            try $0.execute(sql: "UPDATE targets SET intent = 'Newer' WHERE id = ?", arguments: [id])
+        }
+        let sent = try await textSentByBrainstorm(on: page)
+        XCTAssertEqual(sent, "Prepare the client demo\n\nNewer")
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Newer")
+    }
+
+    /// The words kept from a failed save are the owner's: a page opened
+    /// again shows them, and Brainstorm sends and saves them.
+    func testBrainstormSendsTheWordsAFailedSaveKept() async throws {
+        let page = try await intentPage(kept: "Kept words")
+        defer { page.close() }
+        let sent = try await textSentByBrainstorm(on: page)
+        XCTAssertEqual(sent, "Prepare the client demo\n\nKept words")
+        let intent = try await page.storedIntent()
+        XCTAssertEqual(intent, "Kept words")
+    }
+
+    private func textSentByBrainstorm(on page: IntentPage) async throws -> String? {
+        try press("Brainstorm", in: page.window)
+        await untilObserved { !page.appState.targetBriefCenter.briefs.isEmpty }
+        return page.appState.targetBriefCenter.briefs.first?.request.text
+    }
+
+    private func checkANewerIntentStays(_ leave: (IntentPage, NSHostingView<AnyView>) async throws -> Void) async throws {
         let page = try await intentPage()
         defer { page.close() }
         let content = try XCTUnwrap(page.window.contentView as? NSHostingView<AnyView>)
@@ -211,7 +361,7 @@ final class ComposedTextRedrawTests: XCTestCase {
         content.rootView = page.draw(try XCTUnwrap(changed))
         settle(content)
         XCTAssertTrue(page.window.firstResponder === view, "the same page, the caret still in it")
-        try leave(page, content)
+        try await leave(page, content)
         await writesRun(page)
         let intent = try await page.storedIntent()
         XCTAssertEqual(intent, "Newer")
@@ -386,7 +536,8 @@ final class ComposedTextRedrawTests: XCTestCase {
         }
     }
 
-    private func intentPage(runner: FakeCLIRunner = FakeCLIRunner()) async throws -> IntentPage {
+    /// `kept`: the words an earlier Brainstorm press on it could not save.
+    private func intentPage(runner: FakeCLIRunner = FakeCLIRunner(), kept: String? = nil) async throws -> IntentPage {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         let appState = AppState.isolated()
         appState.databaseManager = manager
@@ -400,6 +551,12 @@ final class ComposedTextRedrawTests: XCTestCase {
             return try TargetQueries.fetchByID(db, id: id)
         }
         let target = try XCTUnwrap(stored)
+        if let kept {
+            let started = await appState.targetPageBrainstorm.start(
+                target: target, typedIntent: kept, center: appState.targetBriefCenter
+            ) { _ in "database is locked" }
+            XCTAssertFalse(started)
+        }
         let viewModel = TargetsViewModel(dbManager: manager, cliRunner: runner, tower: manager.fakeTower)
         let theme = Theme()
         let draw: @MainActor (Target) -> AnyView = { target in

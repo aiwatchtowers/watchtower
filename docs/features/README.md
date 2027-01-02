@@ -10,12 +10,14 @@ How each feature works now: its parts, contracts, writers, failures and limits. 
 ## Start, settings and the app itself
 
 - [Onboarding](onboarding-v2.md): the first-run wizard: its steps, what each writes, resuming, skipping, and the agent and AI provider setup.
+- [Modules](quiet-start.md): the parts of the app the owner sets up, removes and brings back, where that shows, and a map of the notes on the first screens.
 - [First run](first-run.md): what state each feature is in, empty states, and the early first briefing, day plan and people cards.
   - [Home](first-run-home.md): blocks of the Home tab, where each gets its data, its refresh and its failure states.
   - [Daemon banner and start queue](first-run-daemon-banner.md): the one banner for a stopped background sync, and the queue behind every start and restart.
 - [Welcome tour](welcome-tour.md): the one-screen tour in the Mac app and its three views: when it shows, turns with other prompts, the page contract, lockdown and claims data.
 - [Learn Watchtower](learn.md): Home's feature cards: how they live in the guide, which ones show, signals of use, seen state and the version policy.
 - [In-app help](in-app-help.md): the guide inside the app, the help chat and the checks that keep them in step with the release.
+  - [The "?" on every tab](in-app-help-question.md): its questions, the help chat of its own, and what it does without an AI tool.
 - [Connections tab](connections-tab.md): one tab for every account: the overview, the detail and pages of each service, the status rule.
 - [Feature manager](feature-manager.md): the on/off registry of features, what each switch stops, and the hooks that fast-forward on turning one on.
 - [Developer surface](developer-surface.md): the MCP tools `get_task_context` and `find_experts`, the skill pack and its installer.
@@ -53,6 +55,7 @@ How each feature works now: its parts, contracts, writers, failures and limits. 
 - [Bulk-read limits and the audit log](bulk-read-limits.md): how much an outside agent may read at once, what is refused and what the audit log records.
 - [Revoked access wipes the account's data](revoke-purge.md): leases, the notice, the purge plan and its steps, verification, kept tables and the Desktop's notices.
   - [Logins while an account's data is being deleted](revoke-purge-logins.md): the locks between each login path and a running purge.
+  - [Inbox rules and memory of a wiped account](revoke-purge-inbox.md): how a wipe edits the owner's Inbox rules and what the clearing remembered.
 
 ## Inbox, automations and daily work
 
@@ -60,6 +63,10 @@ How each feature works now: its parts, contracts, writers, failures and limits. 
   - [Inbox core: cards](inbox-core-cards.md): how the feed builds the cards that are not plain automation artifacts, such as approvals and asks.
   - [Inbox core: writes](inbox-core-writes.md): `inbox.act` and the other tower commands for an Inbox row, their checks, replays, races and failures.
   - [Inbox core: clients](inbox-core-clients.md): how the Mac, the iPhone and Home draw the feed and share `InboxListModel`.
+  - [Inbox rules](inbox-rules.md): the owner's top and fold rules: data, matching, every writer of the result, and how readers and clients use it.
+  - [Inbox setup](inbox-setup.md): from the owner's words to rules: the tower commands, guesses, the AI draft, and the screens on the Mac.
+  - [Short brief](inbox-short-brief.md): the lines at the top of the Morning brief card, how Go picks them, and both apps' views.
+  - [The one-time clearing](inbox-clearing.md): how the old Inbox is cleared once, what stays out after it, older tracks and ideas, and its limits.
 - [Inbox folders](inbox-folders.md): folders of the Inbox, the rules that file an entry, smart views, who writes them and how the tune chat changes them.
 - [Inbox cards with a layout](inbox-card-blocks.md): block documents in automation cards, living cards, button presses, the Task button, and the editor's Look step.
 - [Attention detection](attention-detection.md): which messages need the owner: detectors, watermarks, and who marks an item read or done.
@@ -89,6 +96,7 @@ How each feature works now: its parts, contracts, writers, failures and limits. 
   - [Meeting Transcriber: Meetings tab](meeting-transcriber-tab.md): the Desktop screen with events and recordings, its search, and the reasons shown while a recap is missing.
 - [Private meetings and export](private-meetings.md): recordings that never reach an AI provider, the rule for every reader of recordings and recaps, and transcript export (CLI formats, Desktop file writes).
 - [Brief chat of a target](target-brief-chat.md): the New target composer, the first brief to the assistant, and actions in a target's chat that apply by themselves or wait for approval.
+  - [Brainstorm](target-brief-chat-brainstorm.md): the chat that only proposes: which chat it uses, its mark, how it starts and ends.
 
 ## Knowledge and memory
 

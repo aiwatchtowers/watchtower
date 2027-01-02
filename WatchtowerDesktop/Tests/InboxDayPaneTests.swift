@@ -359,7 +359,8 @@ final class InboxDayPaneTests: XCTestCase {
         for header in ["Needs you", "What happened", "Team pulse", "Coaching"] {
             XCTAssertThrowsError(try sut.inspect().find(text: header), header)
         }
-        XCTAssertEqual(try texts(sut).filter { $0 == "Your day" }.count, 1, "the card's title, no briefing section")
+        XCTAssertEqual(try texts(sut).first, "Morning brief", "the card's title")
+        XCTAssertFalse(try texts(sut).contains("Your day"), "no briefing section")
     }
 
     func testBriefingItemOpensItsLink() throws {
@@ -393,6 +394,23 @@ final class InboxDayPaneTests: XCTestCase {
         XCTAssertNoThrow(try sut.inspect().find(button: "Make today's brief and plan"))
         XCTAssertThrowsError(try sut.inspect().find(button: "Make today's plan"))
         XCTAssertThrowsError(try sut.inspect().find(button: "Make today's brief"))
+    }
+
+    /// C145: the brief's page says it of today, with a plan and without one,
+    /// never "No briefings yet": the owner had briefs before the clearing.
+    func testNoBriefForTodayYet() async throws {
+        var context = EmptyStateContext.neutral
+        context.readiness = { $0 == .briefing ? .scheduled(.at(hour: 8, tomorrow: true)) : .ready }
+        func assertSaysIt(_ make: String, _ line: UInt = #line) async throws {
+            let sut = try await pane(date: Self.today, briefingVM: try briefingVM(), emptyState: context)
+            let all = try texts(sut)
+            XCTAssertEqual(all.filter { $0 == "No brief for today yet." }.count, 1, "\(all)", line: line)
+            XCTAssertFalse(all.contains("No briefings yet"), line: line)
+            XCTAssertNoThrow(try sut.inspect().find(button: make), line: line)
+        }
+        try await assertSaysIt("Make today's brief and plan")
+        try await insertPlan(date: Self.today)
+        try await assertSaysIt("Make today's brief")
     }
 
     func testMakeBriefAndPlanRunsBothInOrderThenRefreshes() async throws {

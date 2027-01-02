@@ -310,8 +310,8 @@ final class InboxCardPaneTests: XCTestCase {
 
     // MARK: - Gone
 
-    /// The owner's card leaves the feed (done on the phone): "This card is
-    /// gone", and the selection does not jump.
+    /// The owner's card leaves the feed (done on the phone): "This card
+    /// is no longer in the Inbox", and the selection does not jump.
     func testCardGone() async throws {
         let feed = try InboxListFeeds.mockup()
         let fx = try await serving(feed)
@@ -323,10 +323,34 @@ final class InboxCardPaneTests: XCTestCase {
         XCTAssertTrue(fx.vm.selectedCardGone)
         XCTAssertEqual(fx.vm.cardCrumbs, ["Gone"])
         let sut = try actionsView(fx.vm).inspect()
-        XCTAssertNoThrow(try sut.find(text: "This card is gone"))
-        XCTAssertNoThrow(try sut.find(text: "It was handled on another device or closed by its automation."))
+        XCTAssertNoThrow(try sut.find(text: "This card is no longer in the Inbox"))
+        XCTAssertThrowsError(try sut.find(text: "It was handled on another device or closed by its automation."))
         XCTAssertNoThrow(try sut.find(InboxCardHeader.self).find(text: "Save “Weekly mail roundup”"))
         XCTAssertThrowsError(try sut.find(button: "Show List"), "the list is on screen")
+    }
+
+    /// C144: the Inbox was cleared under an open card, with every other
+    /// card of the feed: the same line, the selection stays and nothing
+    /// else opens. What comes later does not take the selection either.
+    func testOpenCardGoneAfterFreshStart() async throws {
+        let feed = try InboxListFeeds.mockup()
+        for id in ["o105", "a3"] {
+            let fx = try await serving(feed)
+            await fx.vm.selectListEntry(id, byOwner: true)
+            XCTAssertFalse(fx.vm.selectedCardGone, id)
+            fx.vm.receiveTowerFeed(InboxListFeeds.feed(cards: []))
+            await fx.vm.refresh()
+
+            for cards in [[], [try InboxListFeeds.artifact("o900", title: "New card", unread: true)]] {
+                fx.vm.receiveTowerFeed(InboxListFeeds.feed(cards: cards))
+                await fx.vm.refresh()
+                XCTAssertEqual(fx.vm.selectedEntryID, id, "the selection stays")
+                XCTAssertTrue(fx.vm.selectedCardGone, id)
+                let gone = try actionsView(fx.vm).inspect().find(viewWithAccessibilityIdentifier: "inbox.cardGone")
+                let words = gone.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+                XCTAssertEqual(words, ["This card is no longer in the Inbox"], "one line, no guess at the reason")
+            }
+        }
     }
 
     /// The same with the list hidden: the pane offers Show List.
@@ -340,7 +364,7 @@ final class InboxCardPaneTests: XCTestCase {
 
         let sut = try actionsView(fx.vm).inspect()
         XCTAssertThrowsError(try sut.find(InboxListPanel.self), "the list is hidden")
-        XCTAssertNoThrow(try sut.find(text: "This card is gone"))
+        XCTAssertNoThrow(try sut.find(text: "This card is no longer in the Inbox"))
         XCTAssertNoThrow(try sut.find(text: "The list is hidden."))
         XCTAssertNoThrow(try sut.find(InboxCardHeader.self).find(viewWithAccessibilityLabel: "Show List Panel"))
         try sut.find(button: "Show List").tap()
@@ -350,7 +374,7 @@ final class InboxCardPaneTests: XCTestCase {
 
     /// Review Focus 4: a row closed elsewhere before any pick of the owner
     /// never leaves an empty selection; a thread row the owner picked and
-    /// that is closed elsewhere shows "This card is gone" and stays; one
+    /// that is closed elsewhere shows the gone line and stays; one
     /// this Mac's own press closed opens the next row.
     func testExplodedRowGoneKeepsSelection() async throws {
         let approval = try InboxListFeeds.approval("a1", title: "Create target")
@@ -370,7 +394,7 @@ final class InboxCardPaneTests: XCTestCase {
         await fx.vm.refresh()
         XCTAssertEqual(fx.vm.selectedEntryID, "o7#inbox_item:2", "the selection does not jump")
         XCTAssertTrue(fx.vm.selectedCardGone)
-        XCTAssertNoThrow(try actionsView(fx.vm).inspect().find(text: "This card is gone"))
+        XCTAssertNoThrow(try actionsView(fx.vm).inspect().find(text: "This card is no longer in the Inbox"))
 
         // This Mac's own Done on the owner's row: the next row opens.
         await fx.vm.selectListEntry("o7#inbox_item:3", byOwner: true)
@@ -396,7 +420,7 @@ final class InboxCardPaneTests: XCTestCase {
         XCTAssertEqual(fx.vm.selectedEntryID, "o105")
         XCTAssertFalse(fx.vm.selectedCardGone)
         let sut = try actionsView(fx.vm).inspect()
-        XCTAssertThrowsError(try sut.find(text: "This card is gone"))
+        XCTAssertThrowsError(try sut.find(text: "This card is no longer in the Inbox"))
         XCTAssertNoThrow(try sut.find(InboxCardHeader.self).find(text: "Digest 5"))
 
         // Moved by another hand from the folder the list shows.
@@ -418,7 +442,7 @@ final class InboxCardPaneTests: XCTestCase {
         XCTAssertEqual(other.vm.selectedCard?.id, "o5", "the pane keeps the card")
         XCTAssertFalse(other.vm.selectedCardGone)
         let pane = try actionsView(other.vm).inspect()
-        XCTAssertThrowsError(try pane.find(text: "This card is gone"))
+        XCTAssertThrowsError(try pane.find(text: "This card is no longer in the Inbox"))
         XCTAssertNoThrow(try pane.find(InboxCardHeader.self).find(text: "Release status"))
     }
 
@@ -584,7 +608,7 @@ final class InboxCardPaneTests: XCTestCase {
         fx.vm.receiveTowerFeed(InboxListFeeds.feed(cards: [moved, second]))
         await fx.vm.refresh()
         XCTAssertFalse(fx.vm.selectedCardGone)
-        XCTAssertThrowsError(try actionsView(fx.vm).inspect().find(text: "This card is gone"))
+        XCTAssertThrowsError(try actionsView(fx.vm).inspect().find(text: "This card is no longer in the Inbox"))
         XCTAssertEqual(fx.vm.listFilter, .folder(10), "the owner's filter stays")
         XCTAssertNotEqual(fx.vm.selectedEntryID, "o5", "the move was this Mac's: the automatic selection takes over")
     }

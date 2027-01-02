@@ -149,7 +149,7 @@ Diagnostics on the phone; nothing leaves it, and no sample holds an id or text, 
 - A hub left unopened by a failed rebuild, or a link whose offer later drops CloudKit, keeps its saved CloudKit subscription.
 - Actions without an `action_seq` are not timed. A slice of the same kind from another cause can end a timing early.
 - Now on screen reads one `registry.row` every 5 s on the main actor (`NowRelayBanner`).
-- **Test signing:** `make mobile-test` signs the host with `StoreKitTesting.entitlements` (`com.apple.appstored.octane`), without which `storekitd` refuses `SKTestSession`. It never reaches an archive. Recheck the key after an Xcode bump.
+- **Test signing:** `make mobile-test` signs the host with `StoreKitTesting.entitlements` (`com.apple.appstored.octane`), without which `storekitd` refuses `SKTestSession`. It never reaches an archive. Recheck the key after an Xcode bump. `storekitd` settles a process's store (sandbox or the local configuration) at its first connection, so `StoreKitRelayStoreTests` makes an `SKTestSession` before its first StoreKit query: a query first leaves the process on the sandbox and every purchase `.unverified` (seen with Xcode 27.3).
 
 ## Tests
 

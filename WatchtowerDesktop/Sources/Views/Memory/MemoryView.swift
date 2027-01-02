@@ -56,11 +56,14 @@ struct MemoryView: View {
         if !vm.vaultExists {
             emptyVaultState
         } else {
-            HSplitView {
-                listColumn
-                    .frame(minWidth: 260, idealWidth: 320, maxWidth: 420)
-                detailPane
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 0) {
+                TabModuleRow(tab: .memory, modules: emptyState.modules)
+                HSplitView {
+                    listColumn
+                        .frame(minWidth: 260, idealWidth: 320, maxWidth: 420)
+                    detailPane
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
     }

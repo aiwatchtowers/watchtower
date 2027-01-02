@@ -87,19 +87,41 @@ final class InboxCenter {
 
     private(set) var feed: Feed? {
         // A feed with nothing older left closes the Older fold, drawn or not: the fold never reopens by itself when an
-        // older card comes back (Home switches §8, review round 2).
-        didSet { closeOlderFoldWithNothingOlder() }
+        // older card comes back (Home switches §8, review round 2). The folded group closes once All has none.
+        didSet {
+            closeOlderWithNothingInIt()
+            closeFoldedOnceAllHasNone()
+            takeInBriefs(feed?.cards ?? [])
+        }
     }
     /// The past brief days the hub keeps for the phone (`inbox_brief_day`), by date: read off the main actor at
     /// start and whenever that kind's version moves, never with the feed.
-    private(set) var briefDays: [String: InboxCard] = [:]
-    private(set) var hidden = InboxHiddenRows()
+    private(set) var briefDays: [String: InboxCard] = [:] {
+        didSet { takeInBriefs(Array(briefDays.values)) }
+    }
+    private(set) var hidden = InboxHiddenRows() {
+        // The last folded row answered here takes the group off the list with no new feed.
+        didSet { closeFoldedOnceAllHasNone() }
+    }
     /// The root list's "All ▾" filter, kept here so a fold, which redraws the list in another column (iPhone Duo
     /// spec §2), keeps it. A hub switch sets it back to All (`resetList`); nothing persists it.
     var listFilter: InboxListFilter = .all
     /// The Older fold under All (Home switches §8), here for the same reason: a card opened from it keeps its row
     /// on screen after a fold. Closed at launch and on a hub switch, never remembered (C18).
     var listOlderOpen = false
+    /// "Folded by your rules" under All (quiet start spec §1.4), here for the same reason. Closed at launch and on
+    /// a hub switch, never remembered. It stays open over a filter change, which only stops drawing the group; it
+    /// closes once All itself has no group (the feed lost it, or its last row was answered here).
+    var listFoldedOpen = false
+    /// What the owner opened on each brief (today's and the past days'), by card id, here for the same reason.
+    /// Closed at launch and on a hub switch, never remembered.
+    var briefFolds: [String: InboxBriefFolds] = [:]
+    /// The clearing (`FeedSetup.freshStartAt`) whose line this phone closed (quiet start spec §1.5), 0 for none:
+    /// `InboxFreshStartNotice.line`'s `closedAt`. The phone's own, kept for this hub across launches; an always-on
+    /// workspace's two hubs keep the same one (`AppEnvironment.shareFreshStartClosed`).
+    private(set) var freshStartClosedAt: Int64
+    /// The owner closed the line here: the environment brings the workspace's other hub along.
+    @ObservationIgnored var freshStartLineClosed: ((Int64) -> Void)?
     /// The approval decisions this phone sent that answered `ok`, by row (`a<id>`): a chat's carried card for one never
     /// shows again, while `hidden` forgets a row as soon as an Inbox feed leaves it out (the carried card is drawn
     /// exactly when the Inbox does not hold it, #2985) and the chat's record may still say pending.
@@ -163,6 +185,8 @@ final class InboxCenter {
     /// A press applied here (its live `ok` or its applied echo), by its `press_id`: the workspace clears the other
     /// hub's kept refusal of the same press (`forgetPress`), whose Retry would only be answered from the record.
     @ObservationIgnored var pressApplied: (@MainActor (String) -> Void)?
+    /// Where `freshStartClosedAt` is kept; nil for a center over nothing (the tour's), which keeps it in memory.
+    @ObservationIgnored private let freshStartClosed: InboxFreshStartClosed?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var observation: ResilientObservation?
     @ObservationIgnored private var replica = InboxReplicaSnapshot()
@@ -191,9 +215,17 @@ final class InboxCenter {
     @ObservationIgnored private var briefDayRetrying: Int?
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "InboxCenter")
 
-    /// `link` is the client's way to the hub, `transport` itself unless a test drops it.
-    init(transport: HubTransport, clock: any Clock<Duration> = ContinuousClock(), link: (any TowerTransport)? = nil) {
+    /// `link` is the client's way to the hub, `transport` itself unless a test drops it; `freshStartClosed` is where
+    /// this hub's closed clearing line is kept.
+    init(
+        transport: HubTransport,
+        clock: any Clock<Duration> = ContinuousClock(),
+        link: (any TowerTransport)? = nil,
+        freshStartClosed: InboxFreshStartClosed? = nil
+    ) {
         self.transport = transport
+        self.freshStartClosed = freshStartClosed
+        freshStartClosedAt = freshStartClosed?.closedAt ?? 0
         client = TowerClient(transport: link ?? transport, clock: clock, restartDaemon: nil, startDaemon: nil)
     }
 
@@ -410,6 +442,15 @@ final class InboxCenter {
         settleReads(feed, published: published)
         self.feed = feed
         retryBriefDays()
+    }
+
+    /// Every brief's fold takes in its `restOpen`, on screen or not; the one on screen follows it itself.
+    private func takeInBriefs(_ cards: [InboxCard]) {
+        for card in cards {
+            guard let short = card.legacy?.short, var folds = briefFolds[card.id] else { continue }
+            folds.rest.takeIn(short)
+            if folds != briefFolds[card.id] { briefFolds[card.id] = folds }
+        }
     }
 
     /// Each awaited read against `feed`: settled when its card reads as read, is gone or was redrawn; counted when
@@ -758,14 +799,16 @@ final class InboxCenter {
         self.retryUndelivered = retryUndelivered
     }
 
-    /// The root list back at All with Older closed: a hub switch, which before the iPhone Duo also rebuilt the
-    /// list's own state (review M1).
+    /// The root list back at All with Older and the folded group closed: a hub switch, which before the iPhone Duo
+    /// also rebuilt the list's own state (review M1).
     func resetList() {
         listFilter = .all
         listOlderOpen = false
+        listFoldedOpen = false
+        briefFolds = [:]
     }
 
-    private func closeOlderFoldWithNothingOlder() {
+    private func closeOlderWithNothingInIt() {
         guard listOlderOpen, let feed else { return }
         let now = Date()
         // The filter as the screen shows it (`InboxRootScreen`): All once the chosen folder is gone (review round 3).
@@ -774,6 +817,28 @@ final class InboxCenter {
             feed: feed, filter: filter, hidden: hidden, now: now, expanding: [], earlierFolded: true, olderOpen: false
         )
         if !list.hasOlderFold { listOlderOpen = false }
+    }
+
+    /// Asks All whatever the filter: no other filter has the group, so its list says nothing about it.
+    private func closeFoldedOnceAllHasNone() {
+        guard listFoldedOpen, let feed else { return }
+        if InboxListModel(feed: feed, filter: .all, platform: .phone, hidden: hidden, now: Date()).folded == nil {
+            listFoldedOpen = false
+        }
+    }
+
+    /// The owner closed the clearing line that names the clearing of `at` (`InboxFreshStartNotice.closes`): it stays
+    /// closed on this phone, for this hub, until a later clearing.
+    func closeFreshStart(_ at: Int64) {
+        keepFreshStartClosed(at)
+        freshStartLineClosed?(at)
+    }
+
+    /// `closeFreshStart` as the workspace's other hub takes it over: kept here, told to nobody.
+    func keepFreshStartClosed(_ at: Int64) {
+        guard freshStartClosedAt != at else { return }
+        freshStartClosed?.close(at)
+        freshStartClosedAt = at
     }
 
     // MARK: - The screenshot tour
@@ -882,5 +947,27 @@ enum InboxPress {
     static func request(params: [String: JSONValue]) -> ActRequest? {
         guard let data = try? JSONEncoder().encode(params) else { return nil }
         return try? JSONDecoder().decode(ActRequest.self, from: data)
+    }
+}
+
+/// Where the phone keeps the clearing line it closed (quiet start spec §1.5): the `fresh_start_at` of that clearing,
+/// per hub, in the phone's own defaults. Closing on the Mac does not close it here, and each linked hub has its own;
+/// the two hubs of an always-on workspace show one Inbox, so each keeps the pair's under its own key
+/// (`AppEnvironment.shareFreshStartClosed`), and unlinking one deletes only that one's.
+struct InboxFreshStartClosed {
+    let defaults: UserDefaults
+    let hubID: String
+
+    static func key(hubID: String) -> String {
+        "inbox.freshStartClosedAt.\(hubID)"
+    }
+
+    /// 0 while nothing was closed.
+    var closedAt: Int64 {
+        Int64(defaults.integer(forKey: Self.key(hubID: hubID)))
+    }
+
+    func close(_ at: Int64) {
+        defaults.set(at, forKey: Self.key(hubID: hubID))
     }
 }

@@ -15,8 +15,38 @@ final class OnboardingConnectPlanTests: XCTestCase {
     /// Development alone needs no source; the route skips the step anyway.
     func testDevelopmentOnlyHasNoCards() {
         XCTAssertEqual(OnboardingConnectPlan.sources(for: [.development]), [])
-        XCTAssertEqual(OnboardingConnectPlan.sources(for: []), [])
         XCTAssertTrue(OnboardingRoute(goals: [.development]).skips(.connect))
+    }
+
+    private func policy(allowing sources: [String]) -> ManagedPolicy {
+        var policy = ManagedPolicy()
+        policy.managed = true
+        policy.allowedSources = sources
+        return policy
+    }
+
+    /// Quiet start D40: with no goal the owner picks from everything but
+    /// what the organization forbids.
+    func testNoGoalsOffersEverySource() {
+        XCTAssertEqual(OnboardingConnectPlan.sources(for: []), [.slack, .google, .jira, .linear])
+        XCTAssertEqual(OnboardingConnectPlan.sources(for: [], policy: policy(allowing: ["google", "linear"])), [.google, .linear])
+    }
+
+    func testConnectLineWithNoGoals() {
+        XCTAssertEqual(
+            OnboardingConnectPlan.line(for: []),
+            "Connect what you use. Skip any of them and connect later in the Connections tab.")
+        XCTAssertEqual(
+            OnboardingConnectPlan.line(for: [.meetings]),
+            "Only what your goals need. Skip any of them and connect later in the Connections tab.")
+    }
+
+    /// No card to skip: the line says why, whatever the goals.
+    func testConnectLineWhenEverySourceIsForbidden() {
+        let forbidden = "Your organization turned these sources off. Continue without them."
+        XCTAssertEqual(OnboardingConnectPlan.line(for: [], policy: policy(allowing: [])), forbidden)
+        XCTAssertEqual(OnboardingConnectPlan.line(for: [.meetings], policy: policy(allowing: ["slack"])), forbidden)
+        XCTAssertNotEqual(OnboardingConnectPlan.line(for: [.workCommunication], policy: policy(allowing: ["slack"])), forbidden)
     }
 
     func testNewlyConnectedSlackAccount() {

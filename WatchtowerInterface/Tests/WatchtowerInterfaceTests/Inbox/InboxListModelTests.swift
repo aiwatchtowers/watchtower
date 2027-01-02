@@ -288,6 +288,17 @@ final class InboxListModelTests: XCTestCase {
         ])
     }
 
+    /// A card with a waiting message the owner's rules raise comes before the
+    /// rest under All, from whatever folder, and after the approvals.
+    func testWaitingRaisedCardComesFirstAcrossFolders() throws {
+        var raised = try waitingForMe("o10", folder: 10, threads: 1)
+        raised.refFacts[0].top = true
+        let feed = Fix.feed(folders: [Fix.root, Self.approvals, Fix.folder(10, position: 1)], cards: [
+            try waitingForMe("o1", folder: 1, threads: 1), try Fix.approval("a5", folder: 2), raised
+        ])
+        XCTAssertEqual(ids(try model(feed), .waiting), ["a5", "o10#inbox_item:1", "o1#inbox_item:1"])
+    }
+
     /// Needs approval keeps Go's own order, natives above the recipe's cards
     /// (`approvalCards`, APPROVAL-01): a native due reminder listed before a
     /// recipe-backed action stays first there; only All partitions.
@@ -1017,14 +1028,14 @@ final class InboxListModelTests: XCTestCase {
     private static func planItem(_ id: Int64, stamp: String) -> LegacyItem {
         LegacyItem(
             refKind: .planItem, id: id, title: "Item \(id)", subtitle: "", preview: "", stamp: stamp, end: "",
-            unread: false, high: false, stopped: false, done: false, date: "2026-11-16"
+            unread: false, high: false, stopped: false, done: false, date: "2026-11-16", older: false
         )
     }
 
     private static func trackItem(_ id: Int64, _ title: String) -> LegacyItem {
         LegacyItem(
             refKind: .track, id: id, title: title, subtitle: "Track", preview: "", stamp: "", end: "",
-            unread: true, high: false, stopped: false, done: false, date: ""
+            unread: true, high: false, stopped: false, done: false, date: "", older: false
         )
     }
 

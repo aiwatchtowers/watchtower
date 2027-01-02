@@ -101,7 +101,7 @@ public enum CatalogPage: String, CaseIterable, Identifiable {
         case .icons: ["IconSize"]
         case .motion: ["Motion", "PulsingSymbol", "FloatingShadow"]
         case .actions: ["kitPrimary", "kitSecondary", "kitQuiet", "kitDestructive", "kitIcon",
-                        "FloatingButtonLabel"]
+                        "ScreenHelpButton", "FloatingButtonLabel"]
         case .selection: ["SegmentedToggleStyle", "KitSegmentedPicker", "KitSegment", "segmentCapsule",
                           "ToggleChip"]
         case .inputs: ["kit"]

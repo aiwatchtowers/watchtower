@@ -2,6 +2,7 @@ import XCTest
 import GRDB
 @testable import WatchtowerDesktop
 import WatchtowerCore
+import WatchtowerInterface
 import WatchtowerTestSupport
 
 /// The assistant tab container of one target: the tab list, the active tab, and
@@ -628,5 +629,236 @@ final class TargetAssistantViewModelTests: XCTestCase {
         XCTAssertTrue(chat.targetGone)
         XCTAssertFalse(chat.hasPendingWork)
         XCTAssertFalse(assistant.isAnyWorking)
+    }
+
+    // MARK: - Brainstorm (quiet start, part 3: which chat it uses)
+
+    /// A container over a fake tower the test can refuse commands on.
+    private func makeContainer(
+        _ manager: DatabaseManager,
+        target: Target,
+        tower: FakeChatTower,
+        aiService: @escaping @autoclosure () -> any AIServiceProtocol = MockClaudeService()
+    ) async -> TargetAssistantViewModel {
+        let targets = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
+        let assistant = TargetAssistantViewModel(
+            target: target, viewModel: targets, dbManager: manager, writes: ChatWrites(tower: tower)
+        ) { conversationID in
+            TargetChatViewModel(target: target, viewModel: targets, dbManager: manager,
+                                conversationID: conversationID, aiService: aiService())
+        }
+        _ = await assistant.readyChat()
+        return assistant
+    }
+
+    private func storedTitles(_ manager: DatabaseManager, target: Target) throws -> [String] {
+        try conversationRows(manager, target: target).map(\.title)
+    }
+
+    private func messageTexts(_ manager: DatabaseManager, conversationID: Int64) throws -> [String] {
+        try manager.dbPool.read { db in
+            try ChatMessageQueries.fetchByConversation(db, conversationID: conversationID).map(\.text)
+        }
+    }
+
+    /// D12: a chat with no messages is the brainstorm's. Its first title
+    /// ("Task: …") and "New chat" both become the brainstorm's name; a name the
+    /// owner gave stays.
+    func testBrainstormUsesTheEmptyChat() async throws {
+        let (manager, path) = try makeManager()
+        defer { TestDatabase.cleanup(path: path) }
+
+        // The target's first, never used tab.
+        let first = try makeTarget(manager, text: "first target")
+        var assistant = await makeContainer(manager, target: first)
+        let firstChat = try XCTUnwrap(assistant.activeChat)
+        var chat = await assistant.brainstormChat()
+        XCTAssertTrue(chat === firstChat)
+        XCTAssertEqual(try storedTitles(manager, target: first), ["Task: first target"], "named only once its mark is written")
+        await assistant.nameBrainstorm(firstChat)?.value
+        XCTAssertEqual(assistant.conversations.map(\.title), ["Brainstorm"])
+        XCTAssertEqual(try storedTitles(manager, target: first), ["Brainstorm"])
+
+        // An empty "New chat" beside a conversation.
+        let second = try makeTarget(manager, text: "second target")
+        assistant = await makeContainer(manager, target: second)
+        let used = try XCTUnwrap(assistant.activeChat)
+        used.inputText = "what should I do first?"
+        used.send()
+        try await waitForStreamEnd(used)
+        _ = await assistant.newConversation()
+        let empty = try XCTUnwrap(assistant.activeChat)
+        chat = await assistant.brainstormChat()
+        XCTAssertTrue(chat === empty)
+        await assistant.nameBrainstorm(empty)?.value
+        XCTAssertEqual(assistant.conversations.map(\.title), ["Task: second target", "Brainstorm"])
+        XCTAssertEqual(try storedTitles(manager, target: second), ["Task: second target", "Brainstorm"])
+
+        // An empty chat the owner named keeps its name.
+        let third = try makeTarget(manager, text: "third target")
+        assistant = await makeContainer(manager, target: third)
+        let namedID = try XCTUnwrap(assistant.activeConversationID)
+        await assistant.rename(namedID, to: "Numbers")
+        let named = try XCTUnwrap(assistant.activeChat)
+        chat = await assistant.brainstormChat()
+        XCTAssertTrue(chat === named)
+        XCTAssertNil(assistant.nameBrainstorm(named))
+        XCTAssertEqual(try storedTitles(manager, target: third), ["Numbers"])
+        XCTAssertNil(assistant.errorMessage)
+    }
+
+    /// The brainstorm's name survives its first message: the auto-title names
+    /// only a tab that has none.
+    func testBrainstormNameSurvivesItsFirstMessage() async throws {
+        let (manager, path) = try makeManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        let assistant = await makeContainer(manager, target: target)
+        let brainstorm = await assistant.brainstormChat()
+        let chat = try XCTUnwrap(brainstorm)
+
+        let naming = assistant.nameBrainstorm(chat)
+        chat.inputText = "Prepare the client demo"
+        chat.send()
+        try await waitForStreamEnd(chat)
+        await naming?.value
+        await assistant.writesSettled()
+
+        XCTAssertEqual(try storedTitles(manager, target: target), ["Brainstorm"])
+    }
+
+    /// P34: beside a conversation the brainstorm gets a new tab. The old
+    /// chat's rows, its name and the reply it is writing are untouched.
+    func testBrainstormOpensANewTabBesideAConversation() async throws {
+        let (manager, path) = try makeManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        let running = MockClaudeService(events: [.sessionID("s1"), .text("Looking")], thenAwaitsRelease: true)
+        let assistant = await makeContainer(manager, target: target, aiService: running)
+        let oldID = try XCTUnwrap(assistant.activeConversationID)
+        let oldChat = try XCTUnwrap(assistant.activeChat)
+        oldChat.inputText = "Find the numbers"
+        oldChat.send()
+        await oldChat.engine.started()
+        XCTAssertTrue(oldChat.isStreaming)
+        // The reply's text is stored a moment after the stream starts.
+        let isStored = await settles { (try? self.messageTexts(manager, conversationID: oldID)) == ["Find the numbers", "Looking"] }
+        XCTAssertTrue(isStored)
+        let rowsBefore = try messageTexts(manager, conversationID: oldID)
+
+        let brainstorm = await assistant.brainstormChat()
+
+        let chat = try XCTUnwrap(brainstorm)
+        XCTAssertFalse(chat === oldChat)
+        XCTAssertTrue(assistant.activeChat === chat, "the new tab is the one shown")
+        XCTAssertEqual(assistant.conversations.map(\.title), ["Task: ship feature", "Brainstorm"])
+        XCTAssertTrue(chat.messages.isEmpty, "the new chat does not see the old conversation")
+        XCTAssertTrue(oldChat.isStreaming, "the old chat's reply goes on")
+        XCTAssertTrue(assistant.loadedChat(oldID) === oldChat)
+        XCTAssertEqual(try messageTexts(manager, conversationID: oldID), rowsBefore)
+
+        running.release()
+        try await waitForStreamEnd(oldChat)
+        XCTAssertTrue(oldChat.messages.contains { $0.role == .assistant && $0.text == "Looking" })
+        XCTAssertEqual(assistant.conversations.first?.title, "Task: ship feature")
+
+        // A chat that has messages but no running reply is not entered either.
+        assistant.select(oldID)
+        let third = await assistant.brainstormChat()
+        XCTAssertFalse(third === oldChat)
+        XCTAssertFalse(third === chat)
+        XCTAssertEqual(assistant.conversations.map(\.title), ["Task: ship feature", "Brainstorm", "Brainstorm 2"])
+    }
+
+    /// The new tab cannot be created: no chat, the reason, the other chats as
+    /// they were, and the next press works.
+    func testBrainstormTabFailureShowsTheReason() async throws {
+        let (manager, path) = try makeManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        let (_, tower) = FakeChatTower.writes(manager.dbPool)
+        let assistant = await makeContainer(manager, target: target, tower: tower)
+        let oldID = try XCTUnwrap(assistant.activeConversationID)
+        let oldChat = try XCTUnwrap(assistant.activeChat)
+        oldChat.inputText = "Find the numbers"
+        oldChat.send()
+        try await waitForStreamEnd(oldChat)
+        let rowsBefore = try messageTexts(manager, conversationID: oldID)
+        tower.refuse(.chatNew, with: "The daemon is not running.")
+
+        let failed = await assistant.brainstormChat()
+
+        XCTAssertNil(failed)
+        let reason = try XCTUnwrap(assistant.errorMessage)
+        XCTAssertTrue(reason.contains("The daemon is not running."), reason)
+        XCTAssertEqual(assistant.conversations.map(\.id), [oldID])
+        XCTAssertTrue(assistant.activeChat === oldChat)
+        XCTAssertEqual(try messageTexts(manager, conversationID: oldID), rowsBefore)
+        XCTAssertFalse(assistant.isCreating)
+
+        tower.refuse(.chatNew, with: nil)
+        let again = await assistant.brainstormChat()
+        XCTAssertNotNil(again)
+        XCTAssertEqual(assistant.conversations.map(\.title).last, "Brainstorm")
+    }
+
+    /// A tab list that could not be read is "unknown": no brainstorm tab is
+    /// opened beside chats nobody can see.
+    func testBrainstormOpensNoTabWhenTheChatsCannotBeRead() async throws {
+        let (manager, path) = try makeManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        try await manager.dbPool.write { db in try db.execute(sql: "DROP TABLE chat_conversations") }
+        let assistant = await makeContainer(manager, target: target)
+
+        let chat = await assistant.brainstormChat()
+
+        XCTAssertNil(chat)
+        XCTAssertTrue(try XCTUnwrap(assistant.errorMessage).hasPrefix("Failed to load chats"))
+    }
+
+    /// A read that failed once is not final: the next press reads the chats
+    /// again, and once they can be read the target gets its one chat.
+    func testBrainstormReadsTheChatsAgainAfterAFailedRead() async throws {
+        let (manager, path) = try makeManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        func rename(_ from: String, to name: String) async throws {
+            try await manager.dbPool.writeWithoutTransaction { db in
+                try db.execute(sql: "PRAGMA legacy_alter_table = ON; ALTER TABLE \(from) RENAME TO \(name);"
+                    + " PRAGMA legacy_alter_table = OFF")
+            }
+        }
+        try await rename("chat_conversations", to: "chat_conversations_away")
+        let assistant = await makeContainer(manager, target: target)
+        XCTAssertTrue(try XCTUnwrap(assistant.errorMessage).hasPrefix("Failed to load chats"))
+
+        let unread = await assistant.brainstormChat()
+        XCTAssertNil(unread, "still unreadable: no tab beside chats nobody can see")
+        XCTAssertTrue(try XCTUnwrap(assistant.errorMessage).hasPrefix("Failed to load chats"))
+
+        try await rename("chat_conversations_away", to: "chat_conversations")
+        let chat = await assistant.brainstormChat()
+
+        XCTAssertNotNil(chat)
+        XCTAssertTrue(assistant.activeChat === chat)
+        XCTAssertNil(assistant.errorMessage)
+        XCTAssertEqual(try storedTitles(manager, target: target), ["Task: ship feature"], "one chat, no duplicate tab")
+        XCTAssertEqual(assistant.conversations.map(\.title), ["Task: ship feature"])
+    }
+
+    /// C13: "Brainstorm", then "Brainstorm 2" and so on, past the highest
+    /// number the target's tabs carry.
+    func testBrainstormTabNames() {
+        XCTAssertEqual(TargetAssistantViewModel.brainstormTitle(among: []), "Brainstorm")
+        XCTAssertEqual(TargetAssistantViewModel.brainstormTitle(among: ["Task: ship", "New chat"]), "Brainstorm")
+        XCTAssertEqual(TargetAssistantViewModel.brainstormTitle(among: ["Brainstorm"]), "Brainstorm 2")
+        XCTAssertEqual(TargetAssistantViewModel.brainstormTitle(among: ["Brainstorm", "Brainstorm 2"]), "Brainstorm 3")
+        XCTAssertEqual(TargetAssistantViewModel.brainstormTitle(among: [" Brainstorm 4 ", "Brainstorm"]), "Brainstorm 5",
+                       "a closed tab's number is not given out again below the highest")
+        XCTAssertEqual(TargetAssistantViewModel.brainstormTitle(among: ["Brainstorm 2"]), "Brainstorm 3")
+        XCTAssertEqual(
+            TargetAssistantViewModel.brainstormTitle(among: ["Brainstorm notes", "Brainstorm 0", "Brainstorm -3", "Brainstorm 2x"]),
+            "Brainstorm", "only the app's own names count")
     }
 }

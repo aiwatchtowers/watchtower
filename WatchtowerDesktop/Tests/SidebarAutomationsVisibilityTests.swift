@@ -17,11 +17,11 @@ final class SidebarAutomationsVisibilityTests: XCTestCase {
     }
 
     func testAutomationsAlwaysVisible() {
-        XCTAssertTrue(SidebarDestination.automations.isVisible(disabledFeatures: [], connected: .none),
+        XCTAssertTrue(SidebarDestination.automations.isVisible(disabledFeatures: [], connected: .none, modules: .none),
                       "no source gate: recipes read whatever they declare")
-        XCTAssertTrue(SidebarDestination.automations.isVisible(disabledFeatures: ["automations"], connected: .none),
+        XCTAssertTrue(SidebarDestination.automations.isVisible(disabledFeatures: ["automations"], connected: .none, modules: .none),
                       "an old disabled id means nothing")
-        XCTAssertNil(SidebarDestination.fallbackDestination(current: .automations, disabled: [], connected: .none))
+        XCTAssertNil(SidebarDestination.fallbackDestination(current: .automations, disabled: [], connected: .none, modules: .none))
     }
 
     func testBadgeColor() {

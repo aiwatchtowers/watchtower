@@ -59,6 +59,8 @@ Every pipeline is always built. The gate is an early return at the top of each d
 - **`enableNow` / `disableNow`** are for other screens, such as the offer after a source is connected. They read the live state first, are not staged, and never pass `--with-dependents`.
 - **`applySelection(enabled:managed:)`** is for onboarding. It never restarts the daemon: finishing onboarding is the one place that does ([onboarding-v2.md](onboarding-v2.md)). It returns false, with the reason in `loadError`, when the list could not be read, a write failed or another call was running.
 
+**Modules** ([quiet-start.md](quiet-start.md)) stand over the switches. Try turns them on through `AppState.setBuiltinEnabled`; Remove turns them off through `FeatureManagerService.disableNow(_:restart:)`, after a dialog with the dependents of `disable --dry-run --json` (FEAT-04), **Remove only …** or **Remove … and turn off N dependents**. A staged change of the same switch in Settings is dropped by Remove, so a later Save does not turn it on again. The tab of a module that never made anything stays in the menu while its feature is off (FEAT-02).
+
 Onboarding maps the owner's goals to features in `OnboardingFeaturePlan` (WatchtowerCore). Knowledge search and Attention detection are always on. Core features and `unmanagedFeatureIDs` (`knowledge-connectors`, `claude-plan-limits`, `approval-cards`) are left as they are. `OnboardingFeaturePlanTests` reads `registry.go` and fails on a new feature that is in neither list. `OnboardingFeatureSelection` follows the goals until the owner flips a switch on the Customize screen (`FeatureCustomizeView`), then stays as it is until `resetToGoals()`.
 
 ## Adding a feature

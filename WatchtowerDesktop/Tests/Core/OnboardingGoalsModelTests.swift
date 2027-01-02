@@ -97,9 +97,12 @@ final class OnboardingGoalsModelTests: XCTestCase {
 
     // MARK: - Defaults
 
-    func testDefaultGoalsAreAllFour() {
+    /// Quiet start D6: nothing is chosen for the owner.
+    func testFirstRunStartsEmpty() {
         let model = makeModel()
-        XCTAssertEqual(model.selection.goals, [.workCommunication, .tasksAndJira, .meetings, .development])
+        XCTAssertEqual(model.selection.goals, [])
+        XCTAssertEqual(model.savedGoals, [])
+        XCTAssertEqual(model.selection.enabledFeatureIDs, OnboardingFeaturePlan.alwaysOnFeatureIDs)
         XCTAssertFalse(model.selection.isCustomized)
         XCTAssertEqual(model.language, "Russian")
     }
@@ -332,6 +335,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
 
     func testContinueWithoutSlackInitsWorkspaceThenLanguageThenFeatures() async {
         let model = await readyModel()
+        model.selection.goals = Set(OnboardingGoal.allCases)
         model.language = "Polish"
         let route = await model.submit(hasSlackAccount: false)
         XCTAssertEqual(spy.calls, ["workspace init", "language Polish", "features"])
@@ -380,8 +384,8 @@ final class OnboardingGoalsModelTests: XCTestCase {
     }
 
     /// `applySelection` returning false must not advance: the error shows
-    /// and the goals are not saved as the route.
-    func testFailedFeatureApplyDoesNotAdvance() async {
+    /// and the goals are not saved as the route. The live choice stays.
+    func testFailedSubmitStaysOnTheStep() async {
         spy.featuresFailure = "features enable tracks: exit 1"
         let model = await readyModel()
         model.toggleGoal(.meetings)
@@ -389,26 +393,33 @@ final class OnboardingGoalsModelTests: XCTestCase {
         XCTAssertNil(route)
         XCTAssertEqual(model.continueError, "features enable tracks: exit 1")
         XCTAssertFalse(model.isContinuing)
-        XCTAssertEqual(model.savedGoals, OnboardingGoalsModel.defaultGoals)
+        XCTAssertEqual(model.savedGoals, [])
         XCTAssertNil(defaults.stringArray(forKey: OnboardingGoalsModel.goalsKey))
+        XCTAssertEqual(model.selection.goals, [.meetings])
     }
 
     func testCustomizedSelectionIsWhatGetsApplied() async {
         let model = await readyModel()
+        model.toggleGoal(.workCommunication)
         model.selection.setFeature("ideas", enabled: false)
         _ = await model.submit(hasSlackAccount: true)
         XCTAssertEqual(spy.appliedSelection?.isEnabled("ideas"), false)
         XCTAssertEqual(spy.appliedSelection?.isEnabled("tracks"), true)
     }
 
-    /// Zero goals is allowed and behaves like Development only: Connect is
-    /// skipped.
-    func testZeroGoalsContinuesAsDevelopmentOnly() async {
+    /// Nothing chosen: Continue works, and only what is always on is on.
+    func testContinueWithNothingChosenTurnsAllOffExceptAlwaysOn() async {
         let model = await readyModel()
-        model.selection.goals = []
         let route = await model.submit(hasSlackAccount: false)
-        XCTAssertEqual(route?.step(after: .purpose), .complete)
-        XCTAssertEqual(spy.appliedSelection?.enabledFeatureIDs, OnboardingFeaturePlan.alwaysOnFeatureIDs)
+        XCTAssertNotNil(route)
+        XCTAssertEqual(spy.appliedSelection?.enabledFeatureIDs, ["knowledge-search", "secretary-inbox"])
+    }
+
+    /// No goal is not Development: the owner still sees what they can connect.
+    func testConnectIsStillShownWithNoGoals() async {
+        let model = await readyModel()
+        let route = await model.submit(hasSlackAccount: false)
+        XCTAssertEqual(route?.step(after: .purpose), .connect)
     }
 
     // MARK: - Saved goals (route of a relaunch, the indicator)
@@ -434,6 +445,149 @@ final class OnboardingGoalsModelTests: XCTestCase {
     func testUnknownPersistedGoalIsIgnored() {
         defaults.set(["meetings", "teleportation"], forKey: OnboardingGoalsModel.goalsKey)
         XCTAssertEqual(makeModel().savedGoals, [.meetings])
+    }
+
+    // MARK: - The kept choice (quiet start C41)
+
+    private var keptChoice: Any? { defaults.object(forKey: OnboardingGoalsModel.draftKey) }
+
+    /// Ticks made before the first Continue are there on the next launch;
+    /// so are the ones changed after Back, over the saved goals.
+    func testQuitOnTheGoalsStepKeepsTheChoice() async {
+        let first = await readyModel()
+        first.toggleGoal(.meetings)
+        let second = makeModel()
+        XCTAssertEqual(second.selection.goals, [.meetings])
+        await second.prepareGoalsStep(configuredLanguage: nil)
+        _ = await second.submit(hasSlackAccount: true)
+
+        second.toggleGoal(.development) // after Back
+        let third = makeModel()
+        XCTAssertEqual(third.selection.goals, [.meetings, .development])
+        XCTAssertEqual(third.savedGoals, [.meetings])
+    }
+
+    /// Goals saved by a version that kept no draft win over the empty start.
+    func testSavedGoalsWinOverTheEmptyStart() {
+        defaults.set(["meetings"], forKey: OnboardingGoalsModel.goalsKey)
+        XCTAssertEqual(makeModel().selection.goals, [.meetings])
+    }
+
+    func testQuitKeepsTheCustomizeSwitches() async {
+        let model = await readyModel()
+        model.toggleGoal(.workCommunication)
+        model.selection.setFeature("ideas", enabled: false)
+
+        let relaunched = await readyModel()
+        XCTAssertTrue(relaunched.selection.isCustomized)
+        _ = await relaunched.submit(hasSlackAccount: true)
+        XCTAssertEqual(spy.appliedSelection?.isEnabled("ideas"), false)
+        XCTAssertEqual(spy.appliedSelection?.isEnabled("tracks"), true)
+        XCTAssertEqual(spy.appliedSelection?.isEnabled("knowledge-search"), true)
+    }
+
+    /// Reset on the step is a change too: the switches do not come back.
+    func testResetDropsTheKeptSwitches() {
+        let model = makeModel()
+        model.toggleGoal(.workCommunication)
+        model.selection.setFeature("ideas", enabled: false)
+        model.selection.resetToGoals()
+        XCTAssertFalse(makeModel().selection.isCustomized)
+        XCTAssertTrue(makeModel().selection.isEnabled("ideas"))
+    }
+
+    /// Continue saves no switches, so it must not drop the kept ones.
+    func testQuitAfterContinueThenBackKeepsTheSwitches() async {
+        let model = await readyModel()
+        model.toggleGoal(.workCommunication)
+        model.selection.setFeature("ideas", enabled: false)
+        _ = await model.submit(hasSlackAccount: true)
+
+        let relaunched = await readyModel()
+        _ = await relaunched.submit(hasSlackAccount: true)
+        XCTAssertEqual(spy.appliedSelection?.isEnabled("ideas"), false)
+    }
+
+    func testUnreadableKeptChoiceFallsBackToSavedGoals() {
+        for broken: Any in ["text", ["goals": 7], ["enabled": ["ideas"]], ["goals": ["meetings"], "enabled": "ideas"]] {
+            defaults.removeObject(forKey: OnboardingGoalsModel.goalsKey)
+            defaults.set(broken, forKey: OnboardingGoalsModel.draftKey)
+            XCTAssertEqual(makeModel().selection, OnboardingFeatureSelection(), "\(broken)")
+            defaults.set(["development"], forKey: OnboardingGoalsModel.goalsKey)
+            XCTAssertEqual(makeModel().selection, OnboardingFeatureSelection(goals: [.development]), "\(broken)")
+        }
+    }
+
+    /// The dots and a relaunch follow the last Continue, never the ticks.
+    func testKeptTicksDoNotMoveTheRoute() async {
+        let model = await readyModel()
+        model.toggleGoal(.meetings)
+        _ = await model.submit(hasSlackAccount: true)
+        model.selection.goals = [.development]
+
+        let relaunched = makeModel()
+        XCTAssertEqual(relaunched.selection.goals, [.development])
+        XCTAssertFalse(relaunched.route.skips(.connect))
+    }
+
+    func testRerunShowsWhatIsOnNow() {
+        let model = makeModel()
+        model.toggleGoal(.workCommunication)
+        model.seedForRerun(
+            enabledFeatureIDs: OnboardingFeaturePlan.enabledFeatureIDs(for: [.tasksAndJira]), language: "Polish")
+        XCTAssertEqual(model.selection.goals, [.tasksAndJira])
+        XCTAssertFalse(model.selection.isCustomized)
+    }
+
+    func testRerunDropsKeptTicks() {
+        let model = makeModel()
+        model.toggleGoal(.meetings)
+        XCTAssertNotNil(keptChoice)
+        model.seedForRerun(
+            enabledFeatureIDs: OnboardingFeaturePlan.enabledFeatureIDs(for: [.tasksAndJira]), language: "Polish")
+        XCTAssertNil(keptChoice)
+        XCTAssertEqual(makeModel().selection.goals, [])
+    }
+
+    // MARK: - A finished install (quiet start C40)
+
+    /// No record of saved goals reads as all four, as before, and nothing is
+    /// written: a stand-in is not the owner's choice.
+    func testFinishedInstallWithoutSavedGoalsReadsAsBefore() {
+        let model = makeModel()
+        model.adoptFinishedInstall()
+        XCTAssertEqual(model.savedGoals, Set(OnboardingGoal.allCases))
+        XCTAssertEqual(model.selection, OnboardingFeatureSelection(goals: Set(OnboardingGoal.allCases)))
+        XCTAssertNil(defaults.object(forKey: OnboardingGoalsModel.goalsKey))
+        XCTAssertNil(keptChoice)
+    }
+
+    func testSavedEmptyChoiceStaysEmptyAfterRelaunch() async {
+        let model = await readyModel()
+        _ = await model.submit(hasSlackAccount: true)
+
+        let relaunched = makeModel()
+        relaunched.adoptFinishedInstall()
+        XCTAssertEqual(relaunched.savedGoals, [])
+        XCTAssertEqual(relaunched.selection.goals, [])
+    }
+
+    /// Ticks left behind by the setup are no part of a finished install.
+    func testFinishedInstallDoesNotUseTheKeptChoice() async {
+        let model = await readyModel()
+        model.toggleGoal(.meetings)
+        _ = await model.submit(hasSlackAccount: true)
+        model.toggleGoal(.development)
+
+        let relaunched = makeModel()
+        relaunched.adoptFinishedInstall()
+        XCTAssertEqual(relaunched.selection.goals, [.meetings])
+    }
+
+    /// Adopting only reads: no feature, language or workspace is touched.
+    func testExistingInstallKeepsItsSwitches() {
+        makeModel().adoptFinishedInstall()
+        XCTAssertEqual(spy.calls, [])
     }
 
     // MARK: - One check at a time, rerun
@@ -601,7 +755,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
         XCTAssertEqual(model.agentChoice, OnboardingAgentChoice())
         XCTAssertNil(model.continueError)
         XCTAssertFalse(model.isCustomizingFeatures)
-        XCTAssertFalse(model.selection.goals.contains(.meetings), "the deselected goal stays deselected (no reset to defaults)")
+        XCTAssertEqual(model.selection.goals, [.meetings], "the chosen goal stays chosen (no reset to a first run)")
         await model.prepareGoalsStep(configuredLanguage: "German")
         XCTAssertEqual(model.language, "German", "the configured language is adopted again")
         XCTAssertTrue(model.canContinue, "the agent is checked again")

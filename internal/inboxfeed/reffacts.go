@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/inboxrules"
 	"watchtower/internal/tower/api"
 )
 
@@ -17,7 +18,8 @@ import (
 // owner, and an inbox item's Reply and link.
 type refState struct {
 	// shown: the row is drawn. waits: it waits on the owner (counted). A
-	// deleted record is neither.
+	// deleted record is neither; an inbox item a rule folds is shown and
+	// does not wait.
 	shown, waits map[ref]bool
 	// reply: the inbox item has a Reply (InboxReplyPolicy.tool(for:)).
 	reply map[int64]bool
@@ -58,7 +60,8 @@ func stampOf(raw string) string {
 }
 
 // readRefState reads refs' records at now: one query per kind present.
-// Shown and waits agree for every kind but an idea, which is shown while
+// Shown and waits agree for every kind but an inbox item a rule folds,
+// which is shown and does not wait, and an idea, which is shown while
 // not merged, superseded or snoozed, and waits while shown and awaiting a
 // verdict. Each record's stamp is read too, and marked older when it is
 // before olderThan.
@@ -86,7 +89,7 @@ func readRefState(ctx context.Context, tx *sql.Tx, refs []ref, now, olderThan ti
 		case api.RefInboxItem:
 			// The message time is its last news, MAX(created_at, mentioned_at),
 			// as the Messages card's items stamp it (db.OpenInboxItem.At).
-			query = `SELECT id, ` + db.OpenInboxClause() + `, trigger_type, permalink, channel_id,
+			query = `SELECT id, ` + db.OpenAnyInboxClause() + `, rule_action, trigger_type, permalink, channel_id,
 				MAX(created_at, mentioned_at) FROM inbox_items WHERE id IN (` + marks + `)`
 			args = append([]any{nowUTC}, args...)
 		case api.RefTrack:
@@ -99,7 +102,7 @@ func readRefState(ctx context.Context, tx *sql.Tx, refs []ref, now, olderThan ti
 			query = `SELECT id, ` + db.AwaitingOwnerClause() + `, created_at FROM agent_actions WHERE id IN (` + marks + `)`
 		case api.RefIdea:
 			query = `SELECT id, status NOT IN ('merged', 'superseded') AND NOT ` + ideaSnoozedClause + `,
-				(status = 'proposed' OR needs_review = 1) AND (kind != 'decision' OR chat_born = 1), kind, status,
+				` + ideaAwaitsVerdict + `, kind, status,
 				updated_at FROM ideas WHERE id IN (` + marks + `)`
 			args = append([]any{now.Format("2006-01-02"), nowUTC}, args...)
 		default:
@@ -131,14 +134,17 @@ func (st refState) scan(kind api.RefKind, rows *sql.Rows) error {
 	r := ref{Kind: kind, ID: id}
 	switch kind {
 	case api.RefInboxItem:
-		var trigger, permalink, channel string
-		if err := rows.Scan(&id, &open, &trigger, &permalink, &channel, &stamp); err != nil {
+		var action, trigger, permalink, channel string
+		if err := rows.Scan(&id, &open, &action, &trigger, &permalink, &channel, &stamp); err != nil {
 			return err
 		}
 		r.ID = id
 		st.reply[id] = replyTool(trigger, permalink, channel) != ""
 		st.links[r] = permalink
-		st.rows[r] = api.RefFacts{TriggerType: trigger}
+		st.rows[r] = api.RefFacts{TriggerType: trigger, Top: open && action == inboxrules.ActionTop}
+		st.shown[r], st.waits[r] = open, open && action != inboxrules.ActionFold
+		st.stamps[r] = stampOf(stamp)
+		return nil
 	case api.RefReminder:
 		var message string
 		if err := rows.Scan(&id, &open, &message, &stamp); err != nil {

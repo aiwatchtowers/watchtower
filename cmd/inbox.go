@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/inbox"
+	"watchtower/internal/inboxrules"
 	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 	"watchtower/internal/tools"
@@ -113,6 +114,22 @@ func init() {
 	_ = inboxBackfillMentionsCmd.MarkFlagRequired("since")
 }
 
+// inboxJSONItem is an item as `watchtower inbox --json` prints it.
+type inboxJSONItem struct {
+	db.InboxItem
+	// Folded: a rule of the owner's folds the item.
+	Folded bool
+}
+
+// inboxJSON is items for --json; no items stay null, as before.
+func inboxJSON(items []db.InboxItem) []inboxJSONItem {
+	var out []inboxJSONItem
+	for _, it := range items {
+		out = append(out, inboxJSONItem{InboxItem: it, Folded: it.RuleAction == inboxrules.ActionFold})
+	}
+	return out
+}
+
 func runInbox(cmd *cobra.Command, _ []string) error {
 	database, err := openInboxForReader()
 	if err != nil {
@@ -135,7 +152,7 @@ func runInbox(cmd *cobra.Command, _ []string) error {
 	}
 
 	if inboxFlagJSON {
-		data, err := json.MarshalIndent(items, "", "  ")
+		data, err := json.MarshalIndent(inboxJSON(items), "", "  ")
 		if err != nil {
 			return fmt.Errorf("marshaling JSON: %w", err)
 		}
@@ -143,7 +160,7 @@ func runInbox(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 
-	pending, unread, err := database.GetInboxCounts()
+	pending, unread, folded, err := database.GetInboxCounts()
 	if err != nil {
 		return fmt.Errorf("getting inbox counts: %w", err)
 	}
@@ -156,6 +173,9 @@ func runInbox(cmd *cobra.Command, _ []string) error {
 	header := fmt.Sprintf("Inbox (%d pending", pending)
 	if unread > 0 {
 		header += fmt.Sprintf(", %d unread", unread)
+	}
+	if folded > 0 {
+		header += fmt.Sprintf(", %d folded", folded)
 	}
 	header += ")\n"
 	fmt.Fprintln(out, header)
@@ -185,6 +205,9 @@ func runInbox(cmd *cobra.Command, _ []string) error {
 
 		if item.Status != "pending" {
 			line += fmt.Sprintf("  (%s)", item.Status)
+		}
+		if item.RuleAction == inboxrules.ActionFold {
+			line += "  (folded)"
 		}
 
 		fmt.Fprintln(out, line)
@@ -333,6 +356,10 @@ func parseDuration(s string) (string, error) {
 }
 
 func runInboxGenerate(cmd *cobra.Command, _ []string) error {
+	ctx := cmd.Context()
+	if ctx == nil { // RunE called directly (tests)
+		ctx = context.Background()
+	}
 	cfg, err := config.Load(flagConfig)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
@@ -403,7 +430,7 @@ func runInboxGenerate(cmd *cobra.Command, _ []string) error {
 			}
 		}
 		database.Close() // release DB lock for sync subprocess
-		if err := runQuickSync(cmd, logger, onProgress); err != nil {
+		if err := runQuickSync(ctx, cmd, logger, onProgress); err != nil {
 			logger.Printf("inbox: pre-sync failed (continuing with stale data): %v", err)
 		}
 		database, err = db.Open(cfg.DBPath())
@@ -474,7 +501,7 @@ func runInboxGenerate(cmd *cobra.Command, _ []string) error {
 			}
 		}
 
-		created, resolved, err := pipe.Run(cmd.Context())
+		created, resolved, err := pipe.Run(ctx)
 		errMsg := ""
 		if err != nil {
 			errMsg = logredact.Full(err)
@@ -505,7 +532,7 @@ func runInboxGenerate(cmd *cobra.Command, _ []string) error {
 
 	runID, _ := database.CreatePipelineRun("inbox", "cli", "auto")
 
-	created, resolved, err := pipe.Run(cmd.Context())
+	created, resolved, err := pipe.Run(ctx)
 	inTok, outTok, cost, totalAPI := pipe.AccumulatedUsage()
 	errMsg := ""
 	if err != nil {
@@ -577,6 +604,7 @@ func runInboxTask(cmd *cobra.Command, args []string) error {
 type backfillMentionsAccountEnvelope struct {
 	AccountID       int64 `json:"account_id"`
 	CandidatesFound int   `json:"candidates_found"`
+	Stored          int   `json:"stored_before_clear"` // known to be stored before the Inbox was cleared; no item
 	Created         int   `json:"created"`
 	AlreadyAnswered int   `json:"already_answered"`
 	EmptySnippet    int   `json:"empty_snippet"`
@@ -597,6 +625,7 @@ type backfillMentionsEnvelope struct {
 	Accounts             []backfillMentionsAccountEnvelope `json:"accounts"`
 	SkippedAccountIDs    []int64                           `json:"skipped_account_ids"`
 	TotalCandidates      int                               `json:"total_candidates"`
+	TotalStored          int                               `json:"total_stored_before_clear"`
 	TotalCreated         int                               `json:"total_created"`
 	TotalAlreadyAnswered int                               `json:"total_already_answered"`
 	TotalEmptySnippet    int                               `json:"total_empty_snippet"`
@@ -676,6 +705,7 @@ func buildBackfillMentionsEnvelope(result inbox.BackfillMentionsResult, sinceFla
 		Accounts:             make([]backfillMentionsAccountEnvelope, 0, len(result.Accounts)),
 		SkippedAccountIDs:    result.SkippedAccountIDs,
 		TotalCandidates:      result.TotalCandidates,
+		TotalStored:          result.TotalStored,
 		TotalCreated:         result.TotalCreated,
 		TotalAlreadyAnswered: result.TotalAlreadyAnswered,
 		TotalEmptySnippet:    result.TotalEmptySnippet,
@@ -685,6 +715,7 @@ func buildBackfillMentionsEnvelope(result inbox.BackfillMentionsResult, sinceFla
 		envelope.Accounts = append(envelope.Accounts, backfillMentionsAccountEnvelope{
 			AccountID:       acct.AccountID,
 			CandidatesFound: acct.CandidatesFound,
+			Stored:          acct.Stored,
 			Created:         acct.Created,
 			AlreadyAnswered: acct.AlreadyAnswered,
 			EmptySnippet:    acct.EmptySnippet,
@@ -778,7 +809,7 @@ func needsSync(database *db.DB, logger *log.Logger) bool {
 // runQuickSync runs `watchtower sync` as a subprocess to refresh messages.
 // If onProgress is non-nil, --progress-json is added and each stdout line
 // is forwarded to the callback for real-time progress relay.
-func runQuickSync(cmd *cobra.Command, logger *log.Logger, onProgress func(string)) error {
+func runQuickSync(ctx context.Context, cmd *cobra.Command, logger *log.Logger, onProgress func(string)) error {
 	logger.Println("inbox: messages stale, running quick sync...")
 	exe, err := os.Executable()
 	if err != nil {
@@ -794,7 +825,7 @@ func runQuickSync(cmd *cobra.Command, logger *log.Logger, onProgress func(string
 	if onProgress != nil {
 		args = append(args, "--progress-json")
 	}
-	syncProc := exec.CommandContext(cmd.Context(), exe, args...)
+	syncProc := exec.CommandContext(ctx, exe, args...)
 	syncProc.Stderr = cmd.ErrOrStderr()
 
 	if onProgress == nil {
