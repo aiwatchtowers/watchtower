@@ -243,12 +243,12 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     public static let wholeTextTools: Set<String> = watchmanTools.union(["artifact_edit"])
 
     /// The tools whose card must show every line it approves (`wholeTextTools`, plus the personal-target tools of
-    /// `watchtower mcp --targets`): no Approve when the args did not reach this device whole, and no line cap. Unlike
-    /// `wholeTextTools` they keep the Inbox row's Approve and the bulk approves; read only by the card's
-    /// `wholeTextCut` and `bodyLineLimit`.
+    /// the full chats and `watchtower mcp --targets`): no Approve when the args did not reach this device whole, and no
+    /// line cap. Unlike `wholeTextTools` they keep the Inbox row's Approve and the bulk approves; read only by the
+    /// card's `wholeTextCut` and `bodyLineLimit`.
     public static let approvedAsShownTools: Set<String> = wholeTextTools.union(personalTargetTools)
 
-    /// The personal-target tools of `watchtower mcp --targets` (Go `inboxfeed.personalTargetLines`).
+    /// The personal-target tools of the full chats and `watchtower mcp --targets` (Go `inboxfeed.personalTargetLines`).
     public static let personalTargetTools: Set<String> = [
         "create_personal_targets", "update_personal_target", "delete_personal_target"
     ]

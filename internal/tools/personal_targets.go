@@ -48,6 +48,12 @@ const (
 	maxPersonalIntentRunes = 1000
 )
 
+// personalListRules ends the create and update descriptions. The chat prompt
+// has no room for it (chat.PromptBudgetChars), so it lives here.
+const personalListRules = "Read the list with list_targets (brief, limit 200) first; if it returns 200, filter by " +
+	"status or priority for the rest and tell the owner the list may be incomplete. In a chat tied to a workbench " +
+	"list_targets shows only its board: send the owner to the main chat to reorganise personal targets."
+
 // personalTargetToolNames are the three write tools of TargetsSurface.
 var personalTargetToolNames = []string{"create_personal_targets", "update_personal_target", "delete_personal_target"}
 
@@ -121,7 +127,7 @@ func NewCreatePersonalTargets() *Tool {
 			"all-or-nothing call of at most 30 items. Nest an item under an existing personal target (parent_id) or " +
 			"an earlier item of the call (parent_key); move existing personal targets under a new item with " +
 			"move_ids (at most 30 per item) — e.g. create a folder and fill it in one proposal. Nothing changes " +
-			"until the owner approves; read the created ids with get_action afterwards.",
+			"until the owner approves; read the created ids with get_action afterwards. " + personalListRules,
 		InputSchema: mustSchema[createPersonalTargetsArgs]("create_personal_targets"),
 		Access:      AccessWrite,
 		AlwaysAsk:   true,
@@ -580,7 +586,7 @@ func NewUpdatePersonalTarget() *Tool {
 			"title (text), intent, priority (high, medium, low), status (todo, in_progress, blocked, done, dismissed), " +
 			"tags (replaces the list), due (owner-local YYYY-MM-DD or YYYY-MM-DDTHH:MM; \"\" clears it), or move it " +
 			"under another personal target (parent_id; 0 = top level; never under itself or one of its sub-targets). " +
-			"Nothing changes until the owner approves.",
+			"Nothing changes until the owner approves. " + personalListRules,
 		InputSchema: mustSchema[updatePersonalTargetArgs]("update_personal_target"),
 		Access:      AccessWrite,
 		AlwaysAsk:   true,
@@ -839,7 +845,7 @@ func NewDeletePersonalTarget() *Tool {
 		Name: "delete_personal_target",
 		Description: "Propose deleting one target of the owner's personal target list (not a workbench board). " +
 			"Its direct sub-targets move to the top level; its Watchman chats are deleted with it. Nothing changes " +
-			"until the owner approves.",
+			"until the owner approves. Delete an emptied parent only after its moves are applied.",
 		InputSchema: mustSchema[deletePersonalTargetArgs]("delete_personal_target"),
 		Access:      AccessWrite,
 		AlwaysAsk:   true,

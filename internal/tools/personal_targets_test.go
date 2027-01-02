@@ -978,3 +978,13 @@ func TestPersonalTargets_DeleteRecordsItsWatchmanChats(t *testing.T) {
 	require.NoError(t, f.d.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE context_type = ?`, db.WatchmanGoalContextType).Scan(&left))
 	assert.Zero(t, left, "the chats went with the target")
 }
+
+// The prompt only names the tools (its budget has no room for more), so the
+// rules for their use live in the descriptions.
+func TestPersonalTargets_DescriptionsCarryTheRules(t *testing.T) {
+	for _, tool := range []*Tool{NewCreatePersonalTargets(), NewUpdatePersonalTarget()} {
+		assert.Contains(t, tool.Description, "list_targets (brief, limit 200) first; if it returns 200", tool.Name)
+		assert.Contains(t, tool.Description, "send the owner to the main chat", tool.Name)
+	}
+	assert.Contains(t, NewDeletePersonalTarget().Description, "Delete an emptied parent only after its moves are applied.")
+}

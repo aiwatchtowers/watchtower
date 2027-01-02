@@ -378,11 +378,11 @@ public enum ActionSummaryLines {
         ("status", false), ("priority", false), ("due", false), ("tags", false), ("intent", true)
     ]
 
-    /// The personal-target tools of `watchtower mcp --targets` (Go `inboxfeed.personalTargetLines` is the twin): one
-    /// line per created item, the update's changes on one line, the delete with what happens to its sub-targets, then
-    /// "Reason: …". Every target is "#id text" from the stored `titles` ("#id" alone when missing); `was` (an
-    /// update's old values) and `children` are what Go pinned at propose time. `client` is the Approve all group's
-    /// header, not a card line. Never clipped. Nil for any other tool.
+    /// The personal-target tools of the full chats and `watchtower mcp --targets` (Go `inboxfeed.personalTargetLines`
+    /// is the twin): one line per created item, the update's changes on one line, the delete with what happens to its
+    /// sub-targets, then "Reason: …". Every target is "#id text" from the stored `titles` ("#id" alone when missing);
+    /// `was` (an update's old values) and `children` are what Go pinned at propose time. `client` is the Approve all
+    /// group's header, not a card line. Never clipped. Nil for any other tool.
     private static func personalTargetSummaryLines(for action: ChatAgentAction) -> [String]? {
         let tools = ["create_personal_targets", "update_personal_target", "delete_personal_target"]
         guard tools.contains(action.tool) else { return nil }

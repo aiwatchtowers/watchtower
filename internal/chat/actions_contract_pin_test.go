@@ -69,6 +69,14 @@ func TestActionsContract_ListsEveryWriteToolOfTheSurface(t *testing.T) {
 		assert.Contains(t, block, "Keep every ⟦…⟧ marker you do not mean to delete, verbatim")
 		assert.Contains(t, block, `After a "page changed" error, read the page again`)
 	}
+	// Personal target tools (#4308): one line on every full chat; only the
+	// target chat keeps its own task out of them.
+	const personalLine = "- create_personal_targets, update_personal_target, delete_personal_target — reorganise the owner's tasks."
+	const coexistence = "Never use create_personal_targets, update_personal_target or delete_personal_target for them, and never propose one change both ways."
+	for _, s := range []string{"main", "target", "automation_editor", "inbox_tuning"} {
+		assert.Contains(t, ActionsContract(s), personalLine, s)
+		assert.Equal(t, s == "target", strings.Contains(ActionsContract(s), coexistence), s)
+	}
 }
 
 // namedTools is the tool names a contract block lists ("- name — …" lines).
