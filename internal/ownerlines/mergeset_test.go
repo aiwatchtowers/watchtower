@@ -736,6 +736,11 @@ func TestMergeSet_TiesToTheBranch(t *testing.T) {
 			f.restarted(10, 12)
 			f.place(13, 0, 12)
 		}, helper, []int64{7, 8, 9, 10, 11, 12, 13}},
+		"the parent restarted, its new session being deleted": {func(f *fixture) {
+			f.onBranch(7, taskBranch)
+			f.restartedByChat(7, 10)
+			f.exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-31T10:00:00Z' WHERE id = 10`)
+		}, helper, []int64{7, 8, 9, 10}},
 		"the parent restarted, then deleted": {func(f *fixture) {
 			f.onBranch(7, taskBranch)
 			f.restarted(7, 10)
