@@ -616,6 +616,25 @@ func TestUnread_NotHandedOver(t *testing.T) {
 		assert.Equal(t, docs, read.NotHanded, "a turn since")
 		assert.Empty(t, f.src.reads[convB])
 	})
+	t.Run("taken back during the read, with saved lines", func(t *testing.T) {
+		f := setup(t)
+		f.exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', 8, ?, 'desktop')`, handedOver.Format(time.RFC3339))
+		f.say(8, convB, wait)
+		f.save(8)
+		f.say(8, convB, "and the docs")
+		f.src.reads = map[string][]string{}
+		asked := 0
+		f.r.now = func() time.Time { // the set's start, the look at 7, its read, the look at 8, its read
+			if asked++; asked == 5 {
+				f.uncover(8)
+			}
+			return f.clock
+		}
+		_, err := f.r.Unread(context.Background(), place)
+		require.ErrorIs(t, err, ErrUnread)
+		require.ErrorIs(t, err, ErrNotCovered)
+		assert.Empty(t, f.src.reads[convB])
+	})
 	t.Run("being deleted", func(t *testing.T) {
 		f := setup(t)
 		f.exec(`INSERT INTO watchman_arming (scope, ref_id, armed_at, armed_by) VALUES ('session', 8, ?, 'desktop')`, handedOver.Format(time.RFC3339))
@@ -637,4 +656,141 @@ func TestUnread_ADoubtfulLineKeepsItsMark(t *testing.T) {
 	f.save(7)
 	f.exec(`UPDATE watchman_owner_lines SET text = ? || text`, sessionfeed.DoubtMark)
 	assert.Equal(t, []string{sessionfeed.DoubtMark + wait}, setTexts(f.unread(taskPlace)))
+}
+
+// onBranch notes that session id worked on branch.
+func (f *fixture) onBranch(id int64, branch string) {
+	f.t.Helper()
+	f.exec(`INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, '/tmp/acme', ?, '2026-12-31T09:00:00.000Z')`, id, branch)
+}
+
+// restarted notes that Watchman restarted session old as id, with the rows of
+// old's worktree, as a stall restart leaves it.
+func (f *fixture) restarted(old, id int64) {
+	f.t.Helper()
+	f.place(id, 0, 0)
+	f.exec(`UPDATE terminal_sessions SET (target_id, parent_session_id) = (SELECT target_id, parent_session_id FROM terminal_sessions WHERE id = ?) WHERE id = ?`, old, id)
+	f.exec(`INSERT INTO watchman_starts (target_id, cause, session_id, replaces_session_id, started_at, ok) VALUES (1, 'restart', ?, ?, '2026-12-31T10:00:00Z', 1)`, id, old)
+	f.exec(`UPDATE terminal_session_worktrees SET session_id = ? WHERE session_id = ?`, id, old)
+}
+
+// restartedByChat notes that the owner's restart_session started id in the place
+// of old.
+func (f *fixture) restartedByChat(old, id int64) {
+	f.t.Helper()
+	f.place(id, 0, 0)
+	f.exec(`UPDATE terminal_sessions SET (target_id, parent_session_id) = (SELECT target_id, parent_session_id FROM terminal_sessions WHERE id = ?) WHERE id = ?`, old, id)
+	require.NoError(f.t, f.d.HandOverSessionWorktree(old, id))
+}
+
+// Every way a session is tied to the branch of helper 8, whose parent is 7 and
+// whose sibling is 9.
+func TestMergeSet_TiesToTheBranch(t *testing.T) {
+	helper := Place{SessionID: 8, Branch: taskBranch}
+	on := func(ids ...int64) func(f *fixture) {
+		return func(f *fixture) {
+			for _, id := range ids {
+				f.onBranch(id, taskBranch)
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		set  func(f *fixture)
+		of   Place
+		want []int64
+	}{
+		"the parent worked on it": {on(7), helper, []int64{7, 8, 9}},
+		"on another one":          {func(f *fixture) { f.onBranch(7, "task/other") }, helper, []int64{8}},
+		"not known to":            {func(*fixture) {}, helper, []int64{8}},
+		"an approval of it read him": {func(f *fixture) {
+			f.approves(1, Place{WorkbenchID: 1, FolderRoot: folderRoot, Branch: taskBranch}, true, map[int64]time.Time{7: f.clock})
+		}, helper, []int64{7, 8, 9}},
+		"the parent is deleted":          {func(f *fixture) { f.save(7); f.save(8); f.save(9); f.deleteSession(7) }, helper, []int64{7, 8, 9}},
+		"all work is on main":            {func(f *fixture) { f.onBranch(7, "main") }, Place{SessionID: 8, Branch: "main"}, []int64{8}},
+		"no branch":                      {func(f *fixture) { f.onBranch(7, "") }, Place{SessionID: 8}, []int64{8}},
+		"the parent's parent worked on":  {func(f *fixture) { f.place(6, 0, 0); f.place(7, 0, 6); f.onBranch(6, taskBranch) }, helper, []int64{6, 7, 8, 9}},
+		"a sub-session of a sub-session": {func(f *fixture) { f.place(11, 0, 9); f.onBranch(7, taskBranch) }, helper, []int64{7, 8, 9, 11}},
+
+		"the parent restarted":                {func(f *fixture) { f.onBranch(7, taskBranch); f.restarted(7, 10) }, helper, []int64{7, 8, 9, 10}},
+		"the parent worked on it, taken back": {func(f *fixture) { f.onBranch(7, taskBranch); f.uncover(7) }, helper, []int64{7, 8, 9}},
+		"the parent restarted, taken back":    {func(f *fixture) { f.onBranch(7, taskBranch); f.restarted(7, 10); f.uncover(7); f.uncover(10) }, helper, []int64{7, 8, 9, 10}},
+		"the helper restarted, the parent taken back": {func(f *fixture) { f.onBranch(7, taskBranch); f.restarted(8, 10); f.uncover(7) },
+			Place{SessionID: 10, Branch: taskBranch}, []int64{7, 8, 9, 10}},
+		"the parent restarted twice, with a helper of each": {func(f *fixture) {
+			f.onBranch(7, taskBranch)
+			f.restarted(7, 10)
+			f.place(11, 0, 10)
+			f.restarted(10, 12)
+			f.place(13, 0, 12)
+		}, helper, []int64{7, 8, 9, 10, 11, 12, 13}},
+		"the parent restarted, then deleted": {func(f *fixture) {
+			f.onBranch(7, taskBranch)
+			f.restarted(7, 10)
+			for _, id := range []int64{7, 8, 9, 10} {
+				f.save(id)
+			}
+			f.deleteSession(7)
+		}, helper, []int64{7, 8, 9, 10}},
+		"the parent's parent restarted": {func(f *fixture) {
+			f.place(6, 0, 0)
+			f.place(7, 0, 6)
+			f.onBranch(6, taskBranch)
+			f.restarted(6, 10)
+		}, helper, []int64{6, 7, 8, 9, 10}},
+		"the parent restarted on another branch": {func(f *fixture) { f.onBranch(7, "task/other"); f.restarted(7, 10) }, helper, []int64{8}},
+		"the parent restarted by a check-in": {func(f *fixture) {
+			f.place(10, 0, 0)
+			f.onBranch(10, taskBranch)
+			f.uncover(10)
+			f.exec(`UPDATE watchman_arming SET replaced_by_session_id = 10 WHERE ref_id = 7`)
+		}, helper, []int64{7, 8, 9, 10}},
+		"the parent restarted from the chat": {func(f *fixture) { f.onBranch(7, taskBranch); f.restartedByChat(7, 10) }, helper, []int64{7, 8, 9, 10}},
+		"restarted from the chat, no one on the branch": {func(f *fixture) { f.place(11, 0, 8); f.restartedByChat(8, 10) },
+			Place{SessionID: 10, Branch: taskBranch}, []int64{8, 10, 11}},
+		"restarted from the chat, the first one deleted": {func(f *fixture) {
+			f.place(11, 0, 8)
+			f.save(8)
+			f.save(11)
+			f.restartedByChat(8, 10)
+			f.deleteSession(8)
+		}, Place{SessionID: 10, Branch: taskBranch}, []int64{8, 10, 11}},
+		"restarted twice from the chat, the one in between deleted": {func(f *fixture) {
+			f.restartedByChat(8, 10)
+			f.save(10)
+			f.restartedByChat(10, 12)
+			f.deleteSession(10)
+		}, Place{SessionID: 12, Branch: taskBranch}, []int64{8, 10, 12}},
+		// The same target and parent do not make a restart.
+		"a later session where the parent stood": {func(f *fixture) {
+			f.place(7, 1, 0)
+			f.place(10, 1, 0)
+			f.onBranch(10, taskBranch)
+			f.uncover(10)
+		}, helper, []int64{8}},
+
+		"the helper restarted": {func(f *fixture) { f.onBranch(8, taskBranch); f.restarted(8, 10) }, helper, []int64{8, 10}},
+		"the helper restarted, by the new one": {func(f *fixture) { f.onBranch(8, taskBranch); f.restarted(8, 10) },
+			Place{SessionID: 10, Branch: taskBranch}, []int64{8, 10}},
+		"the helper restarted, the parent on the branch": {func(f *fixture) { f.onBranch(7, taskBranch); f.restarted(8, 10) },
+			Place{SessionID: 10, Branch: taskBranch}, []int64{7, 8, 9, 10}},
+
+		"no kinship, handed over":     {func(f *fixture) { f.place(20, 0, 0); f.onBranch(20, taskBranch) }, helper, []int64{8, 20}},
+		"no kinship, not handed over": {func(f *fixture) { f.place(20, 0, 0); f.onBranch(20, taskBranch); f.uncover(20) }, helper, []int64{8}},
+		"no kinship, handed over, finished": {func(f *fixture) {
+			f.place(20, 0, 0)
+			f.onBranch(20, taskBranch)
+			f.exec(`UPDATE terminal_sessions SET finished_at = '2026-12-31T10:00:00Z' WHERE id = 20`)
+		}, helper, []int64{8, 20}},
+		"no kinship, handed over, on another branch": {func(f *fixture) { f.place(20, 0, 0); f.onBranch(20, "task/other") }, helper, []int64{8}},
+		"a sibling on the branch":                    {on(9), helper, []int64{8, 9}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "claude")
+			f.target(1, 0, false)
+			f.place(8, 0, 7)
+			f.place(9, 0, 7)
+			c.set(f)
+			assert.Equal(t, c.want, f.set(c.of))
+		})
+	}
 }

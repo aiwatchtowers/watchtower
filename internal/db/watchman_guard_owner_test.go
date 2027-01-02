@@ -306,3 +306,30 @@ func TestGuardPRsToRead(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
+
+// The owner allows a call between the hook's look for his pass and its check:
+// one yes is one run, so no check is queued beside the pass.
+func TestQueueGuardCheck_NotBesideTheOwnersPass(t *testing.T) {
+	d, now := ownerStopDB(t), wmGuardNow
+	stop := ownerStop(t, d, 1, "k", now, nil)
+	allowStop(t, d, stop, "k", now)
+	queue := func(session int64, key string, at time.Time) error {
+		id, inserted, err := d.QueueGuardCheck(GuardCall{WorkbenchID: 1, SessionID: session, Key: key, Text: "x"}, at)
+		assert.Equal(t, err == nil, inserted)
+		assert.Equal(t, err == nil, id != 0)
+		return err
+	}
+	require.ErrorIs(t, queue(1, "k", now), ErrOwnersPassWaits)
+	require.NoError(t, queue(2, "k", now), "another session")
+	require.NoError(t, queue(1, "other", now), "another call")
+	require.NoError(t, queue(1, "k", now.Add(GuardPassFor)), "the pass ran out")
+
+	_, _, err := d.QueueGuardCheck(GuardCall{WorkbenchID: 1, SessionID: 1, Key: "a merge's check", PassKeys: []string{"x", "k"}, Text: "x"}, now)
+	require.ErrorIs(t, err, ErrOwnersPassWaits, "the pass has another key than the check")
+
+	d = ownerStopDB(t)
+	stop = ownerStop(t, d, 1, "k", now, nil)
+	allowStop(t, d, stop, "k", now)
+	require.True(t, wmTakePass(t, d, 1, GuardByOwner, now, "k").Passed)
+	require.NoError(t, queue(1, "k", now), "the pass is used")
+}

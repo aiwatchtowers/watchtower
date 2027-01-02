@@ -84,6 +84,9 @@ func (data *goalData) addOwnerLines(ctx context.Context, d *db.DB, read OwnerLin
 			logf("watchman: what the owner wrote in session %d was not read (%s)", s.ID, logredact.Class(err))
 			continue
 		}
+		if got.NotCovered { // what was saved of it may not be all
+			continue
+		}
 		s.OwnerLines, shown[s.ID] = []ownerLine{}, len(got.Lines)
 		for _, l := range ownerlines.Newest(got.Lines) {
 			s.OwnerLines = append(s.OwnerLines, ownerLine{At: l.At, Text: l.Text})

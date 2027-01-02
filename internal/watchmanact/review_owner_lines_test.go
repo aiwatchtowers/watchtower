@@ -194,6 +194,34 @@ func TestMergeReview_ReadsEverySession(t *testing.T) {
 	})
 }
 
+// The reviewed session is a helper on its parent's branch: what he wrote in the
+// parent and in another helper goes to the review too.
+func TestMergeReview_ReadsTheParentOfAHelper(t *testing.T) {
+	t.Run("the parent", func(t *testing.T) { reviewOfAHelper(t, false) })
+	t.Run("restarted", func(t *testing.T) { reviewOfAHelper(t, true) })
+}
+
+func reviewOfAHelper(t *testing.T, restarted bool) {
+	t.Helper()
+	newSetEnv(t, func(t *testing.T, e *setEnv) {
+		e.exec(`UPDATE targets SET branch = '' WHERE id = ?`, e.target)
+		lead := e.addSession("claude", e.target, 0)
+		e.exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id IN (?, ?)`, lead, e.session, e.docs)
+		e.exec(`INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, '/tmp/acme', 'task/export', '2026-12-31T09:00:00.000Z')`, lead)
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: lead, ArmedAt: time.Now(), ArmedBy: "cli"}))
+		time.Sleep(time.Second)
+		e.converse(lead, "lead-1")
+		e.writes(lead, "do not merge yet")
+		e.writes(e.docs, "mention the export")
+		e.exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), lead)
+		if restarted {
+			e.restart(lead)
+		}
+		e.review()
+		assert.Equal(t, []string{"do not merge yet", sessionfeed.DoubtMark + "mention the export"}, e.ownerTexts(0))
+	})
+}
+
 func TestMergeReview_AWordToWaitLeavesItToTheOwner(t *testing.T) {
 	newSetEnv(t, func(t *testing.T, e *setEnv) {
 		e.writes(e.docs, "do not merge yet")

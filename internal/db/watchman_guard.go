@@ -80,6 +80,10 @@ const WatchmanShownChoiceSQL = `CASE WHEN kind != 'guard' AND NOT ` + watchmanSe
 // last hour: nothing is queued.
 var ErrTooManyChecks = errors.New("too many checks of commands are waiting")
 
+// ErrOwnersPassWaits is a call the owner allowed since the hook looked for his
+// pass: nothing is queued, the caller takes the pass.
+var ErrOwnersPassWaits = errors.New("the owner's pass for the call waits")
+
 // GuardCall is a call the guard hook stopped. Text and Question are redacted
 // by the caller; Limit is the limit that stopped it.
 type GuardCall struct {
@@ -88,6 +92,9 @@ type GuardCall struct {
 	// MergePR is the pull request of a merge Watchman checks by its state on
 	// GitHub, with no model; nil for any other call.
 	MergePR *GuardPR
+	// PassKeys are the keys a pass of the owner's for the call may have, when Key
+	// is none of them (a merge's check).
+	PassKeys []string
 }
 
 // GuardPR is the pull request of a stopped merge (merge_pr). Moved: the head
@@ -108,10 +115,15 @@ type GuardPR struct {
 	// Base is the branch it merges into and Default the repository's default
 	// branch, both as last read; BaseMoved and HeadMoved:
 	// what Moved is about; they stay until the owner answers.
+	// Branch is the branch that is merged, as read with them.
+	Branch    string `json:"branch,omitempty"`
 	Base      string `json:"base,omitempty"`
 	Default   string `json:"default,omitempty"`
 	BaseMoved bool   `json:"base_moved,omitempty"`
 	HeadMoved bool   `json:"head_moved,omitempty"`
+	// Folder is the workbench folder of Repo, 0 = not known. The item has it in
+	// workbench_folder_id.
+	Folder int64 `json:"-"`
 }
 
 // GuardState is what TakeGuardPass found for a call.
@@ -313,13 +325,27 @@ func (db *DB) ownerRefusedGuardCall(ctx context.Context, args []any) (*time.Time
 
 // QueueGuardCheck queues the call for Watchman. While the same call of the
 // session is still being checked its item is returned, inserted false.
-// ErrTooManyChecks past the session's limits, with nothing stored.
+// ErrTooManyChecks past the session's limits, and ErrOwnersPassWaits while an
+// unused pass of the owner's for the call is valid, with nothing stored: his yes
+// is for one run, and a check could give another.
 func (db *DB) QueueGuardCheck(c GuardCall, now time.Time) (id int64, inserted bool, err error) {
 	if c.Key == "" {
 		return 0, false, errors.New("queueing a guard check: the call has no key")
 	}
 	err = db.WithTx(func(tx *sql.Tx) error {
-		err := tx.QueryRow(`SELECT id FROM watchman_items WHERE session_id = ? AND guard_key = ? AND kind = 'guard' AND state != 'done'`,
+		var pass int64
+		args := []any{c.SessionID, c.Key}
+		for _, k := range c.PassKeys {
+			args = append(args, k)
+		}
+		err := tx.QueryRow(guardPassSQL(1+len(c.PassKeys)), append(args, GuardByOwner, wmTime(now))...).Scan(&pass)
+		if err == nil {
+			return ErrOwnersPassWaits
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		err = tx.QueryRow(`SELECT id FROM watchman_items WHERE session_id = ? AND guard_key = ? AND kind = 'guard' AND state != 'done'`,
 			c.SessionID, c.Key).Scan(&id)
 		if err == nil || !errors.Is(err, sql.ErrNoRows) {
 			return err

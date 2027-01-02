@@ -10,11 +10,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -176,24 +178,60 @@ func StatTranscript(path string) (TranscriptFile, bool) {
 // cycle before the scan budget applies, so a hung git must not stall sync.
 const worktreeListTimeout = 5 * time.Second
 
+// worktreeLists are the answers of one read, by folder.
+type worktreeLists struct {
+	mu    sync.Mutex
+	roots map[string][]string
+}
+
+type worktreeListsKey struct{}
+
+// WithOneWorktreeList is ctx for one read of several sessions: with it
+// WorktreeRoots asks git once for each folder. Not for longer than that read, as
+// a worktree added since is not in the list.
+func WithOneWorktreeList(ctx context.Context) context.Context {
+	return context.WithValue(ctx, worktreeListsKey{}, &worktreeLists{roots: map[string][]string{}})
+}
+
 // WorktreeRoots lists the folder's git worktrees other than the folder
 // itself; nil when the folder is not a repository or git fails or times out.
 func WorktreeRoots(ctx context.Context, folder string) []string {
+	known, _ := ctx.Value(worktreeListsKey{}).(*worktreeLists)
+	if known == nil {
+		roots, _ := listWorktrees(ctx, folder)
+		return roots
+	}
+	known.mu.Lock()
+	roots, ok := known.roots[folder]
+	known.mu.Unlock()
+	if ok {
+		return roots
+	}
+	roots, err := listWorktrees(ctx, folder)
+	if err == nil { // after a failure the next one asks again
+		known.mu.Lock()
+		known.roots[folder] = roots
+		known.mu.Unlock()
+	}
+	return roots
+}
+
+// listWorktrees is WorktreeRoots from git.
+func listWorktrees(ctx context.Context, folder string) (roots []string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, worktreeListTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "git", "-C", folder, "worktree", "list", "--porcelain").Output()
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("git worktree list: %w", err)
 	}
 	self := Resolved(folder)
-	var roots []string
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {
 		if p, ok := strings.CutPrefix(sc.Text(), "worktree "); ok && !strings.EqualFold(Resolved(p), self) {
 			roots = append(roots, p)
 		}
 	}
-	return roots
+	return roots, nil
 }
 
 // Resolved cleans a path and follows symlinks when it exists (git reports

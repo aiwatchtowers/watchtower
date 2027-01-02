@@ -16,19 +16,23 @@ import (
 // itself (spec 2026-12-31-watchman-sub-sessions-view, Part 4 "The merge").
 
 // MergeSetOf is a branch: of session SessionID (0 = none), of the targets that
-// carry it (UmbrellaTargets, none for a task's branch), or both.
+// carry it (UmbrellaTargets, none for a task's branch), or both. RunnerID is
+// another session of it, the one that runs its merge (0 = none).
 type MergeSetOf struct {
-	WorkbenchID, SessionID int64
-	UmbrellaTargets        []int64
-	Branch                 string
+	WorkbenchID, SessionID, RunnerID int64
+	UmbrellaTargets                  []int64
+	Branch                           string
 }
 
 // WatchmanMergeSet lists the sessions whose work lands with the branch of, by
-// id, finished, closed, deleted and deleting ones too: its session; every
-// session on a target that carries it or under one, whatever goal it has; the
-// sessions started to fix or merge the branch; the helpers whose approved work
-// waits for one of these; and of each of them its sub-sessions, and the session
-// Watchman restarted as it. A deleted one is known by its saved row.
+// id, finished, closed, deleted and deleting ones too: its session and the one
+// that runs the merge; every session on a target that carries it or under one,
+// whatever goal it has; the sessions started to fix or merge the branch; the
+// covered ones that worked on it (branchWorkers), related or not; the helpers
+// whose approved work waits for one of these; and of each of them its
+// sub-sessions, the whole chain of its restarts (restartChains), and the
+// sessions above it that worked on the branch too, with theirs (mergeSetAbove).
+// A deleted one is known by its saved row.
 func WatchmanMergeSet(ctx context.Context, db *DB, of MergeSetOf) ([]int64, error) {
 	ids, err := db.watchmanMergeSet(ctx, of)
 	if err != nil {
@@ -47,13 +51,21 @@ func (db *DB) watchmanMergeSet(ctx context.Context, of MergeSetOf) ([]int64, err
 	for id, p := range places {
 		links[p.parent] = append(links[p.parent], id)
 	}
-	replaced, err := ownerPairs(ctx, db, `SELECT session_id, replaces_session_id FROM watchman_starts WHERE session_id <> 0 AND replaces_session_id <> 0
-		UNION SELECT replaced_by_session_id, ref_id FROM watchman_arming WHERE scope = 'session' AND replaced_by_session_id <> 0`)
+	chains, err := db.restartChains(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range replaced {
-		links[p[0]] = append(links[p[0]], p[1])
+	for id, chain := range chains {
+		links[id] = append(links[id], chain...)
+	}
+	workers, err := db.branchWorkers(ctx, of)
+	if err != nil {
+		return nil, err
+	}
+	if workers != nil { // else the branch tells nothing
+		for id := range places {
+			links[id] = append(links[id], mergeSetAbove(id, places, chains, workers)...)
+		}
 	}
 	waiting, err := db.WaitingHelperMerges(ctx)
 	if err != nil {
@@ -65,7 +77,18 @@ func (db *DB) watchmanMergeSet(ctx context.Context, of MergeSetOf) ([]int64, err
 		}
 	}
 
-	todo := []int64{of.SessionID}
+	todo := []int64{of.SessionID, of.RunnerID}
+	if len(workers) > 0 {
+		covered, err := ownerPairs(ctx, db, ownerSinceCTE("")+` SELECT DISTINCT id, 0 FROM covered`)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range covered {
+			if workers[c[0]] {
+				todo = append(todo, c[0])
+			}
+		}
+	}
 	if of.Branch != "" {
 		fixes, err := ownerPairs(ctx, db, `SELECT s.session_id, 0 FROM watchman_starts s JOIN watchman_items i ON i.id = s.item_id
 			WHERE s.cause = '`+WatchmanStartFix+`' AND s.session_id <> 0 AND i.kind = 'merge' AND i.workbench_id = ? AND TRIM(i.question) = ?`,
@@ -105,11 +128,103 @@ func (db *DB) watchmanMergeSet(ctx context.Context, of MergeSetOf) ([]int64, err
 	return slices.Sorted(maps.Keys(in)), nil
 }
 
-// mergeSetPlace is where a session stands. unreadable: the goals saved with it
-// do not parse.
+// restartChains is, for each session that was restarted or is a restart, all the
+// sessions of its chain, itself too. What is known of one of them holds for all: a
+// restart takes the rows of the worktree along (handOverWorktreeTx), while the
+// sub-sessions keep the stopped session as their parent. Every restart is linked
+// by restarted_from (linkRestartTx), a deleted session's by its saved row; the
+// other two links tell Watchman's restarts from before that column.
+func (db *DB) restartChains(ctx context.Context) (map[int64][]int64, error) {
+	replaced, err := ownerPairs(ctx, db, `SELECT id, restarted_from FROM terminal_sessions WHERE restarted_from <> 0
+		UNION SELECT session_id, restarted_from FROM watchman_owner_sessions WHERE restarted_from <> 0
+		UNION SELECT session_id, replaces_session_id FROM watchman_starts WHERE session_id <> 0 AND replaces_session_id <> 0
+		UNION SELECT replaced_by_session_id, ref_id FROM watchman_arming WHERE scope = 'session' AND replaced_by_session_id <> 0`)
+	if err != nil {
+		return nil, err
+	}
+	chains := map[int64][]int64{}
+	for _, p := range replaced {
+		a, b := chainOf(chains, p[0]), chainOf(chains, p[1])
+		if slices.Contains(a, p[1]) {
+			continue
+		}
+		whole := slices.Concat(a, b)
+		for _, id := range whole {
+			chains[id] = whole
+		}
+	}
+	return chains, nil
+}
+
+// chainOf is the chain of restarts of session id: itself alone when it has none.
+func chainOf(chains map[int64][]int64, id int64) []int64 {
+	if chain := chains[id]; chain != nil {
+		return chain
+	}
+	return []int64{id}
+}
+
+// mergeSetAbove lists the sessions above id, at any height, whose work on the
+// branch of workers id's lands with. A chain of restarts is one session. It
+// counts when any of it worked on the branch, or when the row of any of it is
+// gone, and the row's branches with it.
+func mergeSetAbove(id int64, places map[int64]mergeSetPlace, chains map[int64][]int64, workers map[int64]bool) (out []int64) {
+	above := func(of int64) (parents []int64) {
+		for _, one := range chainOf(chains, of) {
+			if p := places[one].parent; p != 0 {
+				parents = append(parents, p)
+			}
+		}
+		return parents
+	}
+	counts := func(one int64) bool { return workers[one] || !places[one].live }
+	seen := map[int64]bool{}
+	for _, one := range chainOf(chains, id) {
+		seen[one] = true
+	}
+	for todo := above(id); len(todo) > 0; {
+		next := todo[0]
+		todo = todo[1:]
+		if seen[next] {
+			continue
+		}
+		chain := chainOf(chains, next)
+		for _, one := range chain {
+			seen[one] = true
+		}
+		if slices.ContainsFunc(chain, counts) {
+			out = append(out, chain...)
+		}
+		todo = append(todo, above(next)...)
+	}
+	return out
+}
+
+// branchWorkers are the sessions known to have worked on the branch: seen on it,
+// or read by an approval of it. By the name alone, as TargetsCarrying. nil for no
+// branch, and for main and master: all work lands there (BranchTargets).
+func (db *DB) branchWorkers(ctx context.Context, of MergeSetOf) (map[int64]bool, error) {
+	branch := strings.TrimSpace(of.Branch)
+	if branch == "" || branch == "main" || branch == "master" {
+		return nil, nil
+	}
+	seen, err := ownerPairs(ctx, db, `SELECT session_id, 0 FROM terminal_session_worktrees WHERE branch = ?1
+		UNION SELECT session_id, 0 FROM watchman_owner_reads WHERE workbench_id = ?2 AND branch = ?1`, branch, of.WorkbenchID)
+	if err != nil {
+		return nil, err
+	}
+	workers := map[int64]bool{}
+	for _, s := range seen {
+		workers[s[0]] = true
+	}
+	return workers, nil
+}
+
+// mergeSetPlace is where a session stands. live: it has its row. unreadable: the
+// goals saved with it do not parse.
 type mergeSetPlace struct {
 	ownerPlace
-	unreadable bool
+	live, unreadable bool
 }
 
 // onUmbrella reports whether the session is on target umbrella or under it, by
@@ -186,6 +301,7 @@ func (db *DB) mergeSetPlaces(ctx context.Context, workbenchID int64) (map[int64]
 	out := saved
 	for id, now := range live {
 		p := saved[id]
+		p.live = true
 		if now.target != 0 {
 			p.target = now.target
 		}

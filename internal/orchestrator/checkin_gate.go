@@ -261,7 +261,12 @@ func checkinSession(tx *sql.Tx, b tools.Binding, sessionID int64) (db.WatchmanGo
 			return s, nil
 		}
 	}
-	return db.WatchmanGoalSession{}, &tools.ValidationError{Msg: fmt.Sprintf("session #%d is not handed to Watchman; report it", sessionID)}
+	return db.WatchmanGoalSession{}, errNotHanded(sessionID)
+}
+
+// errNotHanded refuses an act on a session Watchman does not have.
+func errNotHanded(sessionID int64) error {
+	return refusedf("session #%d is not handed to Watchman; report it", sessionID)
 }
 
 // closeScope is close_session's goal scope: goalScope, and a check-in may also

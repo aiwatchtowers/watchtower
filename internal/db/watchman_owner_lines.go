@@ -113,12 +113,13 @@ func (db *DB) SaveOwnerLines(s OwnerSession, from map[string]OwnerConversation, 
 			return nil
 		}
 		if _, err := tx.Exec(`INSERT INTO watchman_owner_sessions
-				(session_id, workbench_id, title, target_id, parent_session_id, goal_targets, conversations, since, read_to, first_saved_at, saved_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				(session_id, workbench_id, title, target_id, parent_session_id, goal_targets, conversations, since, read_to, first_saved_at, saved_at, restarted_from)
+			VALUES (?1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT restarted_from FROM terminal_sessions WHERE id = ?1), 0))
 			ON CONFLICT(session_id) DO UPDATE SET workbench_id = excluded.workbench_id, title = excluded.title,
 				goal_targets = CASE WHEN excluded.target_id = 0 AND excluded.goal_targets = '[]' THEN goal_targets ELSE excluded.goal_targets END,
 				target_id = CASE WHEN excluded.target_id = 0 THEN target_id ELSE excluded.target_id END,
 				parent_session_id = CASE WHEN excluded.parent_session_id = 0 THEN parent_session_id ELSE excluded.parent_session_id END,
+				restarted_from = MAX(restarted_from, excluded.restarted_from),
 				conversations = excluded.conversations, since = MIN(since, excluded.since),
 				read_to = MAX(read_to, excluded.read_to), saved_at = MAX(saved_at, excluded.saved_at)`,
 			s.SessionID, s.WorkbenchID, s.Title, s.TargetID, s.ParentSessionID, string(goals), string(conversations),

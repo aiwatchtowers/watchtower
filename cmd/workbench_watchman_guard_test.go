@@ -572,6 +572,16 @@ func (s blockedGuardStore) ParkWatchmanGuard(db.WatchmanItem, time.Time) error {
 	return nil
 }
 
+func (s blockedGuardStore) MergeGuardPass(context.Context, int64, string, time.Time) (int64, db.GuardPR, error) {
+	<-s.release
+	return 0, db.GuardPR{}, nil
+}
+
+func (s blockedGuardStore) WithdrawMergePass(int64, string, time.Time) (bool, error) {
+	<-s.release
+	return false, nil
+}
+
 func (s blockedGuardStore) TakeGuardPass(int64, []string, string, time.Time) (db.GuardState, error) {
 	<-s.release
 	return db.GuardState{}, nil
@@ -1212,6 +1222,45 @@ func TestWatchmanGuard_OwnerPassForACheck(t *testing.T) {
 			assert.NotEmpty(t, guardDenial(t, out), "once")
 		})
 	}
+}
+
+// allowsMeanwhile is a store where the owner allows the call right before its
+// check is queued.
+type allowsMeanwhile struct {
+	*countingGuardStore
+	allow func()
+}
+
+func (s allowsMeanwhile) QueueGuardCheck(c db.GuardCall, now time.Time) (int64, bool, error) {
+	s.allow()
+	return s.countingGuardStore.QueueGuardCheck(c, now)
+}
+
+// His yes lands after the hook looked for it: the call runs on it, and no check
+// gives a second run.
+func TestWatchmanGuard_OwnerAllowsBeforeTheCheckIsQueued(t *testing.T) {
+	id, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	input := map[string]string{"command": "for f in a; do echo release $f; done"}
+	raw, err := json.Marshal(input)
+	require.NoError(t, err)
+	open, allowed := deps.open, false
+	deps.open = func() (watchmanGuardStore, error) {
+		_, err := open()
+		return allowsMeanwhile{store, func() {
+			if !allowed {
+				allowed = true
+				storeGuardPass(t, id, guardKey("Bash", folder, raw), db.GuardByOwner, deps.now().Add(time.Minute))
+			}
+		}}, err
+	}
+	call := guardInput(t, "Bash", input, folder)
+	out, _ := runGuardHook(deps, call)
+	assert.Empty(t, out)
+	assert.Zero(t, guardChecks(t), "nothing is queued")
+	out, _ = runGuardHook(deps, call)
+	assert.NotEmpty(t, guardDenial(t, out), "once")
 }
 
 // guardOwnerCalls is a call for every owner's row; guardRewriteCalls one for

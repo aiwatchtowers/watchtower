@@ -262,3 +262,23 @@ func TestWatchmanCheckin_UnreadInThePrompt(t *testing.T) {
 		}
 	}
 }
+
+// TestWatchmanCheckin_TakenBackAfterThePrompt: the gate reads nothing of a session
+// that was taken back, and the lines it has are no "nothing new".
+func TestWatchmanCheckin_TakenBackAfterThePrompt(t *testing.T) {
+	f := newCheckinOwnerEnv(t)
+	session := f.session(t, "aaaa")
+	f.writes(t, "aaaa", "do not merge yet", time.Now().Add(-10*time.Minute))
+	evs := runQuery(t, query(t, "", nil, ""), f.checkinArgs("checkin-1")...)
+	require.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
+	gate := f.turnGate(t, strconv.FormatInt(f.goal, 10), "checkin-1")
+	require.NoError(t, gate("stop_session", stopArgs(session)), "its line is in the prompt")
+
+	_, err := f.d.DeleteWatchmanArming("session", session)
+	require.NoError(t, err)
+	f.writes(t, "aaaa", "wait for me", time.Now())
+	require.EqualError(t, gate("stop_session", stopArgs(session)), fmt.Sprintf("session #%d is not handed to Watchman; report it", session))
+	_, lines, err := f.d.OwnerSessionSaved(session)
+	require.NoError(t, err)
+	assert.Len(t, lines, 1, "the new line is not read")
+}

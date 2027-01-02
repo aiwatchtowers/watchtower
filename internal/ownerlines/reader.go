@@ -41,8 +41,9 @@ var (
 const (
 	sessionLimit = 5 * time.Second
 	saveLimit    = time.Minute
-	// liveLimit is how long a read asks for the live sessions: a host that does
-	// not answer must not use up the read's own time.
+	// liveLimit is how long a read asks for the live sessions, and with less time
+	// of its own a quarter of that: a host that does not answer must not use up the
+	// read's own time.
 	liveLimit = time.Second
 )
 
@@ -125,13 +126,17 @@ type Read struct {
 	// GoneAt is when the newest lost conversation was found gone; zero = none.
 	// Set also when the loss is settled and Session gives no error.
 	GoneAt time.Time
+	// NotCovered: Watchman does not have the session now, so it was not read.
+	// Lines are what was saved of it before; that there is no new one among them
+	// does not say that the owner wrote nothing.
+	NotCovered bool
 }
 
 // Session reads and saves the owner's lines of session id, within 5 s. The
 // error is an ErrUnread, with no lines, or an ErrGone, with those of the
-// conversations that are left. A session that never ran, or that Watchman does
-// not cover and of which nothing is saved, has no lines. While a read of the
-// session runs, another one waits for it, within its own 5 s.
+// conversations that are left. A session that never ran has no lines; of one that
+// Watchman does not cover only the saved ones are given (Read.NotCovered). While
+// a read of the session runs, another one waits for it, within its own 5 s.
 func (r *Reader) Session(ctx context.Context, id int64) (Read, error) {
 	return r.within(ctx, sessionLimit, id, false)
 }
@@ -157,7 +162,8 @@ func (r *Reader) within(ctx context.Context, limit time.Duration, id int64, stop
 // inTime runs f, which reads session id, beside the caller until ctx ends: a
 // disk that does not answer does not see ctx. One f at a time runs for a
 // session, so a disk that hangs holds one goroutine and not one for each try:
-// the next waits until it returned.
+// the next waits until it returned. A panic in f is its error: no recover of the
+// caller's would see it.
 func inTime[T any](ctx context.Context, r *Reader, id int64, f func() T) (T, error) {
 	var none T
 	ended := make(chan struct{})
@@ -177,18 +183,28 @@ func inTime[T any](ctx context.Context, r *Reader, id int64, f func() T) (T, err
 			return none, fmt.Errorf("%w: %w", errBusy, ctx.Err())
 		}
 	}
-	done := make(chan T, 1)
+	type result struct {
+		v   T
+		err error
+	}
+	done := make(chan result, 1)
 	go func() {
-		v := f()
-		r.mu.Lock()
-		delete(r.busy, id)
-		r.mu.Unlock()
-		close(ended)
-		done <- v
+		var res result
+		defer func() {
+			if p := recover(); p != nil {
+				res = result{err: fmt.Errorf("panic: %v", p)}
+			}
+			r.mu.Lock()
+			delete(r.busy, id)
+			r.mu.Unlock()
+			close(ended)
+			done <- res
+		}()
+		res.v = f()
 	}()
 	select {
-	case v := <-done:
-		return v, nil
+	case res := <-done:
+		return res.v, res.err
 	case <-ctx.Done():
 		return none, ctx.Err()
 	}
@@ -254,12 +270,16 @@ func (r *Reader) readOnce(ctx context.Context, id int64, stopped bool) (read Rea
 		return result(*saved, lines, start), true, nil // closed: what was saved is all there is
 	}
 	if now.Since.IsZero() {
-		if saved == nil {
-			return Read{SessionID: id, Title: now.Title, ReadTo: start}, true, nil
+		// Never handed over, or taken back: not opened (WATCHMAN-04). Handed over
+		// again, it is read on from what was saved.
+		read = Read{ReadTo: start}
+		if saved != nil {
+			read = result(*saved, lines, start)
 		}
-		now.Since = saved.Since // taken back, its lines still kept: read on
+		read.SessionID, read.Title, read.NotCovered = id, now.Title, true
+		return read, true, nil
 	}
-	now.Working = now.Working && !stopped && r.mayRun(ctx, id) // after the state: a process that is down by now ended that turn
+	now.Working = now.Working && !stopped && r.mayRun(ctx, id, now.StateAt) // after the state: a process that is down by now ended that turn
 	p := pass{Reader: r, start: start, now: now, lines: lines, convs: map[string]db.OwnerConversation{}}
 	var from map[string]db.OwnerConversation
 	if saved != nil {
@@ -292,15 +312,51 @@ func (r *Reader) readOnce(ctx context.Context, id int64, stopped bool) (read Rea
 	return result(s, p.lines, start), true, nil
 }
 
-// mayRun reports whether session id's agent process may be up.
-func (r *Reader) mayRun(ctx context.Context, id int64) bool {
+// liveAnswer is the live sessions of one read of a set, asked for when the first
+// of its sessions needs them.
+type liveAnswer struct {
+	mu    sync.Mutex
+	asked time.Time
+	live  map[int64]bool
+	err   error
+}
+
+type liveAnswerKey struct{}
+
+// withOneLiveAnswer is ctx for one read of a set: the host is asked once.
+func withOneLiveAnswer(ctx context.Context) context.Context {
+	return context.WithValue(ctx, liveAnswerKey{}, &liveAnswer{})
+}
+
+// mayRun reports whether session id's agent process may be up. stateAt is the
+// time of its last report: one since the set's answer may be of a process that
+// was not up then.
+func (r *Reader) mayRun(ctx context.Context, id int64, stateAt time.Time) bool {
 	if r.live == nil {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(ctx, liveLimit)
+	set, _ := ctx.Value(liveAnswerKey{}).(*liveAnswer)
+	if set == nil {
+		live, err := r.askLive(ctx)
+		return err != nil || live[id]
+	}
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	if set.asked.IsZero() {
+		set.asked = r.now()
+		set.live, set.err = r.askLive(ctx)
+	}
+	return set.err != nil || set.live[id] || reportedAfter(stateAt, set.asked)
+}
+
+func (r *Reader) askLive(ctx context.Context) (map[int64]bool, error) {
+	limit := liveLimit
+	if end, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(end)/4)
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	live, err := r.live(ctx)
-	return err != nil || live[id]
+	return r.live(ctx)
 }
 
 // result is what a reader gets of s with lines.

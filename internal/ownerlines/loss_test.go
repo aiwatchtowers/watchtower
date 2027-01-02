@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/db"
 	"watchtower/internal/sessionfeed"
 )
 
@@ -191,20 +192,59 @@ func TestSession_HandedOverEarlierAndGone(t *testing.T) {
 	})
 }
 
-// Taken back, its lines still kept: what was written between the hand-over and
-// the first save counts.
+// Taken back, its lines still kept: what was saved is all there is, also what was
+// written between the hand-over and the first save. Nothing is opened or
+// written until it is handed over again, and the read then goes on.
 func TestSession_TakenBackKeepsItsHandOver(t *testing.T) {
 	both(t, func(t *testing.T, f *fixture) {
 		f.open(convA)
+		f.turn(convA, wait)
 		f.turn(convA, "one")
-		f.lines()
-		f.exec(`DELETE FROM watchman_arming`)
-		// A fork that carries an earlier line along.
-		f.open(convB)
-		f.append(convB, f.record("u9", wait, handedOver.Add(2*time.Second)))
-		f.state("waiting")
 		assert.Equal(t, []string{wait, "one"}, f.lines())
+		before, _ := f.saved()
+		reads := f.readCount()
+
+		f.exec(`DELETE FROM watchman_arming`)
+		f.turn(convA, "two")
+		read, err := f.read()
+		require.NoError(t, err)
+		assert.True(t, read.NotCovered)
+		assert.Equal(t, []string{wait, "one"}, texts(read.Lines))
+		require.NoError(t, f.r.Save(context.Background(), sessionID))
+		require.NoError(t, f.r.SaveForClose(context.Background(), sessionID, true))
+		f.saveDue()
+		assert.Equal(t, reads, f.readCount(), "the transcript is not opened")
+		after, _ := f.saved()
+		assert.Equal(t, before, after, "nothing is written")
+
+		f.handOver(f.clock)
+		read, err = f.read()
+		require.NoError(t, err)
+		assert.False(t, read.NotCovered)
+		assert.Equal(t, []string{wait, "one", "two"}, texts(read.Lines))
+		assert.NotEmpty(t, f.src.reads[convA][reads], "on from the saved place")
 	})
+}
+
+// An inner goal is taken back while the outer one still covers the session.
+func TestSession_OuterGoalStillCovers(t *testing.T) {
+	f := newFixture(t, "claude")
+	f.target(1, 0, true)
+	f.target(2, 1, true)
+	f.place(sessionID, 2, 0)
+	f.exec(`DELETE FROM watchman_arming`)
+	for _, target := range []int64{1, 2} {
+		require.NoError(t, f.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: handedOver, ArmedBy: "desktop"}))
+	}
+	f.open(convA)
+	f.turn(convA, "one")
+	assert.Equal(t, []string{"one"}, f.lines())
+	f.exec(`DELETE FROM watchman_arming WHERE ref_id = 2`)
+	f.turn(convA, "two")
+	read, err := f.read()
+	require.NoError(t, err)
+	assert.False(t, read.NotCovered)
+	assert.Equal(t, []string{"one", "two"}, texts(read.Lines))
 }
 
 // liveIs makes the reader know which sessions have a process.

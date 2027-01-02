@@ -2988,6 +2988,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     held_prompt       TEXT, -- the first prompt a held start waits with; NULL = none (00271)
     target_inherited  INTEGER NOT NULL DEFAULT 0, -- where target_id comes from: 0 = never inherited (a launch for a target, or none); 1 = the target of the parent session, given to a helper Watchman covers; 2 = set or cleared on purpose, never touched by the Watchman pass (Go only, 00287)
     start_prompt_sha256 TEXT, -- SHA-256 of the prompt the session was started with when an agent, an automation or the Watchman chat wrote it, never the text itself; NULL = the owner wrote it, there was none, or it was not recorded (Go only, 00290)
+    restarted_from    INTEGER, -- the session this one was started in the place of, by any restart (a restart = a new row that goes on with the work); no foreign key, so it may name a deleted session; NULL = none, or restarted before 00290 (Go only, 00290)
     CHECK (title != '' AND folder_path != '')
 );
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(project_id, last_active_at);
@@ -4593,6 +4594,7 @@ CREATE TABLE IF NOT EXISTS watchman_owner_sessions (
     title             TEXT NOT NULL DEFAULT '',
     target_id         INTEGER NOT NULL DEFAULT 0,   -- 0 = none
     parent_session_id INTEGER NOT NULL DEFAULT 0,   -- 0 = none
+    restarted_from    INTEGER NOT NULL DEFAULT 0,   -- terminal_sessions.restarted_from, kept once the session is deleted; 0 = none
     goal_targets      TEXT NOT NULL DEFAULT '[]',   -- JSON array: the targets of the goals over the session, nearest first
     conversations     TEXT NOT NULL DEFAULT '{}',   -- JSON: conversation id -> {"cursor", "read_at", "complete", "gone_at"}
     since             TEXT NOT NULL,                -- the earliest hand-over its lines were read with
