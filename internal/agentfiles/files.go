@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -197,33 +196,16 @@ func WithOneWorktreeList(ctx context.Context) context.Context {
 // itself; nil when the folder is not a repository or git fails or times out.
 func WorktreeRoots(ctx context.Context, folder string) []string {
 	known, _ := ctx.Value(worktreeListsKey{}).(*worktreeLists)
-	if known == nil {
-		roots, _ := listWorktrees(ctx, folder)
+	if roots, ok := known.of(folder); ok {
 		return roots
 	}
-	known.mu.Lock()
-	roots, ok := known.roots[folder]
-	known.mu.Unlock()
-	if ok {
-		return roots
-	}
-	roots, err := listWorktrees(ctx, folder)
-	if err == nil { // after a failure the next one asks again
-		known.mu.Lock()
-		known.roots[folder] = roots
-		known.mu.Unlock()
-	}
-	return roots
-}
-
-// listWorktrees is WorktreeRoots from git.
-func listWorktrees(ctx context.Context, folder string) (roots []string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, worktreeListTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "git", "-C", folder, "worktree", "list", "--porcelain").Output()
 	if err != nil {
-		return nil, fmt.Errorf("git worktree list: %w", err)
+		return nil // not kept: the next one asks again
 	}
+	var roots []string
 	self := Resolved(folder)
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {
@@ -231,7 +213,28 @@ func listWorktrees(ctx context.Context, folder string) (roots []string, err erro
 			roots = append(roots, p)
 		}
 	}
-	return roots, nil
+	known.keep(folder, roots)
+	return roots
+}
+
+// of is the kept answer for folder; a nil l keeps none.
+func (l *worktreeLists) of(folder string) (roots []string, ok bool) {
+	if l == nil {
+		return nil, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	roots, ok = l.roots[folder]
+	return roots, ok
+}
+
+func (l *worktreeLists) keep(folder string, roots []string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.roots[folder] = roots
 }
 
 // Resolved cleans a path and follows symlinks when it exists (git reports
