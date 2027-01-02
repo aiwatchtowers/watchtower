@@ -26,6 +26,17 @@ func OpenTestDB(t *testing.T) *DB {
 	return d
 }
 
+// SetTestFault installs f as the fault seam between the statements of a
+// writer (inbox_writes.go) for the rest of the test: an error it returns
+// fails the writer after that step. For tests of a transaction that another
+// package orders (freshstart.Run).
+func SetTestFault(t *testing.T, f func(step string) error) {
+	t.Helper()
+	prev := faultAfter
+	faultAfter = f
+	t.Cleanup(func() { faultAfter = prev })
+}
+
 // SeedTestHomeFolders gives every workbench a fixture planted with raw SQL
 // (an INSERT INTO projects) its home folder row, as CreateWorkbench and
 // migration 00209 do; a workbench that has one is left alone.
@@ -97,11 +108,11 @@ func SeedTestWorkbenchTarget(t *testing.T, d *DB, workbenchID int64, parent sql.
 }
 
 // OpenItemsFixture is the shared open-items fixture
-// (internal/inbox/testdata/open_items.json): its now and the open ids,
-// newest first.
+// (internal/inbox/testdata/open_items.json): its now, the open
+// ids in their order and the ids a rule folds.
 type OpenItemsFixture struct {
-	Now     time.Time
-	OpenIDs []int64
+	Now                time.Time
+	OpenIDs, FoldedIDs []int64
 }
 
 // SeedTestOpenItemsFixture loads the open-items fixture at path into d —
@@ -121,6 +132,7 @@ func SeedTestOpenItemsFixture(t *testing.T, d *DB, path string) OpenItemsFixture
 		JiraIssues []map[string]any `json:"jira_issues"`
 		Items      []map[string]any `json:"items"`
 		OpenIDs    []int64          `json:"expected_open_ids"`
+		FoldedIDs  []int64          `json:"expected_folded_ids"`
 	}
 	if err := json.Unmarshal(data, &fx); err != nil {
 		t.Fatalf("decoding %s: %v", path, err)
@@ -156,5 +168,5 @@ func SeedTestOpenItemsFixture(t *testing.T, d *DB, path string) OpenItemsFixture
 	for _, it := range fx.Items {
 		insert("inbox_items", it)
 	}
-	return OpenItemsFixture{Now: fx.Now, OpenIDs: fx.OpenIDs}
+	return OpenItemsFixture{Now: fx.Now, OpenIDs: fx.OpenIDs, FoldedIDs: fx.FoldedIDs}
 }

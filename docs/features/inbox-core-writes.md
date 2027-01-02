@@ -41,7 +41,8 @@ Everything the owner does to an Inbox row, on the Mac or the iPhone, is one Go c
 
 - `changed`: another `content_hash`, a closed row, a merged or superseded idea;
 - `reply_waiting`: a Reply proposal is already open; `args_changed`: the proposal is not the one the owner saw;
-- `not_found`, `not_permitted`, `unsupported` (a pair outside the table).
+- `not_found`: "it's no longer in the Inbox." for a message or an automation's card, whatever took it out (`reasonLeftInbox`, `TestAct_GoneCard`), "it's no longer on the Mac." for every other record. `read` of a brief that is gone answers `already`, since the clients send it by themselves;
+- `not_permitted`, `unsupported` (a pair outside the table).
 
 `sentences.go` words them as "Couldn't <verb phrase>: <reason>" (`TestSentences_EveryVerbHasAPhrase`). A fault, as opposed to a refusal, gets `FaultSentence`'s short reason; the error itself goes to the daemon log.
 

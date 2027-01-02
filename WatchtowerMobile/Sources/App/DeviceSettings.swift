@@ -196,7 +196,8 @@ final class DeviceSettings {
         await sendAfterWrite?()
     }
 
-    /// Deletes `hubID`'s Workbench choices and its shared-alert seen list (its link was removed).
+    /// Deletes `hubID`'s Workbench choices, its shared-alert seen list and its closed Inbox clearing line (its link
+    /// was removed).
     static func removeChoices(of hubID: String, defaults: UserDefaults) {
         let keys = Keys(hubID: hubID)
         defaults.removeObject(forKey: keys.typingRequested)
@@ -209,6 +210,7 @@ final class DeviceSettings {
         defaults.removeObject(forKey: BoardFoldStore.key(hubID: hubID))
         defaults.removeObject(forKey: WatchmanFoldStore.key(hubID: hubID))
         defaults.removeObject(forKey: ChatReadingPlaceStore.defaultsKey(scope: hubID))
+        defaults.removeObject(forKey: InboxFreshStartClosed.key(hubID: hubID))
     }
 
     func setTypingRequested(_ value: Bool) async {

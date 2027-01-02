@@ -45,7 +45,7 @@ The `needs-approval` built-in cannot be routed elsewhere.
 ## Routes and `folder` on `output.inbox`
 
 - A route is configuration outside the recipe. **Move to Folder** rewrites it, never touches `approval_hash` and asks for no confirmation. Every card that follows the route moves with it.
-- `output.inbox({…, folder: "<slug>"})` (`internal/automations/inbox_folder_field.go`): the call checks only the shape (at most 80 bytes, no control characters). The slug is resolved inside the run's commit (`resolveOutputFolderTx`), so a folder deleted meanwhile cannot fail the run. A missing folder leaves the card on its route, with the journal line `folder "<slug>" not found — shown in <route title>`. A script never creates a folder.
+- `output.inbox({…, folder: "<slug>"})` (`internal/automations/inbox_folder_field.go`): the call checks only the shape (at most 80 bytes, no control characters). The slug is resolved inside the run's commit (`resolveOutputFolderTx`), so a folder deleted meanwhile cannot fail the run. A missing folder leaves the card on its route, with the journal line `folder "<slug>" not found — shown in <route title>`. A script never creates a folder. A card the always-on host placed in a folder the Mac has deleted since follows its route too, with no journal line ([always-on-hub-journal.md](always-on-hub-journal.md)).
 - A built-in has `builtin.Entry.DefaultFolder`. `builtin.Sync` seeds a route only when there is none (`SeedInboxFolderRoute`), so the owner's move is kept.
 
 ### From the automation editor chat

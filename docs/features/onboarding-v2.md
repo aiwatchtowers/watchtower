@@ -7,7 +7,7 @@ User page: [setup.md](../guide/start/setup.md). Agent section spec: [onboarding 
 ## Route
 
 - Steps (`OnboardingV2Step`, saved by name in `onboarding_v2_step`): `purpose` (Goals), `connect`, `aiConsent`, `complete`. The raw values are the stored format: renaming a case sends everyone parked on it back to Goals.
-- Connect is skipped for Development only and for zero goals. Background AI is skipped once it is decided, by an answer or by the `AllowBackgroundAI` policy, so a re-run never asks again.
+- Connect is skipped for Development only. Background AI is skipped once it is decided, by an answer or by the `AllowBackgroundAI` policy, so a re-run never asks again.
 - `OnboardingRoute` reads the goals of the last successful Continue (`onboarding_v2_goals`), not the checkboxes, so the step dots do not move while the owner picks.
 - **At launch** (`reconcileOnboarding`): the database's `onboarding_done` wins over a local step that is not complete. An unreadable profile skips onboarding for that launch only. A resumed step the route now skips moves on; when nothing is left after it, launch goes back to Goals, because going straight to `complete` would skip the finish.
 - **Old stored steps**: the integer `onboarding_current_step` is read once (`7` → complete, anything else → Goals) and dropped. A stored `aboutYou` resumes at Connect.
@@ -30,7 +30,9 @@ User page: [setup.md](../guide/start/setup.md). Agent section spec: [onboarding 
 | `meetings` | `briefing`; also downloads the transcription model after the first sync (`TranscriptionModelAutoDownload`), which otherwise waits for the first recording |
 | `development` | nothing |
 
-- All four goals are on by default. Zero goals means Development only.
+- **A first run starts with no goal.** Zero goals turn on only the always-on features, and the Connect step still shows.
+- The live choice, goals and Customize switches, is written on every change to `onboarding_v2_goals_draft` and read back at launch, so a quit on the step loses nothing. Continue leaves the draft (the saved goals hold no switches); a re-run's `seedForRerun` removes it.
+- A finished install with no `onboarding_v2_goals`, one whose profile cannot be read at this launch included, reads as all four, in memory only (`adoptFinishedInstall`, called by `reconcileOnboarding`): the saved goals also decide the meeting model's download and the order of the Learn cards. A saved empty list is a choice and stays empty.
 - **Always on**: `knowledge-search` and `secretary-inbox`. Onboarding never turns them off. One the owner turned off in Settings stays off on a re-run, Reset included, and is listed under "Off (as in Settings)".
 - **Left alone** (`unmanagedFeatureIDs`): `knowledge-connectors`, `claude-plan-limits`, `approval-cards`, and the core entries.
 - `OnboardingFeaturePlanTests` parses `internal/features/registry.go` and fails on a toggleable feature in none of these sets, so a new feature must be classified.
@@ -59,7 +61,7 @@ It offers every agent that can both start a workbench session and run Watchtower
 
 ## Connect step
 
-Cards (`OnboardingConnectPlan`): Slack for Work communication; one Google card for Work communication or Meetings; Jira, then Linear, for Tasks & Jira. A source the organization's policy forbids is not offered. The sheets are the ones Settings uses and run under `DaemonRestartPolicy.deferred`.
+Cards (`OnboardingConnectPlan`): Slack for Work communication; one Google card for Work communication or Meetings; Jira, then Linear, for Tasks & Jira; all four sources with no goal. A source the organization's policy forbids is not offered, and with no card left the line above says that the organization turned the sources off. The sheets are the ones Settings uses and run under `DaemonRestartPolicy.deferred`.
 
 - **Google**: mail and calendar both, whatever the goals. The public build's shared Google app asks for Calendar only, so Gmail is off and disabled there ([google-multi-account.md](google-multi-account.md)).
 - **People load** (`PeopleRosterLoad`, held by `AppState`): a Slack account connected here, or already there on a relaunch, starts `watchtower sync --users-only --progress-json --account <id>`: the roster only, no sync lock. It survives leaving the step and gets SIGTERM on quit. While paging the CLI reports no total ("Loading people… N"); while saving, "N of M".
@@ -105,7 +107,7 @@ The daemon restart is held while this step is up (`JiraAccountsViewModel.addAcco
 ## After onboarding
 
 - **Related features**: a source kind first connected outside onboarding (Slack or mail → Work communication, a calendar → Meetings, Jira or Linear → Tasks & Jira) offers that goal's features that are off. Nothing turns on without **Turn on**, which uses `FeatureManagerService.enableNow` (never Settings' staged changes) and restarts the daemon once; a retry after a failed restart only restarts. Always-on features are not offered. The sheet (`FeatureSuggestionPresenter`) waits until no Add account sheet is up and the welcome tour is closed, and closes only by its own buttons.
-- **Sidebar**: a tab shows when its feature rule and its source rule both hold (`SidebarDestination.isVisible`, `ConnectedSources`). Statistics needs Slack, mail or Slack Live; Catch-Up needs any source and one of `secretary-inbox`, `slack-digests`, `stream-digests`; Home, Inbox and Meetings have no rule. A selection on a hidden tab falls back to Home.
+- **Sidebar**: a module's tab follows its state first ([quiet-start.md](quiet-start.md)): never used, it is shown also while its feature is off or its source is missing, and explains itself; removed, it is hidden. Any other tab, and a module in use, shows when its feature rule and its source rule both hold (`SidebarDestination.isVisible`, `ConnectedSources`). Statistics needs Slack, mail or Slack Live; Catch-Up needs any source and one of `secretary-inbox`, `slack-digests`, `stream-digests`; Home, Inbox and Meetings have no rule. A selection on a hidden tab falls back to Home.
 - The quiet "+ Connect Slack, Mail, Jira…" row names the kinds still missing, opens Connections, and hides for good with its × (`sidebar_connect_row_dismissed`).
 
 ## Where the code is

@@ -12,6 +12,26 @@ A pasted link longer than 40 characters becomes a chip such as **Link #1: exampl
 
 A chip is only a label in the box. What you send, and what counts against the length limit, is the full text. Chips stay when you switch chats or tabs and are gone after you quit the app.
 
+### A message sent while the assistant answers
+<!-- learn
+id: chat-composer-queue
+title: Send while any assistant answers
+text: In a target, Tune or code-question chat, press Send mid-answer: your message waits and goes next.
+area: assistant
+level: next
+kind: tip
+since: next
+-->
+
+On the Mac you can send in any assistant chat while it answers: a target's **Assistant** tab, Inbox **Tune**, a Watchman goal chat, code questions, **Not clear?**, a spec review thread, the connect assistant and the rest. Your message waits above the field under **Queued · sends when the answer ends**, and waiting messages go one at a time, each after a complete answer. [Chats](ai-chat.md) queue too, but give the message back when you leave the chat; these keep it when you switch screens.
+
+- **Edit** puts a waiting message back in the field. **Remove** (the **x**) drops it together with its files.
+- **Stop** (Esc) stops the answer and puts every waiting message back in the field, in order, ahead of what you typed. A failed answer does the same, and nothing is sent.
+- With text in the field the round button is Send, so clear it to get **Stop**. In a spec review thread, and in a panel that Esc closes, a small **Stop** stands above the field.
+- While messages wait, you can't retry, regenerate, edit an older message or switch versions.
+
+After a restart, the waiting messages of a chat come back as one unsent draft. Their files are gone and quoted passages come back as plain text. Text already back in the field is not kept, and the connect and setup assistants keep nothing.
+
 ## Using it
 <!-- learn
 id: chat-composer-chips

@@ -6,7 +6,7 @@ Spec: `docs/superpowers/specs/2026-12-20-chat-reading-place-design.md`. Guide: [
 
 ## Where it is kept
 
-- `ChatReadingPlaceStore` holds the records of one scope in memory and writes them as one JSON value under one `UserDefaults` key, `chat.readingPlaces.<scope>`. The Mac's scope is its database path, the phone's the hub id.
+- `ChatReadingPlaceStore` holds the records of one scope in memory and writes them as one JSON value under one `UserDefaults` key, `chat.readingPlaces.<scope>`. The Mac's scope is its database's `savedStateScope` (path and creation time, [unified-chat.md](unified-chat.md)), the phone's the hub id.
 - A record is `ChatReadingPlaceRecord(item, hidden, newest, atEnd, savedAt)`: no message text, title or chat name. 200 records per scope; the one saved longest ago goes first. A value that does not decode counts as empty and is replaced at the next write.
 - The feed gets `ChatFeedContext.readingPlace` (`ChatReadingPlace`: key and store); nil is a feed with no memory. Keys: `chat:<conversation id>`, `context:<type>:<id>` (an embedded chat kept by its context), `session:<session id>`.
 - The Mac's "Remove everything" closes the store first, then removes the preference domains. The phone removes its hub's value with the hub (`DeviceSettings.removeChoices`, `AppRoot`).

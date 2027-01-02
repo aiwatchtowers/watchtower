@@ -77,6 +77,16 @@ package enum ConnectAssistantState: Equatable, Sendable {
     case confirm(ConnectAssistantConfirm)
     /// `accounts` is the service's connected-account count after the run.
     case done(accounts: Int, noun: ConnectAssistantAccountNoun)
+
+    /// The composer takes questions only while a run is under way: before
+    /// Start, after a failure (Retry starts the next) and while another
+    /// window holds the sign-in, a question would reach no run.
+    package var acceptsQuestions: Bool {
+        switch self {
+        case .empty, .browserMissing, .failed, .busy: false
+        case .thinking, .listening, .waiting, .secret, .confirm, .done: true
+        }
+    }
 }
 
 /// What one connected account of a service is called in the done line.

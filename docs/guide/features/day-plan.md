@@ -1,6 +1,6 @@
 # Day Plan
 
-The Day Plan turns your calendar, targets and briefing into a schedule for today: time blocks plus a short backlog for whatever fits if time allows. It is the top half of the **Your day** card in the [Inbox](inbox.md), above the briefing. It is for people whose day is more than a list of meetings.
+The Day Plan turns your calendar, targets and briefing into a schedule for today: time blocks plus a short backlog for whatever fits if time allows. It is on the **Morning brief** card in the [Inbox](inbox.md), under **What else happened**, above the full briefing. It is for people whose day is more than a list of meetings.
 
 ## Why use it
 
@@ -27,14 +27,14 @@ Every sync cycle after that, calendar events are synced into today's plan and co
 
 ### Find the plan
 
-In the Inbox, today's plan is on the **Morning brief** entry in the root, earlier days under **History** on its card; Home's **Day plan** link opens today's. The plan lists all-day events, then time blocks in time order ("09:00–09:30"), then the backlog, with "3/5" done in the **Plan** header.
+In the Inbox, open the **Morning brief** entry in the root and press **What else happened**: the plan is there, above the full brief. Earlier days are under **History** on the card. Home's **Day plan** link opens today's plan at once. The plan lists all-day events, then time blocks in time order ("09:00–09:30"), then the backlog, with "3/5" done in the **Plan** header.
 
 ### Work the plan
 
 <!-- learn
 id: dayplan-work
 title: Tick off today's plan
-text: Click an item's circle on today's **Your day** card to mark it done; the **Plan** header counts progress.
+text: Click an item's circle on today's plan to mark it done; the **Plan** header counts progress.
 area: planning
 level: basics
 kind: feature
@@ -100,6 +100,7 @@ Before today's brief and plan exist, today's card shows each one's status line.
 - **Off — Turn on.** Click **Turn on**, or **Turn On** on the **Morning brief** card.
 - **Preparing now / Within ~15 min / Today at 08:00.** It is on its way.
 - **Didn't work yet — retries automatically.** The last attempt failed. After three failures it waits until tomorrow.
+- **A plan but no brief.** An update [cleared the Inbox once](../troubleshooting/tab-is-empty.md#an-update-cleared-the-inbox-once) and took the briefs with it. Your plans stay, today's on its card and past ones under **History**. Press **Make today's brief**, or wait for tomorrow's.
 - **Plan missing though the hour passed.** The daemon may not have run (Mac off or asleep), or no connected account identifies you. Press **Make today's plan** on today's card, or **Make today's brief and plan** when it has neither.
 
 No plan today? See [No briefing or day plan today](../troubleshooting/no-briefing-or-day-plan.md).

@@ -369,6 +369,7 @@ var modelCommandFiles = map[string][][]string{
 	"digest.go":                    {{"digest", "generate"}, {"digest", "summary"}},
 	"ideas.go":                     {{"ideas", "mine"}},
 	"inbox.go":                     {{"inbox", "generate"}},
+	"inbox_setup_draft.go":         {{"inbox", "setup", "draft"}},
 	"jira.go":                      {{"jira", "boards", "analyze"}, {"jira", "fields", "discover"}, {"jira", "fields", "map"}},
 	"meeting.go":                   {{"meeting-prep"}},
 	"meeting_transcript.go":        {{"meeting-prep"}},

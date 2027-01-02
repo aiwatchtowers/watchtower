@@ -528,6 +528,35 @@ func TestDeleteWorkbenchDropsSessionDecisionDiscussChats(t *testing.T) {
 	assert.Equal(t, 1, n)
 }
 
+// TestDeleteWorkbenchDropsSpecReviewAndReviewerDrafts: the words still waiting
+// in a workbench's spec review threads and reviewer chats go with it, the
+// prefix matched exactly (workbench 1 never takes 10's).
+func TestDeleteWorkbenchDropsSpecReviewAndReviewerDrafts(t *testing.T) {
+	d := openTestDB(t)
+	pid := newTestWorkbench(t, d)
+	require.Equal(t, int64(1), pid, "10 starts with this id")
+	kept := []string{"review_reviewer.10:main.8", "spec_review_thread.10:5:ag:2.7"}
+	gone := []string{"review_reviewer.1:main.6", "review_reviewer.1:f3:main.9", "spec_review_thread.1:5:ag:2.5"}
+	for _, key := range append(gone, kept...) {
+		_, err := d.Exec(`INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, 'and B?', 1)`, key)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, d.DeleteWorkbench(pid))
+
+	rows, err := d.Query(`SELECT surface_key FROM chat_queued_drafts ORDER BY surface_key`)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	var keys []string
+	for rows.Next() {
+		var k string
+		require.NoError(t, rows.Scan(&k))
+		keys = append(keys, k)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, kept, keys)
+}
+
 // insertCodeQuestion plants a code question conversation with one owner
 // message, as the Desktop writes it.
 func insertCodeQuestion(t *testing.T, d *DB, contextID, question string) int64 {

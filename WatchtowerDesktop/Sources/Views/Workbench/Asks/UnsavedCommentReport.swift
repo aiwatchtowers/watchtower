@@ -30,8 +30,8 @@ private struct UnsavedCommentReport: ViewModifier {
 
 extension View {
     /// `text` is what the field holds for `askID`; `saved` the comment it was opened on, which is not unsaved while
-    /// unchanged. Spaces and line breaks alone are no text. A discussion's composer does not use this: its words stay
-    /// in `SpecReviewModel.threadDrafts` once it is gone, and are counted there.
+    /// unchanged. Spaces and line breaks alone are no text. A discussion's composer does not use this: its words
+    /// are in `SpecReviewModel.threadDrafts`, and are counted there while a screen of the ask is open.
     func reportsUnsavedComment(_ text: String, saved: String = "", askID: Int64, to asks: OwnerAsksViewModel) -> some View {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let holdsText = !text.isEmpty && text != saved.trimmingCharacters(in: .whitespacesAndNewlines)

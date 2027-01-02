@@ -28,25 +28,55 @@ package enum SpecReviewThreadQueries {
         return root ?? askID
     }
 
-    /// Every thread with a finished message along the review chain rooted
+    /// Every thread with a finished message or saved unsent ones (`chat_queued_drafts`) along the review chain rooted
     /// at `rootAskID` of `workbenchID`: its item key and its conversation's
     /// title, oldest first. A screen finds the threads on items a re-run
-    /// dropped this way, marked or not.
+    /// dropped this way, marked or not. `drafted` (conversation keys) are
+    /// listed without a message too: they hold words that were not sent.
+    /// `hasSavedQueue`: the thread has saved unsent ones.
     package static func chainThreads(
-        _ db: Database, workbenchID: Int64, rootAskID: Int64
-    ) throws -> [(itemKey: String, title: String)] {
+        _ db: Database, workbenchID: Int64, rootAskID: Int64, drafted: [String] = []
+    ) throws -> [(itemKey: String, title: String, hasSavedQueue: Bool)] {
         let prefix = SpecReviewThreadKey.contextID(workbenchID: workbenchID, rootAskID: rootAskID, itemKey: "")
         let rows = try Row.fetchAll(db, sql: """
-            SELECT c.context_id AS context_id, c.title AS title FROM chat_conversations c
+            SELECT c.context_id AS context_id, c.title AS title, q.surface_key IS NOT NULL AS has_saved_queue
+            FROM chat_conversations c
+            LEFT JOIN chat_queued_drafts q ON q.surface_key = c.context_type || '.' || c.context_id || '.' || c.id
             WHERE c.context_type = ? AND substr(c.context_id, 1, length(?)) = ?
-              AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.conversation_id = c.id
-                          AND m.role IN ('user', 'assistant') AND m.status = 'complete')
+              AND (c.context_id IN (\(databaseQuestionMarks(count: drafted.count)))
+                   OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.conversation_id = c.id
+                              AND m.role IN ('user', 'assistant') AND m.status = 'complete')
+                   OR q.surface_key IS NOT NULL)
             ORDER BY c.id
-            """, arguments: [SpecReviewThreadKey.contextType, prefix, prefix])
+            """, arguments: StatementArguments([SpecReviewThreadKey.contextType, prefix, prefix] + drafted))
         return rows.map { row in
             let contextID: String = row["context_id"]
-            return (String(contextID.dropFirst(prefix.count)), row["title"] ?? "")
+            return (String(contextID.dropFirst(prefix.count)), row["title"] ?? "", row["has_saved_queue"])
         }
+    }
+
+    /// Which of these reviews (by their first ask) are over: the last ask of
+    /// the chain is approved, or the ask is gone. An open ask, an answer that
+    /// is not an approval (changes asked for: a next round may follow) and a
+    /// withdrawn ask (the agent is told to file it again) keep a review going.
+    package static func endedReviews(_ db: Database, rootAskIDs: [Int64]) throws -> Set<Int64> {
+        guard !rootAskIDs.isEmpty else { return [] }
+        let going = try Int64.fetchSet(db, sql: """
+            WITH RECURSIVE chain(root, id, depth) AS (
+                SELECT id, id, 0 FROM owner_asks WHERE id IN (\(databaseQuestionMarks(count: rootAskIDs.count)))
+                UNION ALL
+                SELECT c.root, a.id, c.depth + 1 FROM owner_asks a
+                    JOIN chain c ON a.previous_ask_id = c.id
+                WHERE c.depth < ?
+            ), review AS (
+                SELECT c.root AS root, MAX(c.id) AS last, MAX(a.status = 'open') AS is_open
+                FROM chain c JOIN owner_asks a ON a.id = c.id GROUP BY c.root
+            )
+            SELECT r.root FROM review r JOIN owner_asks a ON a.id = r.last
+            WHERE r.is_open OR
+                CASE WHEN json_valid(a.answer) THEN COALESCE(json_extract(a.answer, '$.verdict'), '') ELSE '' END != 'approved'
+            """, arguments: StatementArguments(rootAskIDs + [Int64(chainMaxDepth)]))
+        return Set(rootAskIDs).subtracting(going)
     }
 
     /// The questions of these threads (conversation keys), oldest first.

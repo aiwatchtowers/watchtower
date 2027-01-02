@@ -23,6 +23,16 @@ How the Workbench tab is put together on the Mac: the panel and the switcher, th
 - A new folder under a protected location (`WorkbenchFolderPolicy`) asks first, because macOS will attribute Claude Code's file access there to Watchtower. An already bound folder opens without the warning.
 - When the CLI refuses the create because the folder was taken meanwhile, the app reloads and opens that workbench.
 
+### The first workbench is explained
+
+While the list was read and is empty (`explainsFirstWorkbench`, `WorkbenchesViewModel+FirstFolder.swift`), also after the last workbench was deleted, the tab draws `FirstWorkbenchView`.
+
+- **Choose Folder…** there is the only button that opens the Open Folder panel. `addWorkbench(from:openPanel:)` decides: `.openFolder` (list header, switcher) with no workbench gives `.explain`, everything else `.openPanel`. Terminals "in Folder…" keep their own panel.
+- A cancelled panel changes nothing; a failed create shows `errorMessage` on the explanation and not in the list too.
+- Remove is drawn only while the module's presence is `notSetUp` ([quiet-start.md](quiet-start.md)).
+- `AppState.turnOnWatchman` with no workbench adds the Watchman line (`explainsForWatchman`), dropped when the explanation leaves the screen or the tab is left.
+- Before the first read the tab draws nothing, after a failed one the reason with Try Again.
+
 ## Go to…
 
 - `GoToRanking` orders this workbench's sessions, then other workbenches and their sessions. It searches names and `#id` only, never files or targets.

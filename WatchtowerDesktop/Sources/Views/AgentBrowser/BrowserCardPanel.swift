@@ -19,8 +19,12 @@ enum BrowserCardPanel {
 }
 
 extension ChatViewModel {
-    /// Opens the panel beside the chat on screen.
+    /// Opens the panel beside the chat on screen; from help, in Chats.
     func openBrowserPanel(for action: AgentAction) {
+        if let onOpenInChats {
+            onOpenInChats(.browser(action))
+            return
+        }
         guard let id = BrowserCardPanel.chatID(of: action) else { return }
         browserPanels.model(for: .chat(id))?.open()
     }

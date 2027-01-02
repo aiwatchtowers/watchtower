@@ -55,12 +55,12 @@ There are two **Waiting for you** sections on purpose: this one counts asks, app
 - Opening an unread artifact or brief day sends `read` once. Mac-only buttons are drawn disabled and say so.
 - **Approvals** are the shared chat card, `AgentActionCard` (`InboxApprovalCard`, `InboxApprovalState`). Without the phone's permission grant Approve, Retry and Dismiss are on the Mac only, and Reject is live. Retry shows on a failed row that nothing replaced; Dismiss only on a session call whose outcome is unknown.
 - An artifact that carries a proposal decides `a<Approval.action_id>`, the proposal Go picked (`InboxApprovalModel.target`). An older tower sends none: then there are no buttons.
-- The brief ends with **History**: 30 days, of which the 7 newest open from their `inbox_brief_day` records (`HubTransport.briefDays`, read apart from the feed). A failed read keeps the days and is retried on the next feed read; an empty one deletes them.
+- The brief starts with the short brief ([inbox-short-brief.md](inbox-short-brief.md)). It ends with **History**: 30 days, of which the 7 newest open from their `inbox_brief_day` records (`HubTransport.briefDays`, read apart from the feed). A failed read keeps the days and is retried on the next feed read; an empty one deletes them.
 - **Tune** opens `InboxTuneSheet`. It shows only with the heartbeat's `capabilities.inbox_tune` and a grant that allows chat: [iphone-chat.md](iphone-chat.md).
 - States the tab can show: loading (no folder record yet), empty, older hub (no `inbox` capability), organization policy, and tower away with the queued and not-delivered lines.
 
 ## Limits and tests
 
 - The row screen draws only what the card's document carries.
-- `DemoSeed+Inbox.swift` publishes a sample Inbox. `make mobile-shots SHOTS_ONLY=inbox` renders one shot per mockup frame (`InboxTourFrames`, pinned by `DemoTourTests.testEveryInboxMockupFrameHasAShot`).
+- `DemoSeed+Inbox.swift` publishes a sample Inbox. `make mobile-shots SHOTS_ONLY=inbox` renders one shot per mockup frame and short brief state (`InboxTourFrames`, pinned by `DemoTourTests.testEveryInboxMockupFrameHasAShot`).
 - Tests: `HubTransportTests`, `InboxTabWiringTests`, `InboxListScreenTests`, `InboxOutboxWiringTests`, `InboxPhoneTextTests`, `InboxRootLayoutTests`, `RootTabTests`, `NowWiringTests`.

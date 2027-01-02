@@ -25,6 +25,7 @@ internal/chatengine/
 internal/agentloop/
 internal/memory/
 internal/inbox/
+internal/inboxsetup/
 internal/media/
 internal/kb/
 internal/reactioncmd/

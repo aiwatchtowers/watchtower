@@ -14,6 +14,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/freshstart"
 	"watchtower/internal/gmail"
 	"watchtower/internal/historybackfill"
 	"watchtower/internal/ideas"
@@ -237,7 +238,8 @@ func (d *Daemon) historyBackfillHooksDone() bool {
 // is done: the mention backfill and a people-card run over [floor, now]. The
 // runner calls it on every Step while that holds; the stamp file makes it
 // run-once, and is written only when both succeeded, so a failure is retried
-// on the next Step. Neither touches lastPeople nor the
+// on the next Step. The mention backfill leaves out the accounts whose history
+// was loaded before the Inbox was cleared. Neither touches lastPeople nor the
 // attempt budgets. The runner calls it under its budget ctx.
 //
 // While people.reduce stays on this Mac, the people run may fail at the local
@@ -282,18 +284,58 @@ func (d *Daemon) onSlackBackfillDone(ctx context.Context, floor time.Time) error
 	return nil
 }
 
+// loadedBeforeFreshStart lists the Slack accounts whose history stopped
+// loading, finished or turned off, before the Inbox was cleared: everything
+// in it is old, and its messages carry no storing time that would say so. An
+// account with no row, or one that stopped in the second of the clearing, is
+// not listed.
+func (d *Daemon) loadedBeforeFreshStart(ctx context.Context) ([]int64, error) {
+	rows, err := d.db.ListHistoryBackfills()
+	if err != nil {
+		return nil, err
+	}
+	fresh, err := freshstart.Load(ctx, d.db)
+	if err != nil {
+		return nil, fmt.Errorf("history backfill: %w", err)
+	}
+	var out []int64
+	for _, r := range rows {
+		if r.SourceKind != "slack" {
+			continue
+		}
+		var stopped time.Time
+		switch {
+		case r.Status == "done" && r.DoneAt != nil:
+			stopped = *r.DoneAt
+		case r.Status == "off":
+			stopped = r.UpdatedAt
+		default:
+			continue
+		}
+		if stopped.Unix() < fresh.T {
+			out = append(out, r.AccountID)
+		}
+	}
+	return out, nil
+}
+
 func (d *Daemon) backfillMentions(ctx context.Context, floor time.Time) error {
 	if !d.config.Inbox.Enabled || d.inboxPipe == nil {
 		return nil
 	}
 	mark := d.mentionsMark(floor) // before the run: an account may be added meanwhile
-	res, err := d.inboxPipe.BackfillMentions(ctx, floor, false)
+	old, err := d.loadedBeforeFreshStart(ctx)
 	if err != nil {
 		d.logger.Printf("history backfill: mention backfill: %v", err)
 		return err
 	}
-	d.logger.Printf("history backfill: mention backfill created %d item(s) from %d candidate(s)",
-		res.TotalCreated, res.TotalCandidates)
+	res, err := d.inboxPipe.BackfillMentions(ctx, floor, false, old...)
+	if err != nil {
+		d.logger.Printf("history backfill: mention backfill: %v", err)
+		return err
+	}
+	d.logger.Printf("history backfill: mention backfill created %d item(s) from %d candidate(s), %d stored before the Inbox was cleared",
+		res.TotalCreated, res.TotalCandidates, res.TotalStored)
 	d.mentionsBackfilled = mark
 	return nil
 }

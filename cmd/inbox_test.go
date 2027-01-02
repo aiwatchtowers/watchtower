@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -588,4 +589,80 @@ func TestInbox09_GenerateHoldsWatermark(t *testing.T) {
 	wm, err := database.GetInboxLastProcessedTS()
 	require.NoError(t, err)
 	assert.Equal(t, 1000.0, wm, "a manual run never moves the watermark")
+}
+
+// watchtower inbox lists the items a rule folds, marked in text and JSON; its
+// header counts them apart from what waits.
+func TestInboxCommand_MarksFolded(t *testing.T) {
+	cleanup := setupInboxTestEnv(t)
+	defer cleanup()
+	seedInboxItem(t, "mention", "high", "Plain item")
+	seedInboxItem(t, "dm", "medium", "Folded item")
+	database, err := openDBFromConfig()
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE inbox_items SET rule_action = 'fold' WHERE snippet = 'Folded item'`)
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
+
+	run := func(asJSON bool) string {
+		buf := new(bytes.Buffer)
+		inboxCmd.SetOut(buf)
+		inboxFlagPriority, inboxFlagType, inboxFlagAll, inboxFlagJSON = "", "", false, asJSON
+		defer func() { inboxFlagJSON = false }()
+		require.NoError(t, inboxCmd.RunE(inboxCmd, nil))
+		return buf.String()
+	}
+	assert.Regexp(t, `Folded item +\(folded\)`, run(false))
+	assert.Equal(t, 1, strings.Count(run(false), "(folded)"))
+	assert.Contains(t, run(false), "Inbox (1 pending, 1 unread, 1 folded)\n")
+	var items []struct {
+		Snippet string
+		Folded  bool
+	}
+	require.NoError(t, json.Unmarshal([]byte(run(true)), &items))
+	require.Len(t, items, 2)
+	for _, it := range items {
+		assert.Equal(t, it.Snippet == "Folded item", it.Folded, it.Snippet)
+	}
+}
+
+// TestBackfillMentions_JSONNamesStoredBeforeClear: mentions stored before the
+// Inbox was cleared are counted in the command's one line of JSON, per
+// account and in total, and the candidates stay the sum of the other counts.
+func TestBackfillMentions_JSONNamesStoredBeforeClear(t *testing.T) {
+	cleanup := seedBackfillMentionsFixture(t) // one mention with no storing time, 15 days old
+	defer cleanup()
+	resetInboxBackfillMentionsFlags()
+	defer resetInboxBackfillMentionsFlags()
+
+	database, err := openDBFromConfig()
+	require.NoError(t, err)
+	now := time.Now().Unix()
+	loaded := now - 14*24*3600
+	require.NoError(t, database.UpsertMessage(db.Message{ChannelID: "1:C1", TS: fmt.Sprintf("%d.000000", loaded), UserID: "1:U_OTHER",
+		Text: "Hey <@U_ME> loaded history", SyncedAt: float64(loaded)}))
+	_, err = database.Exec(`UPDATE inbox_setup SET fresh_start_at = ?`, now-3600)
+	require.NoError(t, err)
+	database.Close()
+
+	inboxBackfillMentionsFlagSince = time.Now().Add(-20 * 24 * time.Hour).Format("2006-01-02")
+	buf := new(bytes.Buffer)
+	inboxBackfillMentionsCmd.SetOut(buf)
+	require.NoError(t, inboxBackfillMentionsCmd.RunE(inboxBackfillMentionsCmd, nil))
+
+	assert.Equal(t, 1, strings.Count(buf.String(), "\n"), "one line")
+	var out struct {
+		Total    map[string]any   `json:"-"`
+		Accounts []map[string]any `json:"accounts"`
+	}
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &out))
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &out.Total))
+	assert.EqualValues(t, 1, out.Total["total_stored_before_clear"])
+	assert.EqualValues(t, 1, out.Total["total_created"])
+	assert.EqualValues(t, 2, out.Total["total_candidates"])
+	require.Len(t, out.Accounts, 1)
+	a := out.Accounts[0]
+	assert.EqualValues(t, 1, a["stored_before_clear"])
+	assert.Equal(t, a["candidates_found"], a["stored_before_clear"].(float64)+a["created"].(float64)+
+		a["already_answered"].(float64)+a["empty_snippet"].(float64)+a["create_errors"].(float64))
 }

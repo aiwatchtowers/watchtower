@@ -82,7 +82,7 @@ No fetch moves a cursor, a heartbeat or an account's auth state.
 
 When every Slack row is `done` or `off` and one is `done`, `onSlackBackfillDone` runs once, inside the budget:
 
-1. `inbox.Pipeline.BackfillMentions` from the lowest floor, when the inbox is on. The normal rules then archive the old ones.
+1. `inbox.Pipeline.BackfillMentions` from the lowest floor, when the inbox is on. The normal rules then archive the old ones. After the one-time clearing of the Inbox ([inbox-clearing.md](inbox-clearing.md)) an account whose `slack` row stopped before that moment (`done_at` of a `done` row, `updated_at` of an `off` one) is left out: everything in its history is old, and loaded messages carry no storing time that would say so (`loadedBeforeFreshStart`). When that cannot be read, no stamp is written and the next Step tries again.
 2. People cards from that floor to now, when people and digests are on (run `people-backfill`). The schedule and attempts of the normal people phase do not change.
 
 When both worked it writes `<workspace>/history_backfill_hooks_done.txt`. Until then each cycle tries again.

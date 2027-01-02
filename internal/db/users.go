@@ -116,8 +116,10 @@ func (db *DB) FindUsersByExactName(query string, limit int) ([]User, error) {
 }
 
 // GetUserByID returns a user by their Slack ID.
-func (db *DB) GetUserByID(id string) (*User, error) {
-	row := db.QueryRow(`
+func (db *DB) GetUserByID(id string) (*User, error) { return getUserByID(db, id) }
+
+func getUserByID(q ownerQuerier, id string) (*User, error) {
+	row := q.QueryRow(`
 		SELECT id, name, display_name, real_name, email, is_bot, is_deleted, is_stub, profile_json, updated_at
 		FROM users WHERE id = ?`, id)
 	return scanUser(row)

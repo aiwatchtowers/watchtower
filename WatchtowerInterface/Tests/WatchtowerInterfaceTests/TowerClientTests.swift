@@ -412,6 +412,30 @@ final class TowerClientTests: XCTestCase {
         XCTAssertEqual(fake.calls(.inboxFeed).count, 1, "and is never re-issued as the screen's read")
     }
 
+    func testReadAsideResultKeepsTheReason() async {
+        fake.setDown(true)
+        let client = makeClient()
+        let read = Task { () -> Result<Feed, TowerFailure> in
+            await client.readAsideResult(.inboxFeed, params: FeedRequest(limit: 1))
+        }
+        await fake.waitFor(.towerHello, count: 1)
+        await clock.waitForSleeper(at: .milliseconds(200))
+        await runToFailure(from: .zero, hellos: 1)
+        let down = await read.value
+        XCTAssertEqual(down, .failure(TowerFailure(kind: .down, sentence: TowerText.daemonDown)))
+    }
+
+    func testReadAsideResultKeepsGosSentenceAndLeavesTheStateAlone() async {
+        fake.respond(.inboxFeed) {
+            Response(id: $0.id, status: .refused, refusal: Refusal(code: .unsupported, sentence: "Not on this Mac."))
+        }
+        let client = makeClient()
+        let refused: Result<Feed, TowerFailure> = await client.readAsideResult(.inboxFeed, params: FeedRequest(limit: 1))
+        XCTAssertEqual(refused, .failure(TowerFailure(kind: .refused, sentence: "Not on this Mac.")))
+        let state = await client.screenState
+        XCTAssertEqual(state, .idle, "a read beside the screen moves no screen state")
+    }
+
     func testHelloAnswerIsNilFromAnotherVersionOrADownTower() async {
         fake.helloVersion("0000000000000000")
         let other = await makeClient().helloAnswer()

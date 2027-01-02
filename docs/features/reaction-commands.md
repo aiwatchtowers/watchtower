@@ -47,7 +47,7 @@ The same poll publishes a content-free `slack.reaction_added` event when a runna
 ## In the Inbox
 
 - Proposals and due reminders are part of the Inbox feed; how the Inbox builds and shows them is in [inbox-core.md](inbox-core.md) and [inbox-folders.md](inbox-folders.md). No card is made from passive activity (STRIP-01), the Inbox stores nothing of its own (STRIP-02), and every decision goes through the registry (STRIP-03).
-- **Cheat sheet** (`ReactionCheatSheetView`, rows from `ReactionDictionaryViewModel.cheatSheetRows`, disabled mappings left out): a page of the Inbox's reading pane. It is help, never a card. With the feature off it offers to turn it on; with it on it shows the last check. **Edit reaction commands in Automations…** opens the built-in's card.
+- **Cheat sheet** (`ReactionCheatSheetView`, rows from `ReactionDictionaryViewModel.cheatSheetRows`, disabled mappings left out): a page of the Inbox's reading pane. It is help, never a card. It opens from "Which reactions are commands?" in the menu's **?** card ([in-app-help-question.md](in-app-help-question.md)), and is inline in an empty Inbox. With the feature off it offers to turn it on; with it on it shows the last check. **Edit reaction commands in Automations…** opens the built-in's card.
 - Tool ids get their human names in one place, `ReactionToolCatalog` (WatchtowerCore).
 - **Links:** an applied action opens what it made (`AgentAction.destination`, applied rows only, from `result_json`); a reaction's card and a reminder link to the Slack message (`SlackMessageRef` splits `<channel_id>@<ts>` on the last `@`). Code: `WatchtowerChat/Sources/ChatWire/Actions/AgentActionDestination.swift`.
 

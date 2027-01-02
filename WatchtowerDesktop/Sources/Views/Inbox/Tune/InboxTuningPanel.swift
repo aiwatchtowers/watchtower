@@ -38,6 +38,10 @@ struct InboxTuningPanel: View {
     var onOpenSettings: () -> Void = {}
     var sharedCardHooks = SharedCardHooks()
     var catalog: AIModelCatalog = .shared
+    /// The Inbox's setup, for its row under the title; nil draws none.
+    var setup: InboxSetupViewModel?
+    /// The row's Edit or Set Up.
+    var onOpenSetup: () -> Void = {}
     /// The artifact a reply's card opened, in the embedded chats' sheet.
     @State private var artifact: ChatArtifactContent?
     @State private var isInSight = true
@@ -53,6 +57,7 @@ struct InboxTuningPanel: View {
                                 recent: chat.recent, conversationID: chat.conversationID,
                                 onSwitch: { chat.switchTo($0) }, onNew: { Task { await chat.startNew() } },
                                 onClose: onClose, leading: listToggle)
+            if let setup { InboxTuneSetupRow(model: setup, onOpen: onOpenSetup) }
             Divider()
             ChatUI.ChatFeedView(messages: feed.messages, context: feedContext, reader: engine.readerSignals)
                 .feedInSight($isInSight)
@@ -123,7 +128,7 @@ struct InboxTuningPanel: View {
     @ViewBuilder private var header: some View {
         if isEmpty {
             InboxTuningEmptyState(figures: chat.figures.map(InboxTuningTexts.figures),
-                                  starters: toolsState == .on ? chat.figures.map(InboxTuningTexts.starters) ?? [] : []) {
+                                  starters: toolsState == .on && engine.waiting.isEmpty ? chat.figures.map(InboxTuningTexts.starters) ?? [] : []) {
                 chat.send(starter: $0)
             }
             if toolsState == .off { noToolsCard }
@@ -254,14 +259,67 @@ struct InboxTuningPanelHost: View {
     var onOpenSaveDraft: (SaveAutomationCardModel) -> Void = { _ in }
     var onOpenSettings: () -> Void = {}
     var sharedCardHooks = InboxTuningPanel.SharedCardHooks()
+    /// The Inbox's setup (spec 2026-12-30-inbox-setup-mac, C102): its row in
+    /// the panel, and its screens in the chat's place. Nil draws neither.
+    var setup: InboxSetupViewModel?
+    var isSetupOpen: Binding<Bool> = .constant(false)
+    /// Looks Right went through.
+    var onSetupSaved: () -> Void = {}
     @State var loader = InboxTuningPanelLoader()
 
     var body: some View {
+        // The chat's model lives in `loader`, so it stays behind the setup.
+        VStack(spacing: 0) {
+            if let setup, isSetupOpen.wrappedValue {
+                InboxTuneSetupPane(model: setup, onBack: { isSetupOpen.wrappedValue = false }, onClose: onClose,
+                                   onSaved: setupSaved)
+            } else {
+                // One reading of the setup, however the chat's opening goes.
+                VStack(spacing: 0) { chatPanel }
+                    .task(id: setup.map(ObjectIdentifier.init)) { await setup?.load() }
+            }
+        }
+        .task(id: loader.attempt) { await loader.load(folderID: folderID, makeChat: makeChat) }
+        .onDisappear { loader.close() }
+        .onExitCommand(perform: onClose)
+    }
+
+    /// Opened in the turn that begins the reading: a line told before does not
+    /// flash up as if it were new. The chat's field goes with the chat, so what
+    /// is still being composed or dictated there is written first.
+    private func openSetup() {
+        guard let setup else { return }
+        ComposedText.commit()
+        Task {
+            isSetupOpen.wrappedValue = true
+            await setup.openEdit()
+        }
+    }
+
+    private func setupSaved() {
+        isSetupOpen.wrappedValue = false
+        onSetupSaved()
+    }
+
+    @ViewBuilder private var chatPanel: some View {
+        if let chat = loader.chat {
+            InboxTuningPanel(chat: chat, vm: vm, onClose: onClose, onOpenSaveDraft: onOpenSaveDraft,
+                             onOpenSettings: onOpenSettings, sharedCardHooks: sharedCardHooks, setup: setup,
+                             onOpenSetup: openSetup)
+        } else {
+            // The setup does not depend on the chat.
+            if let setup {
+                InboxTuneSetupRow(model: setup, onOpen: openSetup).padding(.top, Spacing.regular)
+                Divider()
+            }
+            noChat
+        }
+    }
+
+    /// The chat is being made, or why it could not be.
+    private var noChat: some View {
         Group {
-            if let chat = loader.chat {
-                InboxTuningPanel(chat: chat, vm: vm, onClose: onClose, onOpenSaveDraft: onOpenSaveDraft,
-                                 onOpenSettings: onOpenSettings, sharedCardHooks: sharedCardHooks)
-            } else if let error = loader.error {
+            if let error = loader.error {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.caption)
@@ -281,8 +339,5 @@ struct InboxTuningPanelHost: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: loader.attempt) { await loader.load(folderID: folderID, makeChat: makeChat) }
-        .onDisappear { loader.close() }
-        .onExitCommand(perform: onClose)
     }
 }

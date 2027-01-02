@@ -3,5 +3,6 @@
   "limit": 300,
   "clip": true,
   "tz": "Europe/Berlin",
-  "history_before": "2026-10-17"
+  "history_before": "2026-10-17",
+  "folded_limit": 400
 }

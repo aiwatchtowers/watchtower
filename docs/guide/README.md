@@ -46,12 +46,12 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 ## Focus
 
 - [Home](features/home.md) — what waits on you, new and older, beside your day and week, your agents, cards to learn from, and setup progress
-- [The menu on the left](features/menu.md) — every tab, what its badges count, and how to fold or hide what you don't use
+- [The menu on the left](features/menu.md) — every tab, what its badges count, how to fold or hide what you don't use, and the **?** that answers questions about the tab you are on
 - [Catch Up](features/catch-up.md) — a recap of a stretch of time you were away: what happened and what needs you
-- [Briefings](features/briefings.md) — one morning read of your attention items, day, channels and people, on the Inbox's Your day card
-- [Day Plan](features/day-plan.md) — today as time blocks plus a backlog on the Inbox's Your day card, with calendar conflicts flagged
+- [Briefings](features/briefings.md) — one morning read of your attention items, day, channels and people, on the Inbox's Morning brief card: three things that are yours first
+- [Day Plan](features/day-plan.md) — today as time blocks plus a backlog on the Inbox's Morning brief card, under What else happened, with calendar conflicts flagged
 - [Inbox](features/inbox.md) — what waits on you first, a card for each row, folders you arrange, Needs approval, Waiting for me with Reply, your day, tracks and ideas, plus Slack reaction commands
-- [Tune the Inbox](features/inbox-tune.md) — a chat beside the Inbox, on the Mac and the iPhone, that proposes folder moves and recipe edits so fewer cards you never open land there
+- [Tune the Inbox](features/inbox-tune.md) — say what matters to you at work; and a chat, on the Mac and the iPhone, that proposes folder moves and recipe edits
 - [Ideas & Decisions](features/ideas-and-decisions.md) — proposals mined from chats, mail, Jira and meetings, for you to triage in the Inbox
 - [Mail](features/mail.md) — what Gmail, Outlook and IMAP mail feeds into Catch Up, briefings, meeting prep and Ideas
 

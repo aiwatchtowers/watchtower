@@ -229,13 +229,13 @@ struct InboxReadingPane<DayCard: View, TrackCard: View, IdeaCard: View>: View {
                 }
                 InboxCardButtons(card: card, navScreens: navScreens, isWriting: isWriting, onCommand: onCommand,
                                  onDone: onDone, onDismiss: onDismiss, workbenches: workbenches, targets: targets,
-                                 showsDoneDismiss: !inApprovals)
+                                 showsDoneDismiss: !inApprovals && !card.isUnwritten)
                     .padding(.top, Spacing.small)
             case let .artifact(result, cardActions):
                 InboxArtifactCard(card: card, result: result, cardActions: cardActions, people: artifactPeople,
                                   navScreens: navScreens, isWriting: isWriting, onCommand: onCommand,
                                   onDone: onDone, onDismiss: onDismiss, workbenches: workbenches, targets: targets,
-                                  showsDoneDismiss: !inApprovals, refHooks: rowHooks)
+                                  showsDoneDismiss: !inApprovals && !card.isUnwritten, refHooks: rowHooks)
             }
         }
     }

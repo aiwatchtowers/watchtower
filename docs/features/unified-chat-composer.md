@@ -21,7 +21,7 @@ The input side of the shared chat UI on the Mac and the iPhone, and the actions 
 
 ## Send while the assistant answers
 
-The engine takes one turn per conversation (`busy` for a second), so the queue is the client's, in `ChatComposerModel`, in memory only.
+The engine takes one turn per conversation (`busy` for a second), so the queue is the client's, in `ChatComposerModel`, in memory only. The Mac's embedded chats have a queue of their own in `EmbeddedChatEngine`, with the same list and button rule but different rules after that (unsent texts are saved, leaving the chat keeps the queue): [embedded-chat.md](embedded-chat.md), "Sending while a turn runs".
 
 - While a turn runs (`ChatConversationModel.isTurnRunning`: the lease, whoever started it), `send()` snapshots the field (text, quotes, attachments, live mentions, skill, routing, the ⌘/ panel's screen context) into `queued` and clears it. An edit does not queue: it waits for the turn (`queuesSend`).
 - With `sendWhileStreaming` the round button is Send with something in the field and Stop only with an empty one. `QueuedMessagesView` lists the queue above the field (three rows show, more scroll), each row with **Edit**, which pulls it back, and remove. The caption is "Queued · sends when the answer ends", or "… when Watchtower is back" while the chat is out of reach.
@@ -55,6 +55,14 @@ The engine takes one turn per conversation (`busy` for a second), so the queue i
 - Queueing freezes the pills into the row (`ChatShellFileHooks`, the frozen sets in `ChatDraftStore`) and clears them. The queued turn names its set (`ChatTurnDraft.frozenFilesKey`, "" for none), so `RelayChatClient` uploads only those.
 - A returned row puts its files back ahead of the staged ones; they count as content (`ChatComposerDraft.hasShellFiles`), so a message of files only keeps its key. A removed row discards them, an applied turn forgets them.
 - `ChatTurnDraft.queued` marks every queued head, with or without files; never infer it from the frozen key. A queued turn never settles the kept draft, since its text left the field when it was queued. While it is on its way `inFlightKey` names it, so the screen that queued it owns it (`ChatsCenter.hasLiveComposer`).
+
+### A question from outside the field
+
+The **?** card's question ([in-app-help-question.md](in-app-help-question.md), the Mac only) goes through `ask`, as a message of its own, and leaves the field as it is. It uses the same queue, and queues in three more cases, where it is not known yet whether a turn runs: a send of this composer is on its way, the feed does not show the turn this composer just started (`awaitsStartedReply`), or the chat's feed is not read yet.
+
+- Such an early queue (`formsEarly`) learns which reply it waits for once the send is answered and the feed is read (`knowsAwaited`): this composer's own newest turn (`ownStart`, fed by a Send, a queued message, a card's answer and the artifact comments), else the running reply.
+- If the send ahead does not go, or the chat goes out of reach before its feed was read, the early queue goes back to the field, after what is there (`returnEarlyQueue`), and nothing is sent later by itself.
+- An ordinary Send never queues early.
 
 ### Limits of the queue
 

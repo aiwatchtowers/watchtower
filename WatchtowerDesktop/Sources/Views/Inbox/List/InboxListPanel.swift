@@ -7,7 +7,9 @@ import WatchtowerInterface
 /// "Waiting for you (N)" as the ask stack (the selected row with its
 /// buttons) with, under All, its rows older than 7 days folded at its end
 /// ("▸ Older than 7 days · M", Home switches §8), Today as session rows,
-/// and Earlier folded ("Earlier ▸ N").
+/// Earlier folded ("Earlier ▸ N"), and last, under All, what the owner's
+/// rules fold ("▸ Folded by your rules · N", quiet start spec §1.4) and the
+/// line for the modules that are not set up (`InboxNotSetUpLine`, §2.4).
 /// Groups, counts and rows are `InboxListModel`'s (Go's); nothing here
 /// re-derives them. A click selects a row and marks its card read; the
 /// automatic selection (`ActionStripViewModel.autoSelect`) never does.
@@ -15,8 +17,6 @@ struct InboxListPanel: View {
     let vm: ActionStripViewModel
     /// The moment the rows' times are told from; nil is now (design shots fix it).
     var now: Date?
-    var showsCheatSheetButton = true
-    var onCheatSheet: () -> Void = {}
     var onNewAutomation: () -> Void = {}
     var onOpenAux: (InboxAuxPane) -> Void = { _ in }
     var onCardAction: (InboxCardCommand) -> Void = { _ in }
@@ -27,57 +27,83 @@ struct InboxListPanel: View {
     /// Needs approval's ⋯ (Edit the Look…, Turn Off/On, Run History); nil
     /// (tests, shots) draws none.
     var artifactMenu: InboxArtifactMenuModel?
+    /// "Not set up" is open from the start (design shots).
+    var showsNotSetUp = false
+    /// Its modules, for the "Not set up" line; nil (tests) draws none.
+    @Environment(AppState.self) private var appState: AppState?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             InboxListSwitcher(
-                vm: vm, showsCheatSheetButton: showsCheatSheetButton, onCheatSheet: onCheatSheet,
-                onNewAutomation: onNewAutomation, onOpenAux: onOpenAux)
+                vm: vm, onNewAutomation: onNewAutomation, onOpenAux: onOpenAux)
             if vm.listFilter == .needsApproval, let artifactMenu {
                 InboxApprovalsMenuLine(menu: artifactMenu, isEnabled: vm.folderMenu.approvalsEnabled)
             }
             ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Spacing.tight) {
-                        if vm.listFilter == .needsApproval, let note = vm.approvalsNoteContent {
-                            NeedsApprovalNote(content: note, onPress: onApprovalsNote)
-                                .padding(.horizontal, Spacing.regular)
-                        }
-                        let model = vm.listModel
-                        ForEach(model?.groups ?? [], id: \.group) { group in
-                            groupView(group)
-                        }
-                        if model?.groups.isEmpty ?? true, vm.towerFeed != nil {
-                            Text("Nothing here")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, Spacing.wide)
-                                .accessibilityIdentifier("inbox.emptyList")
-                        }
+                GeometryReader { viewport in
+                    ScrollView {
+                        rows(proxy, viewport: viewport.size)
                     }
-                    .padding(.bottom, Spacing.regular)
-                }
-                // A route's row (Earlier unfolded for it) comes into view,
-                // and the selected row when the list appears.
-                .onChange(of: vm.selectedEntryID) { _, id in
-                    guard let id else { return }
-                    withAnimation(Motion.panel) { proxy.scrollTo(id) }
-                }
-                // The Older fold opened for the selected row (a read aged it
-                // past 7 days): the row comes into view. The owner's own open
-                // of the fold leaves the list where it is.
-                .onChange(of: vm.olderScrollRequests) { _, _ in
-                    guard let id = vm.selectedEntryID else { return }
-                    withAnimation(Motion.panel) { proxy.scrollTo(id) }
-                }
-                .onAppear {
-                    if let id = vm.selectedEntryID { proxy.scrollTo(id) }
+                    // A route's row (Earlier unfolded for it) comes into view,
+                    // and the selected row when the list appears.
+                    .onChange(of: vm.selectedEntryID) { _, id in
+                        guard let id else { return }
+                        withAnimation(Motion.panel) { proxy.scrollTo(id) }
+                    }
+                    // The Older fold opened for the selected row (a read aged it
+                    // past 7 days): the row comes into view. The owner's own open
+                    // of the fold leaves the list where it is.
+                    .onChange(of: vm.olderScrollRequests) { _, _ in
+                        guard let id = vm.selectedEntryID else { return }
+                        withAnimation(Motion.panel) { proxy.scrollTo(id) }
+                    }
+                    .onAppear {
+                        if let id = vm.selectedEntryID { proxy.scrollTo(id) }
+                    }
                 }
             }
         }
         .onAppear { vm.autoSelect() }
         .accessibilityIdentifier("inbox.listPanel")
+    }
+
+    private static let notSetUpID = "inbox.notSetUp"
+
+    /// The list, at least as high as the panel, so that the last line stands
+    /// at its bottom while the list is short.
+    private func rows(_ proxy: ScrollViewProxy, viewport: CGSize) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            if vm.listFilter == .needsApproval, let note = vm.approvalsNoteContent {
+                NeedsApprovalNote(content: note, onPress: onApprovalsNote)
+                    .padding(.horizontal, Spacing.regular)
+            }
+            let model = vm.listModel
+            ForEach(model?.groups ?? [], id: \.group) { group in
+                groupView(group)
+            }
+            if let folded = model?.folded {
+                foldedGroup(folded)
+            }
+            if model?.groups.isEmpty ?? true, model?.folded == nil, vm.towerFeed != nil {
+                Text("Nothing here")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, Spacing.wide)
+                    .accessibilityIdentifier("inbox.emptyList")
+            }
+            if vm.listFilter == .all, let store = appState?.modules {
+                Spacer(minLength: 0)
+                InboxNotSetUpLine(
+                    store: store, setupState: vm.towerFeed?.setup, panelWidth: viewport.width, isUnfolded: showsNotSetUp
+                ) {
+                    withAnimation(Motion.panel) { proxy.scrollTo(Self.notSetUpID, anchor: .bottom) }
+                }
+                .id(Self.notSetUpID)
+            }
+        }
+        .padding(.bottom, Spacing.regular)
+        .frame(minHeight: viewport.height, alignment: .top)
     }
 
     @ViewBuilder
@@ -97,7 +123,7 @@ struct InboxListPanel: View {
             .padding(.horizontal, Spacing.medium)
             .padding(.top, Spacing.regular)
             if vm.showsEarlier {
-                sessionRows(group)
+                sessionRows(group.entries)
             }
         default:
             HStack {
@@ -109,7 +135,7 @@ struct InboxListPanel: View {
                     .monospacedDigit()
                     .padding(.trailing, Spacing.medium)
             }
-            sessionRows(group)
+            sessionRows(group.entries)
         }
     }
 
@@ -146,13 +172,7 @@ struct InboxListPanel: View {
     /// drawn and pressed like the others (no thread cap).
     @ViewBuilder
     private func olderFold(_ fold: InboxOlderFold) -> some View {
-        Button { vm.toggleOlderFold() } label: {
-            HStack(spacing: Spacing.small) {
-                Text(fold.isOpen ? "▾" : "▸").font(.caption2)
-                Text("Older than 7 days · \(fold.count)").font(.caption)
-            }
-        }
-        .buttonStyle(.kitQuiet)
+        foldLine("Older than 7 days · \(fold.count)", isOpen: fold.isOpen) { vm.toggleOlderFold() }
         .help(fold.isOpen ? "Hide the rows older than 7 days" : "Show the rows older than 7 days")
         .padding(.leading, PanelAskRow<EmptyView, EmptyView, EmptyModifier>.actionsIndent + Spacing.small)
         .padding(.top, Spacing.small)
@@ -162,6 +182,38 @@ struct InboxListPanel: View {
                 waitingRow(entry)
             }
         }
+    }
+
+    /// "▸ Folded by your rules · N", the last thing in the list; open, its
+    /// rows as session rows with their rule's label, then **Show 200 More**
+    /// while the feed carries only the newest of them.
+    @ViewBuilder
+    private func foldedGroup(_ folded: InboxFoldedGroup) -> some View {
+        foldLine(folded.label, isOpen: vm.foldedOpen) { vm.toggleFolded() }
+            .padding(.horizontal, Spacing.medium)
+            .padding(.top, Spacing.regular)
+            .accessibilityIdentifier("inbox.folded")
+        if vm.foldedOpen {
+            sessionRows(folded.entries)
+            if folded.more > 0 {
+                Button("Show 200 More") { vm.showMoreFolded() }
+                    .buttonStyle(.kitQuiet)
+                    .font(.caption)
+                    .padding(.horizontal, Spacing.medium)
+                    .padding(.top, Spacing.small)
+                    .accessibilityIdentifier("inbox.folded.more")
+            }
+        }
+    }
+
+    private func foldLine(_ title: String, isOpen: Bool, toggle: @escaping () -> Void) -> some View {
+        Button(action: toggle) {
+            HStack(spacing: Spacing.small) {
+                Text(isOpen ? "▾" : "▸").font(.caption2)
+                Text(title).font(.caption)
+            }
+        }
+        .buttonStyle(.kitQuiet)
     }
 
     @ViewBuilder
@@ -182,10 +234,15 @@ struct InboxListPanel: View {
         .padding(.leading, PanelAskRow<EmptyView, EmptyView, EmptyModifier>.actionsIndent + Spacing.small)
     }
 
-    private func sessionRows(_ group: InboxListGroup) -> some View {
-        ForEach(group.entries) { entry in
+    private func sessionRows(_ entries: [InboxListEntry]) -> some View {
+        ForEach(entries) { entry in
             InboxSessionRow(vm: vm, entry: entry, isSelected: vm.selectedEntryID == entry.id) { select(entry) }
                 .id(entry.id)
+            if entry.refKey != nil {
+                InboxRowFailure(vm: vm, entryID: entry.id)
+                    .controlSize(.small)
+                    .padding(.horizontal, Spacing.medium)
+            }
         }
     }
 

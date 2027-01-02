@@ -363,6 +363,29 @@ final class ChatPanelModelTests: XCTestCase {
         XCTAssertEqual(panel.visibleRowIDs, [10, 1, 2, 3])
     }
 
+    /// The level is a project's id, so it belongs to one database: Start fresh's new one, and one with no scope, start
+    /// at All chats.
+    func testTheLevelIsRememberedForItsDatabaseOnly() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        func open(_ scope: String?) -> ChatPanelModel {
+            ChatPanelModel(list: ChatListModel(client: RecordingChatClient()), workspace: scope, defaults: defaults)
+        }
+        let old = open("/tmp/a.db@1")
+        old.selectLevel(.project(1))
+        old.olderExpanded = true
+        XCTAssertEqual(open("/tmp/a.db@1").level, .project(1))
+        XCTAssertTrue(open("/tmp/a.db@1").olderExpanded)
+        XCTAssertEqual(open("/tmp/a.db@2").level, .all)
+
+        let before = Set(defaults.dictionaryRepresentation().keys)
+        let unscoped = open(nil)
+        unscoped.selectLevel(.project(1))
+        unscoped.olderExpanded = true
+        XCTAssertEqual(unscoped.level, .project(1), "works for this open")
+        XCTAssertEqual(Set(defaults.dictionaryRepresentation().keys), before, "nothing is written")
+        XCTAssertEqual(open(nil).level, .all)
+    }
+
     /// The pointer rested over the panel before the first list came: the list shows, and the next move freezes it.
     func testAListThatWasNotThereIsNotFrozenEmpty() {
         panel = ChatPanelModel(list: ChatListModel(client: RecordingChatClient()), workspace: "/tmp/acme.db",

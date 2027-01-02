@@ -23,7 +23,8 @@ final class TrackEventQueriesTests: XCTestCase {
                     proposed_action TEXT NOT NULL DEFAULT '',
                     action_status TEXT NOT NULL DEFAULT 'none',
                     read_at TEXT,
-                    created_at TEXT NOT NULL DEFAULT ''
+                    created_at TEXT NOT NULL DEFAULT '',
+                    source_permalink TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE inbox_items (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -67,9 +68,31 @@ final class TrackEventQueriesTests: XCTestCase {
         let dbQueue = try makeDB()
         try dbQueue.write { db in
             try db.execute(sql: "INSERT INTO inbox_items (id, permalink) VALUES (3, 'https://slack/x')")
-            XCTAssertEqual(try TrackEventQueries.sourcePermalink(db, sourceType: "inbox", sourceId: "3"),
+            XCTAssertEqual(try TrackEventQueries.sourcePermalink(db, eventID: 1, sourceType: "inbox", sourceId: "3"),
                            "https://slack/x")
-            XCTAssertNil(try TrackEventQueries.sourcePermalink(db, sourceType: "digest", sourceId: "1"))
+            XCTAssertNil(try TrackEventQueries.sourcePermalink(db, eventID: 1, sourceType: "digest", sourceId: "1"))
+        }
+    }
+
+    /// The Inbox was cleared: the event's item is gone and its link is the
+    /// one kept on the event. While the item is there, its link wins.
+    func testOldTrackEventKeepsItsSlackLink() throws {
+        let dbQueue = try makeDB()
+        try dbQueue.write { db in
+            try db.execute(sql: """
+                INSERT INTO track_events (id, track_id, source_type, source_id, source_permalink) VALUES
+                    (1, 9, 'inbox', '3', 'https://example.com/archives/C01/p3'), (2, 9, 'inbox', '4', '')
+                """)
+            func link(_ event: Int, _ item: String) throws -> String? {
+                try TrackEventQueries.sourcePermalink(db, eventID: event, sourceType: "inbox", sourceId: item)
+            }
+            XCTAssertEqual(try link(1, "3"), "https://example.com/archives/C01/p3")
+            XCTAssertNil(try link(2, "4"), "no item and no kept link")
+
+            try db.execute(sql: "INSERT INTO inbox_items (id, permalink) VALUES (3, 'https://example.com/live')")
+            XCTAssertEqual(try link(1, "3"), "https://example.com/live")
+            try db.execute(sql: "UPDATE inbox_items SET permalink = '' WHERE id = 3")
+            XCTAssertEqual(try link(1, "3"), "https://example.com/archives/C01/p3", "an item without a link")
         }
     }
 

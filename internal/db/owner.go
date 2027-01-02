@@ -76,8 +76,20 @@ type ownerRungs struct {
 // WatchtowerCore/Database/Queries/OwnerQueries.swift — change both together.
 // Every field is enriched from every source, independent of which rung
 // produced ID. No connected identity → the zero Owner and a nil error.
-func (db *DB) ResolveOwner() (Owner, error) {
-	r, err := db.readOwnerRungs()
+func (db *DB) ResolveOwner() (Owner, error) { return resolveOwner(db) }
+
+// ResolveOwnerTx is ResolveOwner inside the caller's transaction: the pool
+// has one connection, so a reader that holds a transaction cannot ask db.
+func ResolveOwnerTx(tx *sql.Tx) (Owner, error) { return resolveOwner(tx) }
+
+// ownerQuerier is what the owner is read from: a *DB or a *sql.Tx.
+type ownerQuerier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func resolveOwner(q ownerQuerier) (Owner, error) {
+	r, err := readOwnerRungs(q)
 	if err != nil {
 		return Owner{}, err
 	}
@@ -86,26 +98,26 @@ func (db *DB) ResolveOwner() (Owner, error) {
 	if o.ID == "" {
 		return Owner{}, nil
 	}
-	return db.enrichOwner(o, r)
+	return enrichOwner(q, o, r)
 }
 
 // readOwnerRungs reads each rung's row.
-func (db *DB) readOwnerRungs() (ownerRungs, error) {
+func readOwnerRungs(q ownerQuerier) (ownerRungs, error) {
 	var r ownerRungs
 	var err error
-	if r.slackID, err = db.ownerSlackID(); err != nil {
+	if r.slackID, err = ownerSlackID(q); err != nil {
 		return r, err
 	}
-	if r.googleEmail, err = db.ownerGoogleEmail(); err != nil {
+	if r.googleEmail, err = ownerGoogleEmail(q); err != nil {
 		return r, err
 	}
-	if r.jira, err = db.ownerJiraAccount(); err != nil {
+	if r.jira, err = ownerJiraAccount(q); err != nil {
 		return r, err
 	}
-	if r.linear, err = db.ownerLinearAccount(); err != nil {
+	if r.linear, err = ownerLinearAccount(q); err != nil {
 		return r, err
 	}
-	r.mailbox, err = db.ownerMailbox()
+	r.mailbox, err = ownerMailbox(q)
 	return r, err
 }
 
@@ -141,12 +153,48 @@ func (db *DB) RequireOwner() (Owner, error) {
 	return o, nil
 }
 
+// OwnerAccount is one Slack, Jira or Linear account and who the owner is on
+// it: UserID is "" while the account has not recorded that.
+type OwnerAccount struct {
+	Source  OwnerSource
+	ID      int64
+	Enabled bool
+	UserID  string
+}
+
+// OwnerAccountsTx lists the owner's own id on every Slack, Jira and Linear
+// account that is neither removed nor purged, a switched-off one included:
+// what it synced is still here. ResolveOwner names one identity; this is for
+// a reader that must recognise the owner on each account.
+func OwnerAccountsTx(ctx context.Context, tx *sql.Tx) ([]OwnerAccount, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT ?, id, enabled, current_user_id FROM slack_accounts WHERE status NOT IN ('removed', 'purged')
+		UNION ALL SELECT ?, id, enabled, owner_account_id FROM jira_accounts WHERE status NOT IN ('removed', 'purged')
+		UNION ALL SELECT ?, id, enabled, owner_user_id FROM linear_accounts WHERE status NOT IN ('removed', 'purged')
+		ORDER BY 1, 2`, OwnerSourceSlack, OwnerSourceJira, OwnerSourceLinear)
+	if err != nil {
+		return nil, fmt.Errorf("listing the owner's accounts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []OwnerAccount
+	for rows.Next() {
+		var a OwnerAccount
+		if err := rows.Scan(&a.Source, &a.ID, &a.Enabled, &a.UserID); err != nil {
+			return nil, fmt.Errorf("scanning an owner's account: %w", err)
+		}
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the owner's accounts: %w", err)
+	}
+	return out, nil
+}
+
 // ownerSlackID is the Slack rung: account #1's namespaced current_user_id,
 // unless that account was removed or purged (a purged account counts as
 // removed everywhere, ask #491). "" when there is no such account.
-func (db *DB) ownerSlackID() (string, error) {
+func ownerSlackID(q ownerQuerier) (string, error) {
 	var id string
-	err := db.QueryRow(`SELECT current_user_id FROM slack_accounts WHERE id = 1 AND status NOT IN ('removed', 'purged')`).Scan(&id)
+	err := q.QueryRow(`SELECT current_user_id FROM slack_accounts WHERE id = 1 AND status NOT IN ('removed', 'purged')`).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -158,9 +206,9 @@ func (db *DB) ownerSlackID() (string, error) {
 
 // ownerGoogleEmail is the Google rung: the first connected Google account's
 // email, as stored (the caller lower-cases it for the ID only).
-func (db *DB) ownerGoogleEmail() (string, error) {
+func ownerGoogleEmail(q ownerQuerier) (string, error) {
 	var email string
-	err := db.QueryRow(`SELECT email FROM google_accounts WHERE email != '' AND status != 'purged' ORDER BY id LIMIT 1`).Scan(&email)
+	err := q.QueryRow(`SELECT email FROM google_accounts WHERE email != '' AND status != 'purged' ORDER BY id LIMIT 1`).Scan(&email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -172,9 +220,9 @@ func (db *DB) ownerGoogleEmail() (string, error) {
 
 // ownerJiraAccount is the Jira rung: the first enabled, non-removed Jira
 // account that recorded its connecting person's identity (migration 00071).
-func (db *DB) ownerJiraAccount() (ownerJira, error) {
+func ownerJiraAccount(q ownerQuerier) (ownerJira, error) {
 	var j ownerJira
-	err := db.QueryRow(`SELECT owner_account_id, owner_email, owner_display_name FROM jira_accounts
+	err := q.QueryRow(`SELECT owner_account_id, owner_email, owner_display_name FROM jira_accounts
 		WHERE enabled = 1 AND status NOT IN ('removed', 'purged') AND owner_account_id != '' ORDER BY id LIMIT 1`).
 		Scan(&j.AccountID, &j.Email, &j.DisplayName)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -188,9 +236,9 @@ func (db *DB) ownerJiraAccount() (ownerJira, error) {
 
 // ownerLinearAccount is the Linear rung: the first enabled, non-removed Linear
 // account that recorded its connecting person's identity (viewer at connect).
-func (db *DB) ownerLinearAccount() (ownerLinear, error) {
+func ownerLinearAccount(q ownerQuerier) (ownerLinear, error) {
 	var l ownerLinear
-	err := db.QueryRow(`SELECT owner_user_id, owner_email, owner_display_name FROM linear_accounts
+	err := q.QueryRow(`SELECT owner_user_id, owner_email, owner_display_name FROM linear_accounts
 		WHERE enabled = 1 AND status NOT IN ('removed', 'purged') AND owner_user_id != '' ORDER BY id LIMIT 1`).
 		Scan(&l.UserID, &l.Email, &l.DisplayName)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -207,9 +255,9 @@ func (db *DB) ownerLinearAccount() (ownerLinear, error) {
 // character — a bare login such as "jdoe" or "DOMAIN\jdoe" identifies no one),
 // as stored (the caller lower-cases it for the ID only). It comes after every
 // other rung so no existing install's owner id changes.
-func (db *DB) ownerMailbox() (string, error) {
+func ownerMailbox(q ownerQuerier) (string, error) {
 	var addr string
-	err := db.QueryRow(`SELECT email_address FROM email_accounts WHERE instr(email_address, '@') > 1 ORDER BY id LIMIT 1`).Scan(&addr)
+	err := q.QueryRow(`SELECT email_address FROM email_accounts WHERE instr(email_address, '@') > 1 ORDER BY id LIMIT 1`).Scan(&addr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -221,8 +269,8 @@ func (db *DB) ownerMailbox() (string, error) {
 
 // ownerLinearUserIDs lists the owner's Linear user id on every enabled,
 // non-removed account (one per workspace), by account id. nil when none.
-func (db *DB) ownerLinearUserIDs() ([]string, error) {
-	rows, err := db.Query(`SELECT owner_user_id FROM linear_accounts
+func ownerLinearUserIDs(q ownerQuerier) ([]string, error) {
+	rows, err := q.Query(`SELECT owner_user_id FROM linear_accounts
 		WHERE enabled = 1 AND status NOT IN ('removed', 'purged') AND owner_user_id != '' ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing owner linear user ids: %w", err)
@@ -244,23 +292,23 @@ func (db *DB) ownerLinearUserIDs() ([]string, error) {
 
 // enrichOwner fills Email, JiraAccountID, DisplayName and LinearUserIDs from
 // every source, whichever rung produced o.ID.
-func (db *DB) enrichOwner(o Owner, r ownerRungs) (Owner, error) {
+func enrichOwner(q ownerQuerier, o Owner, r ownerRungs) (Owner, error) {
 	var slackUser *User
 	if o.SlackUserID != "" {
-		u, err := db.GetUserByID(o.SlackUserID)
+		u, err := getUserByID(q, o.SlackUserID)
 		if err != nil {
 			return Owner{}, fmt.Errorf("resolving owner slack user: %w", err)
 		}
 		slackUser = u
 	}
 	o.Email = ownerEmail(slackUser, r)
-	jiraID, err := db.ownerJiraID(o.SlackUserID, r.jira)
+	jiraID, err := ownerJiraID(q, o.SlackUserID, r.jira)
 	if err != nil {
 		return Owner{}, err
 	}
 	o.JiraAccountID = jiraID
 	o.DisplayName = ownerDisplayName(slackUser, r.jira, r.linear, o.Email)
-	linearIDs, err := db.ownerLinearUserIDs()
+	linearIDs, err := ownerLinearUserIDs(q)
 	if err != nil {
 		return Owner{}, err
 	}
@@ -305,18 +353,18 @@ func ownerDisplayName(slackUser *User, jira ownerJira, linear ownerLinear, email
 
 // ownerJiraID: the authoritative Jira owner id (GET /myself, 00071), else the
 // fuzzy jira_user_map bridge from the Slack user id.
-func (db *DB) ownerJiraID(slackUserID string, jira ownerJira) (string, error) {
+func ownerJiraID(q ownerQuerier, slackUserID string, jira ownerJira) (string, error) {
 	if jira.AccountID != "" {
 		return jira.AccountID, nil
 	}
-	return db.ownerJiraFromUserMap(slackUserID)
+	return ownerJiraFromUserMap(q, slackUserID)
 }
 
 // ownerJiraFromUserMap returns the first Atlassian account id jira_user_map
 // maps to slackUserID, matching both the namespaced and the bare form (the
 // map was namespaced by migration 00048, but older rows may carry the bare
 // id — the inbox atlassianIDsForUser rule). "" when unmapped.
-func (db *DB) ownerJiraFromUserMap(slackUserID string) (string, error) {
+func ownerJiraFromUserMap(q ownerQuerier, slackUserID string) (string, error) {
 	if slackUserID == "" {
 		return "", nil
 	}
@@ -325,7 +373,7 @@ func (db *DB) ownerJiraFromUserMap(slackUserID string) (string, error) {
 		alt = trimmed
 	}
 	var id string
-	err := db.QueryRow(`SELECT jira_account_id FROM jira_user_map WHERE slack_user_id IN (?, ?)
+	err := q.QueryRow(`SELECT jira_account_id FROM jira_user_map WHERE slack_user_id IN (?, ?)
 		ORDER BY slack_user_id = ? DESC, jira_account_id LIMIT 1`, slackUserID, alt, slackUserID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil

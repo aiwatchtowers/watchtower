@@ -134,16 +134,17 @@ cover-packages:
 # the RACE_HEAVY packages first, in their listed order, then the rest in
 # `go list` (sorted) order, dealt round-robin — package i goes to shard
 # i mod N + 1. RACE_HEAVY is ordered so that dealing it in threes evens out
-# the race-pass seconds per shard (CI, 2026-10-19: automations 880, kb 821,
-# db ~600 with the compaction tests, tools ~580, sessionreport 562, digest
-# 374, memory 360, daemon 296, agentlogdb 209, extsync 202, jira 190, repl
-# 187 — ~1.75k heavy CPU-s per shard; two shards put ~4.3k on one runner and
-# timed out at 25 m).
+# the race-pass seconds per shard, the rest's included (CI, medians of four
+# runs up to 2027-01-02: db 1269, harness/agy 684, hub/slices/sources 565,
+# harness/opencode 535, workbenchfolders 403, dbencrypt 387, watchman 373,
+# daemon 319, transporttest 318, automations 274, freshstart 213, hub 205 —
+# ~3.4k package-seconds per shard; the list before this one put ~4.8k on 3/3,
+# which ran into the step's 30 m).
 # To rebalance, read the per-package seconds off a race run's log and reorder
-# (or extend) the list so each shard's heavy sum stays level; a package new
+# (or extend) the list so each shard's whole sum stays level; a package new
 # to the module needs nothing — it lands in a shard by itself.
 RACE_SKIP := Migration|DownUp|SchemaGolden|DesktopTestSchema
-RACE_HEAVY := automations kb db digest sessionreport tools daemon agentlogdb memory extsync repl jira
+RACE_HEAVY := hub/slices/sources db harness/agy harness/opencode dbencrypt workbenchfolders daemon transporttest watchman automations hub freshstart
 RACE_PACKAGES = go list ./... | grep -v -e '^watchtower/cmd$$' | awk -v shard='$(SHARD)' -v heavy='$(RACE_HEAVY)' ' \
 	{ pkgs[NR] = $$0; have[$$0] = 1 } \
 	END { \

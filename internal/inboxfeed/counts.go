@@ -117,6 +117,11 @@ func waitingRows(refs []ref, waits map[ref]bool) int {
 	return n
 }
 
+// ideaAwaitsVerdict is an idea (a chat-born decision too) that waits for the
+// owner's verdict. The root's count subtracts the older ones readIdeas finds,
+// so both must ask the same.
+const ideaAwaitsVerdict = `(status = 'proposed' OR needs_review = 1) AND (kind != 'decision' OR chat_born = 1)`
+
 // legacyCounts are the badge's terms from before the folders, by the folder
 // that shows them now (ActionStripViewModel.legacyCounts): Needs approval
 // (the root on a tree without it) counts the actions that wait on the
@@ -124,8 +129,11 @@ func waitingRows(refs []ref, waits map[ref]bool) int {
 // the ideas awaiting a verdict, the unread open messages while the Messages
 // entry stands in for Waiting for me, and 1 while the latest briefing is
 // today's (the client's today) and unread: a past unread day never counts
-// (plan P7, spec C2).
-func legacyCounts(ctx context.Context, tx *sql.Tx, t tree, now time.Time, today string, messagesStandIn bool, notices int) (map[int64]int, error) {
+// (plan P7, spec C2). olderIdeas of the ideas awaiting a verdict are older
+// than the fresh start (legacy.olderIdeasToJudge) and leave the root's count.
+func legacyCounts(ctx context.Context, tx *sql.Tx, t tree, now time.Time, today string, messagesStandIn bool,
+	notices, olderIdeas int,
+) (map[int64]int, error) {
 	nowUTC := now.UTC().Format(stampLayout)
 	queries := []struct {
 		name string
@@ -135,8 +143,7 @@ func legacyCounts(ctx context.Context, tx *sql.Tx, t tree, now time.Time, today 
 	}{
 		{"actions", `SELECT COUNT(*) FROM agent_actions WHERE ` + db.AwaitingOwnerClause(), nil, false},
 		{"reminders", `SELECT COUNT(*) FROM reminders WHERE status = 'pending' AND remind_at <= ?`, []any{nowUTC}, false},
-		{"ideas", `SELECT COUNT(*) FROM ideas WHERE (status = 'proposed' OR needs_review = 1)
-			AND (kind != 'decision' OR chat_born = 1)`, nil, true},
+		{"ideas", `SELECT COUNT(*) FROM ideas WHERE ` + ideaAwaitsVerdict, nil, true},
 		{"briefing", `SELECT COUNT(*) FROM (SELECT date, read_at FROM briefings ORDER BY created_at DESC, id DESC LIMIT 1)
 			WHERE date = ? AND (read_at IS NULL OR read_at = '')`, []any{today}, true},
 	}
@@ -147,10 +154,10 @@ func legacyCounts(ctx context.Context, tx *sql.Tx, t tree, now time.Time, today 
 			args []any
 			root bool
 		}{"messages", `SELECT COUNT(*) FROM (SELECT read_at FROM inbox_items WHERE ` + db.OpenInboxClause() + `
-			ORDER BY MAX(created_at, mentioned_at) DESC, id DESC LIMIT ?) WHERE read_at IS NULL OR read_at = ''`,
+			ORDER BY ` + db.OpenInboxOrder + ` LIMIT ?) WHERE read_at IS NULL OR read_at = ''`,
 			[]any{nowUTC, openMessageLimit}, true})
 	}
-	root, approvals := 0, notices
+	root, approvals := -olderIdeas, notices
 	for _, q := range queries {
 		var n int
 		if err := tx.QueryRowContext(ctx, q.sql, q.args...).Scan(&n); err != nil {

@@ -25,10 +25,10 @@ final class SidebarSlackLiveTests: XCTestCase {
 
     func testLiveOnlyShowsCatchUpAndStatistics() {
         let live = ConnectedSources(slackLive: true)
-        XCTAssertTrue(SidebarDestination.catchUp.isVisible(disabledFeatures: [], connected: live))
-        XCTAssertTrue(SidebarDestination.statistics.isVisible(disabledFeatures: [], connected: live))
-        XCTAssertFalse(SidebarDestination.catchUp.isVisible(disabledFeatures: [], connected: .none))
-        XCTAssertFalse(SidebarDestination.statistics.isVisible(disabledFeatures: [], connected: .none))
+        XCTAssertTrue(SidebarDestination.catchUp.isVisible(disabledFeatures: [], connected: live, modules: .none))
+        XCTAssertTrue(SidebarDestination.statistics.isVisible(disabledFeatures: [], connected: live, modules: .none))
+        XCTAssertFalse(SidebarDestination.catchUp.isVisible(disabledFeatures: [], connected: .none, modules: .none))
+        XCTAssertFalse(SidebarDestination.statistics.isVisible(disabledFeatures: [], connected: .none, modules: .none))
     }
 
     /// Live is not a messages source: every other tab gated on messages
@@ -37,8 +37,8 @@ final class SidebarSlackLiveTests: XCTestCase {
         let live = ConnectedSources(slackLive: true)
         for destination in SidebarDestination.allCases where destination != .catchUp && destination != .statistics {
             XCTAssertEqual(
-                destination.isVisible(disabledFeatures: [], connected: live),
-                destination.isVisible(disabledFeatures: [], connected: .none),
+                destination.isVisible(disabledFeatures: [], connected: live, modules: .none),
+                destination.isVisible(disabledFeatures: [], connected: .none, modules: .none),
                 destination.rawValue)
         }
     }
@@ -59,13 +59,13 @@ final class SidebarSlackLiveTests: XCTestCase {
         await center.reload()
         XCTAssertTrue(appState.featureVisibility.connectedSources.slackLive)
         XCTAssertTrue(SidebarDestination.catchUp.isVisible(
-            disabledFeatures: [], connected: appState.featureVisibility.connectedSources))
+            disabledFeatures: [], connected: appState.featureVisibility.connectedSources, modules: .none))
 
         try await insertStatus("not_connected", team: "", at: "2026-11-18T10:00:00.000000000Z")
         await center.reload()
         XCTAssertFalse(appState.featureVisibility.connectedSources.slackLive)
         XCTAssertFalse(SidebarDestination.statistics.isVisible(
-            disabledFeatures: [], connected: appState.featureVisibility.connectedSources))
+            disabledFeatures: [], connected: appState.featureVisibility.connectedSources, modules: .none))
     }
 
     /// A Live write the center did not make (a chat) reaches the readiness
@@ -84,7 +84,7 @@ final class SidebarSlackLiveTests: XCTestCase {
         await appState.readinessCenter.rereadDatabase()
         await untilObserved { appState.featureVisibility.connectedSources.slackLive }
         XCTAssertTrue(SidebarDestination.catchUp.isVisible(
-            disabledFeatures: [], connected: appState.featureVisibility.connectedSources))
+            disabledFeatures: [], connected: appState.featureVisibility.connectedSources, modules: .none))
     }
 
     private func insertStatus(_ status: String, team: String, at: String) async throws {

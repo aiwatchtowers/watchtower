@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/freshstart"
 )
 
 // calAttendee is the JSON shape of each element in calendar_events.attendees.
@@ -26,6 +27,10 @@ type calEventRow struct {
 	syncedAt    string
 	updatedAt   string
 	timeChanged string // calendar_events.time_changed_at, '' when never rescheduled
+	calendarID  string
+	accountID   *int64 // the calendar's Google account; nil for a CalDAV/ICS calendar or a detached one
+	startTime   string
+	allDay      bool
 }
 
 // DetectCalendar scans calendar_events for events that involve myEmail and were
@@ -36,7 +41,9 @@ type calEventRow struct {
 //     (time_changed_at, stamped by the calendar upsert — rescheduled)
 //   - calendar_cancelled: event whose event_status is "cancelled"
 //
-// Each event+trigger pair is deduplicated so repeated calls are idempotent.
+// Each event+trigger pair is deduplicated so repeated calls are idempotent. An
+// event stored before the Inbox was cleared mints nothing while it says the
+// same (freshstart).
 func DetectCalendar(ctx context.Context, database *db.DB, myEmail string, sinceTS time.Time) (int, error) {
 	if myEmail == "" {
 		return 0, nil
@@ -50,9 +57,10 @@ func DetectCalendar(ctx context.Context, database *db.DB, myEmail string, sinceT
 	// with MaxOpenConns(1). The deferred Close is just a safety net for the
 	// scan/rows-error early-return paths.
 	rows, err := database.Query(`
-		SELECT id, title, attendees, event_status, end_time, synced_at, updated_at, time_changed_at
-		FROM calendar_events
-		WHERE synced_at > ? OR updated_at > ? OR time_changed_at > ?`,
+		SELECT e.id, e.title, e.attendees, e.event_status, e.end_time, e.synced_at, e.updated_at, e.time_changed_at,
+		       e.calendar_id, c.account_id, e.start_time, e.is_all_day
+		FROM calendar_events e LEFT JOIN calendar_calendars c ON c.id = e.calendar_id
+		WHERE e.synced_at > ? OR e.updated_at > ? OR e.time_changed_at > ?`,
 		sinceISO, sinceISO, sinceISO)
 	if err != nil {
 		return 0, fmt.Errorf("calendar_detector: query calendar_events: %w", err)
@@ -62,13 +70,18 @@ func DetectCalendar(ctx context.Context, database *db.DB, myEmail string, sinceT
 	var events []calEventRow
 	for rows.Next() {
 		var e calEventRow
-		if err := rows.Scan(&e.id, &e.title, &e.attendees, &e.eventStatus, &e.endTime, &e.syncedAt, &e.updatedAt, &e.timeChanged); err != nil {
+		if err := rows.Scan(&e.id, &e.title, &e.attendees, &e.eventStatus, &e.endTime, &e.syncedAt, &e.updatedAt, &e.timeChanged,
+			&e.calendarID, &e.accountID, &e.startTime, &e.allDay); err != nil {
 			return 0, fmt.Errorf("calendar_detector: scan: %w", err)
 		}
 		events = append(events, e)
 	}
 	if err := rows.Err(); err != nil {
 		return 0, fmt.Errorf("calendar_detector: rows error: %w", err)
+	}
+	fresh, err := freshstart.Load(ctx, database)
+	if err != nil {
+		return 0, fmt.Errorf("calendar_detector: %w", err)
 	}
 
 	created := 0
@@ -132,6 +145,13 @@ func DetectCalendar(ctx context.Context, database *db.DB, myEmail string, sinceT
 		if exists {
 			continue
 		}
+		seen, err := calendarEventSeen(ctx, fresh, e, attendees, myEmail)
+		if err != nil {
+			return created, fmt.Errorf("calendar_detector: %w", err)
+		}
+		if seen {
+			continue
+		}
 
 		item := db.InboxItem{
 			ChannelID:    e.id,
@@ -149,6 +169,23 @@ func DetectCalendar(ctx context.Context, database *db.DB, myEmail string, sinceT
 		created++
 	}
 	return created, nil
+}
+
+// calendarEventSeen reports whether e was stored before the Inbox was cleared
+// and still says the same. One moved since then is news even when it was moved
+// back.
+func calendarEventSeen(ctx context.Context, fresh *freshstart.Snapshot, e calEventRow, attendees []calAttendee, myEmail string) (bool, error) {
+	if fresh.MovedSince(e.timeChanged) {
+		return false, nil
+	}
+	emails := make([]string, len(attendees))
+	for i, a := range attendees {
+		emails[i] = a.Email
+	}
+	source, account := freshstart.EventAccount(e.calendarID, e.accountID)
+	return fresh.Seen(ctx, freshstart.Record{Source: source, AccountID: account, Kind: freshstart.KindEvent, Ref: e.id,
+		Version: freshstart.EventVersion(freshstart.Event{Start: e.startTime, End: e.endTime, Status: e.eventStatus,
+			AllDay: e.allDay, Attendees: emails}, []string{myEmail})})
 }
 
 // calendarInboxItemExists returns true if an inbox item already exists for the

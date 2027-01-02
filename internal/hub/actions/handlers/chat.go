@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"watchtower/internal/chatengine"
@@ -218,23 +219,65 @@ func (h *Handlers) chatAsync(name string, work func(context.Context)) bool {
 		}()
 		work(context.Background())
 	}
-	h.chatWG.Add(1)
+	h.chatWork.add()
 	if c := h.d.Chat; c != nil && c.Spawn != nil {
-		ok := c.Spawn(func() { defer h.chatWG.Done(); run() })
+		ok := c.Spawn(func() { defer h.chatWork.done(); run() })
 		if !ok {
-			h.chatWG.Done()
+			h.chatWork.done()
 		}
 		return ok
 	}
 	go func() {
-		defer h.chatWG.Done()
+		defer h.chatWork.done()
 		run()
 	}()
 	return true
 }
 
 // WaitChat waits for the chat work started after an answer (tests).
-func (h *Handlers) WaitChat() { h.chatWG.Wait() }
+func (h *Handlers) WaitChat() { h.chatWork.wait() }
+
+// chatWork counts the chat work that runs (chatAsync). It is no
+// sync.WaitGroup because work starts from idle at any time, also while a
+// test waits: a Tune child that ended wakes the waiting messages from its
+// reader, and a WaitGroup forbids an Add from zero next to a Wait.
+type chatWork struct {
+	mu sync.Mutex
+	n  int
+	// idle is closed when n is back at zero; nil while nobody waits.
+	idle chan struct{}
+}
+
+func (w *chatWork) add() {
+	w.mu.Lock()
+	w.n++
+	w.mu.Unlock()
+}
+
+func (w *chatWork) done() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.n--
+	if w.n == 0 && w.idle != nil {
+		close(w.idle)
+		w.idle = nil
+	}
+}
+
+// wait returns once no work runs, at once when none does.
+func (w *chatWork) wait() {
+	w.mu.Lock()
+	if w.n == 0 {
+		w.mu.Unlock()
+		return
+	}
+	if w.idle == nil {
+		w.idle = make(chan struct{})
+	}
+	idle := w.idle
+	w.mu.Unlock()
+	<-idle
+}
 
 // askedAt is when the phone asked: the action's created_at, never later
 // than now (a phone clock ahead of the hub's counts from now).

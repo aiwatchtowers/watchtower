@@ -26,6 +26,7 @@ extension AppState {
     func openInbox(_ route: InboxRoute) -> Task<Void, Never>? {
         selectedDestination = .inbox
         guard let inbox = actionStripViewModel else { return nil }
+        if route.showsFullDay, case let .card(.day(date))? = route.entry { inbox.openBriefRest(of: date) }
         return Task { await inbox.open(folder: route.folderID, select: route.entry) }
     }
 

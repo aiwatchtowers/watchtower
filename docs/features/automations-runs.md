@@ -58,6 +58,7 @@ How an automation's run is queued, claimed, executed, paused, resumed after a re
 - **A lost journal write does not fail a successful run.** Its registry writes and commands already happened; failing it would drop its state and make the next run repeat them. The run's error then starts "the run succeeded, but its journal is incomplete: ".
 - `writeFinish` retries a refused finish three times (1, 2, 3 s), but not for a run that is gone, for `db.ErrInvalidRunFinish`, or once the daemon stops. A finish with a commit that still fails is written as `failed`/`backend` without the commit, so the run frees its slot. If that fails too, the next start's sweep ends the run.
 - Ending a run closes its open steps in the same transaction.
+- **A run that started before the second the Inbox was cleared** ([inbox-clearing.md](inbox-clearing.md)) commits without its `inbox` outputs, living ones too, and its journal says "The Inbox was cleared while this ran, so its card was not added" (`db.dropClearedCardsTx`, in the finish's transaction). Its state, removals, reports and briefs are committed, and the cards Watchtower itself writes about a run (`RunFinish.Card`, `SettleStrandedEffectUnknown`) always stay (`TestFreshStart_RunStartedBefore`).
 
 ### Waiting
 

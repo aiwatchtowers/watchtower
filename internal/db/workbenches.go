@@ -450,6 +450,9 @@ func (db *DB) DeleteWorkbenchChats(id int64) (chats []int64, err error) {
 		if err := deleteWorkbenchSpecReviewThreads(tx, id); err != nil {
 			return err
 		}
+		if err := deleteWorkbenchChatDrafts(tx, id, chatContextReviewer); err != nil {
+			return err
+		}
 		if err := deleteWorkbenchAskExplainChats(tx, id); err != nil {
 			return err
 		}
@@ -557,12 +560,25 @@ func deleteWorkbenchCodeQuestions(tx *sql.Tx, workbenchID int64) error {
 // (spec 2026-11-08 §3): `chat_conversations` rows of context type
 // `spec_review_thread` whose `context_id` starts with `<id>:`, the prefix
 // matched exactly as in deleteWorkbenchCodeQuestions. A thread lives while an
-// ask of its chain does, and the asks go with the workbench.
+// ask of its chain does, and the asks go with the workbench. Their queued
+// drafts go too.
 func deleteWorkbenchSpecReviewThreads(tx *sql.Tx, workbenchID int64) error {
 	prefix := strconv.FormatInt(workbenchID, 10) + ":"
 	if _, err := tx.Exec(`DELETE FROM chat_conversations WHERE context_type = ?
 		AND substr(context_id, 1, length(?)) = ?`, SpecReviewThreadContextType, prefix, prefix); err != nil {
 		return fmt.Errorf("deleting workbench %d spec review threads: %w", workbenchID, err)
+	}
+	return deleteWorkbenchChatDrafts(tx, workbenchID, SpecReviewThreadContextType)
+}
+
+// deleteWorkbenchChatDrafts drops the queued drafts of a workbench's chats of
+// one context type: the Desktop keys them `<context_type>.<id>:…`, the prefix
+// matched exactly as in deleteWorkbenchCodeQuestions.
+func deleteWorkbenchChatDrafts(tx *sql.Tx, workbenchID int64, contextType string) error {
+	prefix := fmt.Sprintf("%s.%d:", contextType, workbenchID)
+	if _, err := tx.Exec(`DELETE FROM chat_queued_drafts
+		WHERE substr(surface_key, 1, length(?)) = ?`, prefix, prefix); err != nil {
+		return fmt.Errorf("deleting workbench %d %s drafts: %w", workbenchID, contextType, err)
 	}
 	return nil
 }

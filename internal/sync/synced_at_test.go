@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/freshstart"
 )
 
 // syncedAtStart is the fixed run start of these tests.
@@ -283,4 +284,58 @@ func TestInbox_MentionQueryStampsSyncedAt(t *testing.T) {
 
 	assert.Equal(t, float64(syncedAtStart.Unix()), storedSyncedAt(t, ts, late))
 	assert.Equal(t, []string{late}, detectedMentions(t, ts, syncedAtStart.Add(-30*time.Minute)))
+}
+
+// The Mac slept for three days, the first sync after the wake stored the
+// messages of those days, and then the Inbox was cleared — or the clearing
+// came first and the sync after it. The sync writes the post time for a
+// message older than its 24-hour lookback, so nothing says when it was stored:
+// neither kind is taken for old, by search or by a full download (C71).
+func TestInbox_LongSleepThenFreshStart(t *testing.T) {
+	sleptAt := syncedAtStart.AddDate(0, 0, -3)
+	missed := slackTS(sleptAt.Add(time.Hour))
+	inLookback := slackTS(syncedAtStart.Add(-2 * time.Hour))
+	history := func(w http.ResponseWriter, _ *http.Request) {
+		jsonOK(w, map[string]any{"ok": true, "has_more": false, "response_metadata": map[string]any{"next_cursor": ""},
+			"messages": []map[string]any{
+				{"type": "message", "user": "U002", "ts": inLookback, "text": "<@U001> ping"},
+				{"type": "message", "user": "U002", "ts": missed, "text": "<@U001> ping"},
+			}})
+	}
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("full download %v", full), func(t *testing.T) {
+			var mu gosync.Mutex
+			tss := []string{missed, inLookback}
+			now := syncedAtStart
+			mux := searchAuditMux(mentionSearch(&mu, &tss))
+			mux.HandleFunc("/conversations.list", func(w http.ResponseWriter, _ *http.Request) {
+				jsonOK(w, map[string]any{"ok": true, "response_metadata": map[string]any{"next_cursor": ""},
+					"channels": []map[string]any{{"id": "C001", "name": "general", "is_channel": true, "is_member": true, "num_members": 2}}})
+			})
+			mux.HandleFunc("/conversations.history", history)
+			ts := newTestSetup(t, mux)
+			ts.orch.logger = log.New(io.Discard, "", 0)
+			ts.orch.now = func() time.Time { return now }
+			require.NoError(t, ts.db.SetSlackFirstCycleAtOnce(ts.accountID, syncedAtStart.AddDate(0, 0, -30)))
+			require.NoError(t, ts.db.SetSlackAccountSearchWatermark(ts.accountID, sleptAt.Format("2006-01-02")))
+
+			require.NoError(t, ts.orch.Run(context.Background(), SyncOptions{Full: full}))
+
+			cands, err := ts.db.FindPendingMentions(ts.accountID, ts.ns("U001"), float64(sleptAt.Unix()))
+			require.NoError(t, err)
+			require.Len(t, cands, 2)
+			seenAt := func(at time.Time) map[string]bool {
+				snap := &freshstart.Snapshot{T: at.Unix()}
+				out := map[string]bool{}
+				for _, c := range cands {
+					out[c.MessageTS] = snap.MessageSeen(c.SyncedAt, c.TSUnix)
+				}
+				return out
+			}
+			assert.Equal(t, map[string]bool{missed: false, inLookback: false}, seenAt(syncedAtStart.Add(-time.Minute)),
+				"cleared before the sync: both are new")
+			assert.Equal(t, map[string]bool{missed: false, inLookback: true}, seenAt(syncedAtStart.Add(time.Minute)),
+				"cleared after it: the one stored at a known time is old, the other may come back once")
+		})
+	}
 }

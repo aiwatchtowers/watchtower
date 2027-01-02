@@ -72,6 +72,12 @@ public struct InboxListEntry: Identifiable, Equatable, Sendable {
     /// An exploded row's ref.
     private let ref: RefFacts?
 
+    /// The row is one message (an inbox item).
+    public var isMessage: Bool { ref?.kind == .inboxItem }
+    /// One of the owner's Inbox rules raises the message (`RefFacts.top`):
+    /// it comes first among the messages.
+    public var top: Bool { ref?.top == true }
+
     /// The tools whose proposal is approved only with its content in view (a
     /// Confluence edit, an assistant connector call): their rows read "Review
     /// the edit" and offer no inline Approve. Fails closed: an approval with
@@ -305,6 +311,21 @@ extension InboxListEntry {
             nextStep: nil, status: words.status, statusTone: words.tone, detail: words.detail,
             historyLink: historyLink(card), canDecideInline: false,
             older: card.waitingOlder > 0, stamp: InboxTime.parse(card.stamp), ref: nil
+        )
+    }
+
+    /// A row of "Folded by your rules": the message's title, then the label
+    /// of the rule that folds it. It waits for nothing, so it is drawn read
+    /// and names no step; its presses act on its message, as a thread row's do.
+    static func folded(_ card: Card, item: LegacyItem, ref: RefFacts, now: Date, timeZone: TimeZone) -> Self {
+        let key = InboxRefRowModel.key(ref)
+        let stamp = InboxTime.parse(item.stamp)
+        return Self(
+            id: "\(card.id)#\(key)", cardID: card.id, cardClass: .other, refKey: key, style: .session, dot: .read,
+            symbol: "bolt", tint: .tertiary, title: nonEmpty(item.title, ref.title),
+            meta: stamp.map { InboxTime.stamped($0, now: now, timeZone: timeZone) } ?? "",
+            nextStep: nil, status: nil, statusTone: .tertiary, detail: item.rule ?? "", historyLink: nil,
+            canDecideInline: false, older: ref.older, stamp: stamp, ref: ref
         )
     }
 

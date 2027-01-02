@@ -70,6 +70,17 @@ iPhone:  ChatUI -> RelayChatClient --relay--> hub actions/slices -----+--> chate
   - The engine's feed and list, the check for a live turn before a chat is changed, and the helper and artifact queries read it, all in Go.
 - **Old clients.** `hub desktop heartbeat --chat-lease` is accepted and ignored; the phone still reads the reason `desktop_too_old`.
 
+## Chats the Mac remembers outside the database
+
+**Start fresh** puts a new database at the same path, and its chat ids begin at 1 again. So a saved id alone may name another chat.
+
+- **One chat:** `SavedChat`, `{"id", "createdAt"}`. The landing's unsent draft and the discards still waiting are saved so. A discard is sent only while the database has that very chat; when it cannot be read the discard waits. A bare id is dropped and its empty chat stays.
+- **The last open chat** (`LastChatNote`) is saved with `chat.lastCreatedAt` and reopened only on an exact match. Without that field it must have been created before `chat.lastViewedAt`, which a chat made after Start fresh never was.
+- **Values full of ids** (the reading places, the Chats panel's `chat.panelLevel` and `chat.olderExpanded`) are kept under the scope of one database: `DatabaseManager.savedStateScope` (`SavedStateScope`), the path and the time of the first `goose_db_version` row, `<path>@<UTC time>`, read once per open. Compaction, encryption and the always-on host's exchange leave that row alone. A database whose time cannot be read has no scope: nothing is remembered about it, and the bare path is never used.
+- **Rule:** anything new that saves one chat id in `UserDefaults` uses `SavedChat`; a value full of ids uses the scope.
+- **Limits.** The time is in whole seconds, so two databases made at one path within the same second share a scope. Still kept by a bare id or by the path alone: a workbench's layout, session order and board view, and a few automation and spec review notes.
+- **Guards:** the Start fresh tests in `ChatViewModelKeptBehaviourTests`, `SavedStateScopeTests`, `ChatReadingPlaceMacTests.testADatabaseReplacedAtTheSamePathHasNoPlaces`, `HelpChatTests.testThePanelsProjectIsNotTakenForAnotherDatabases`, Go's `TestCreationStampSurvivesReopenCompactionAndEncryption`.
+
 ## v1 limits
 
 - No chat on the Mac while the daemon is down (seconds at launch and during compaction), and no offline read path there.

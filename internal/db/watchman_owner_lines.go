@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// What the owner wrote in the sessions Watchman covers (00290, spec
+// What the owner wrote in the sessions Watchman covers (00291, spec
 // 2026-12-31-watchman-sub-sessions-view Part 4). internal/ownerlines reads
 // the transcripts; the rows here outlive them and the session itself, until
 // no goal handed over is left above it (PruneOwnerLines).

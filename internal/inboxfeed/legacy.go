@@ -3,7 +3,6 @@ package inboxfeed
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -12,6 +11,8 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/freshstart"
+	"watchtower/internal/inboxrules"
 	"watchtower/internal/tower/api"
 )
 
@@ -55,6 +56,8 @@ type legacy struct {
 	placeholder bool
 	today       string
 	startOfDay  time.Time
+	// folded are the newest items the owner's rules fold (readRules).
+	folded []message
 	// watchman is the morning journal's summary; nil while Watchman was
 	// never turned on.
 	watchman *db.WatchmanJournalSummary
@@ -72,6 +75,10 @@ type day struct {
 	Stamp     time.Time
 	Attention []api.LegacyAttention
 	PlanItems []api.LegacyItem
+	// attentionJSON and yourDayJSON are the briefing's stored lists, which
+	// Short is made of (readShortBriefs; nil: the card is drawn without).
+	attentionJSON, yourDayJSON string
+	Short                      *api.ShortBrief
 }
 
 type track struct {
@@ -80,6 +87,15 @@ type track struct {
 	Unread         bool
 	NewEvents      int
 	LastEventAt    time.Time
+	// Older: nothing new since the fresh start. NewsAt is its last news, the
+	// row's time: LastEventAt, but after a fresh start a custom watch's
+	// leaves out the scans that found none.
+	Older  bool
+	NewsAt time.Time
+	// BallOn is the user whose move is next; LinkedTargetID the target it
+	// is linked to (0 = none).
+	BallOn         string
+	LinkedTargetID int64
 }
 
 type idea struct {
@@ -87,6 +103,8 @@ type idea struct {
 	Kind, Status, Title, Essence string
 	ChatBorn, AwaitsVerdict      bool
 	UpdatedAt                    time.Time
+	// Older: not updated since the fresh start.
+	Older bool
 }
 
 type message struct {
@@ -94,6 +112,10 @@ type message struct {
 	Title, Source, WhyMatters, Priority string
 	Unread                              bool
 	Stamp                               time.Time
+	// Top: a rule raises the item. Rule is the label of the rule that folds
+	// it.
+	Top  bool
+	Rule string
 }
 
 // briefRead is what the client asks of the Morning brief: the day it has
@@ -116,13 +138,17 @@ func readLegacy(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled fu
 	if err = l.readBrief(ctx, tx, day.Location(), disabled, brief); err != nil {
 		return l, err
 	}
-	if l.tracks, err = readTracks(ctx, tx, false); err != nil {
+	fresh, err := freshstart.Load(ctx, tx)
+	if err != nil {
+		return l, fmt.Errorf("inboxfeed: %w", err)
+	}
+	if l.tracks, err = readTracks(ctx, tx, false, fresh.T); err != nil {
 		return l, err
 	}
-	if l.stoppedTracks, err = readTracks(ctx, tx, true); err != nil {
+	if l.stoppedTracks, err = readTracks(ctx, tx, true, fresh.T); err != nil {
 		return l, err
 	}
-	if l.ideas, err = readIdeas(ctx, tx); err != nil {
+	if l.ideas, err = readIdeas(ctx, tx, fresh.T); err != nil {
 		return l, err
 	}
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM automations WHERE builtin_id = ?)`,
@@ -130,7 +156,11 @@ func readLegacy(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled fu
 		return l, fmt.Errorf("inboxfeed: reading the idea finder: %w", err)
 	}
 	if standIn {
-		if l.messages, err = readMessages(ctx, tx, now); err != nil {
+		items, err := db.OpenInboxItemsTx(ctx, tx, now, openMessageLimit)
+		if err != nil {
+			return l, fmt.Errorf("inboxfeed: %w", err)
+		}
+		if l.messages, err = messagesOf(ctx, tx, items, now); err != nil {
 			return l, err
 		}
 	}
@@ -266,18 +296,19 @@ func readDays(ctx context.Context, tx *sql.Tx, loc *time.Location, before string
 	args = slices.Concat(args, args, args, args)
 	err = eachRow(ctx, tx, `SELECT d.date,
 			b.id IS NOT NULL, b.read_at IS NULL, COALESCE(b.created_at, ''), COALESCE(b.attention, '[]'),
-			p.id, COALESCE(p.generated_at, '')
+			COALESCE(b.your_day, '[]'), p.id, COALESCE(p.generated_at, '')
 		FROM (SELECT date FROM briefings`+bound+` UNION SELECT plan_date FROM day_plans`+planBound+`) d
-		LEFT JOIN (SELECT id, date, read_at, created_at, attention,
+		LEFT JOIN (SELECT id, date, read_at, created_at, attention, your_day,
 				ROW_NUMBER() OVER (PARTITION BY date ORDER BY created_at DESC, id DESC) AS pick
 			FROM briefings`+bound+`) b ON b.date = d.date AND b.pick = 1
 		LEFT JOIN (SELECT id, plan_date, generated_at, ROW_NUMBER() OVER (PARTITION BY plan_date ORDER BY id DESC) AS pick
 			FROM day_plans`+planBound+`) p ON p.plan_date = d.date AND p.pick = 1
 		ORDER BY d.date DESC`, args, func(rows *sql.Rows) error {
 		var dd day
-		var created, attention, generated string
+		var created, generated string
 		var plan sql.NullInt64
-		if err := rows.Scan(&dd.Date, &dd.HasBriefing, &dd.Unread, &created, &attention, &plan, &generated); err != nil {
+		if err := rows.Scan(&dd.Date, &dd.HasBriefing, &dd.Unread, &created, &dd.attentionJSON, &dd.yourDayJSON,
+			&plan, &generated); err != nil {
 			return err
 		}
 		dd.Unread = dd.HasBriefing && dd.Unread
@@ -295,7 +326,7 @@ func readDays(ctx context.Context, tx *sql.Tx, loc *time.Location, before string
 				dd.Stamp = localMidnight(t.Year(), t.Month(), t.Day(), loc)
 			}
 		}
-		dd.Attention = attentionOf(attention, dd.HasBriefing)
+		dd.Attention = attentionOf(dd.attentionJSON, dd.HasBriefing)
 		if plan.Valid {
 			dd.PlanItems = []api.LegacyItem{{ID: plan.Int64}} // the plan id, replaced below
 		}
@@ -359,29 +390,25 @@ func attentionOf(raw string, has bool) []api.LegacyAttention {
 	if !has {
 		return out
 	}
-	var items []struct {
-		Text       *string `json:"text"`
-		Reason     string  `json:"reason"`
-		Priority   string  `json:"priority"`
-		SourceType string  `json:"source_type"`
-		SourceID   string  `json:"source_id"`
-	}
-	if json.Unmarshal([]byte(raw), &items) != nil {
-		return out
-	}
+	items, _ := parseAttention(raw)
 	for _, it := range items {
-		if it.Text == nil {
-			return []api.LegacyAttention{}
-		}
 		out = append(out, api.LegacyAttention{Text: *it.Text, Reason: it.Reason, Priority: it.Priority,
-			SourceType: it.SourceType, SourceID: it.SourceID})
+			SourceType: it.SourceType, SourceID: string(it.SourceID)})
 	}
 	return out
 }
 
+// olderThanClearing reports whether news dated at came before the fresh start
+// (cleared, whole Unix seconds; 0 = there was none). Its second is new, and
+// so is a time that cannot be read: nothing is hidden on a guess.
+func olderThanClearing(at time.Time, cleared int64) bool {
+	return cleared != 0 && !at.IsZero() && at.Unix() < cleared
+}
+
 // readTracks reads Track my threads' tracks (TrackQueries.fetchInboxCards):
-// the active ones, or the stopped (dismissed) ones newest stop first.
-func readTracks(ctx context.Context, tx *sql.Tx, stopped bool) ([]track, error) {
+// the active ones, or the stopped (dismissed) ones newest stop first, which
+// are never Older. cleared is the fresh start (olderThanClearing).
+func readTracks(ctx context.Context, tx *sql.Tx, stopped bool, cleared int64) ([]track, error) {
 	filter, order := "t.dismissed_at = ''", "t.has_updates DESC, t.updated_at DESC, t.id DESC"
 	if stopped {
 		filter, order = "t.dismissed_at != ''", "t.dismissed_at DESC, t.id DESC"
@@ -389,19 +416,33 @@ func readTracks(ctx context.Context, tx *sql.Tx, stopped bool) ([]track, error) 
 	var out []track
 	err := eachRow(ctx, tx, `SELECT t.id, t.text, t.priority, t.read_at IS NOT NULL AND t.has_updates = 0, t.updated_at,
 			COALESCE((SELECT MAX(e.created_at) FROM track_events e WHERE e.track_id = t.id), ''),
-			(SELECT COUNT(*) FROM track_events e WHERE e.track_id = t.id AND (e.read_at IS NULL OR e.read_at = ''))
-		FROM tracks t WHERE `+filter+` ORDER BY `+order, nil, func(rows *sql.Rows) error {
+			(SELECT COUNT(*) FROM track_events e WHERE e.track_id = t.id AND (e.read_at IS NULL OR e.read_at = '')),
+			t.ball_on, COALESCE(t.linked_target_id, 0), t.origin = 'custom', t.created_at,
+			CASE WHEN ? != 0 AND t.origin = 'custom' THEN COALESCE((SELECT MAX(d.created_at)
+				FROM digests d, json_each(CASE WHEN json_valid(t.related_digest_ids) THEN t.related_digest_ids ELSE '[]' END) j
+				WHERE d.id = j.value), '') ELSE '' END
+		FROM tracks t WHERE `+filter+` ORDER BY `+order, []any{cleared}, func(rows *sql.Rows) error {
 		var t track
-		var read bool
-		var updated, event string
-		if err := rows.Scan(&t.ID, &t.Text, &t.Priority, &read, &updated, &event, &t.NewEvents); err != nil {
+		var read, custom bool
+		var updated, event, created, digest string
+		if err := rows.Scan(&t.ID, &t.Text, &t.Priority, &read, &updated, &event, &t.NewEvents,
+			&t.BallOn, &t.LinkedTargetID, &custom, &created, &digest); err != nil {
 			return err
 		}
 		t.Unread = !read || t.NewEvents > 0
-		t.LastEventAt = time.Unix(0, 0).UTC()
-		for _, at := range []time.Time{parseStamp(updated), parseStamp(event)} {
-			if !at.IsZero() && at.After(t.LastEventAt) {
-				t.LastEventAt = at
+		t.LastEventAt = laterOf(parseStamp(updated), parseStamp(event))
+		t.NewsAt = t.LastEventAt
+		if custom && cleared != 0 {
+			// Every scan moves a watch's updated_at, news or not. What was
+			// found and folded into it (FoldSourceRefsIntoTrack) writes no
+			// event: its digest's time stands for it.
+			t.NewsAt = laterOf(laterOf(parseStamp(created), parseStamp(event)), parseStamp(digest))
+		}
+		t.Older = !stopped && olderThanClearing(t.NewsAt, cleared)
+		// The epoch stands for a time that cannot be read.
+		for _, at := range []*time.Time{&t.LastEventAt, &t.NewsAt} {
+			if at.Before(time.Unix(0, 0)) {
+				*at = time.Unix(0, 0).UTC()
 			}
 		}
 		out = append(out, t)
@@ -413,11 +454,20 @@ func readTracks(ctx context.Context, tx *sql.Tx, stopped bool) ([]track, error) 
 	return out, nil
 }
 
-// readIdeas reads Idea finder's registry (IdeaQueries.fetchInboxRegistry).
-func readIdeas(ctx context.Context, tx *sql.Tx) ([]idea, error) {
+// laterOf is the later of a and b.
+func laterOf(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// readIdeas reads Idea finder's registry (IdeaQueries.fetchInboxRegistry);
+// cleared is the fresh start (olderThanClearing).
+func readIdeas(ctx context.Context, tx *sql.Tx, cleared int64) ([]idea, error) {
 	var out []idea
 	err := eachRow(ctx, tx, `SELECT id, kind, status, title, essence, chat_born, updated_at,
-			(status = 'proposed' OR needs_review = 1) AND (kind != 'decision' OR chat_born = 1)
+			`+ideaAwaitsVerdict+`
 		FROM ideas WHERE kind IN ('idea', 'note', 'decision') AND status != 'merged'
 		ORDER BY updated_at DESC, id DESC`, nil, func(rows *sql.Rows) error {
 		var i idea
@@ -427,6 +477,7 @@ func readIdeas(ctx context.Context, tx *sql.Tx) ([]idea, error) {
 			return err
 		}
 		i.UpdatedAt = parseStamp(updated)
+		i.Older = olderThanClearing(i.UpdatedAt, cleared)
 		out = append(out, i)
 		return nil
 	})
@@ -436,19 +487,16 @@ func readIdeas(ctx context.Context, tx *sql.Tx) ([]idea, error) {
 	return out, nil
 }
 
-// readMessages reads the Messages entry's open messages
-// (InboxQueries.fetchOpenMessages) with each row's words (InboxListRow:
-// messageTitle, messageSource without its time).
-func readMessages(ctx context.Context, tx *sql.Tx, now time.Time) ([]message, error) {
-	items, err := db.OpenInboxItemsTx(ctx, tx, now, openMessageLimit)
-	if err != nil {
-		return nil, fmt.Errorf("inboxfeed: %w", err)
-	}
+// messagesOf is items (the Messages entry's, InboxQueries.fetchOpenMessages,
+// or the folded ones) with each row's words (InboxListRow: messageTitle,
+// messageSource without its time).
+func messagesOf(ctx context.Context, tx *sql.Tx, items []db.OpenInboxItem, now time.Time) ([]message, error) {
 	out := make([]message, 0, len(items))
 	for _, it := range items {
 		mentions, _ := db.ParseInboxMentions(it.Mentions)
 		accumulated := len(mentions)+it.MentionsEarlier > 1
-		m := message{ID: int64(it.ID), WhyMatters: it.WhyMatters, Priority: it.Priority, Unread: it.ReadAt == ""}
+		m := message{ID: int64(it.ID), WhyMatters: it.WhyMatters, Priority: it.Priority, Unread: it.ReadAt == "",
+			Top: it.RuleAction == inboxrules.ActionTop, Rule: it.RuleLabel}
 		m.Stamp = parseStamp(it.At)
 		if m.Stamp.IsZero() {
 			m.Stamp = now.UTC()
@@ -641,7 +689,8 @@ func legacyCard(id string, folder int64, title, source, preview string, at time.
 // "Morning brief", "today" on today's, "Your day · Wed 22 Oct"; its plan
 // items and attention list; history is its History page (the root card's
 // only) and more whether an older page exists; its DayTitle is briefDay's
-// title, so the list row and History name a day alike.
+// title, so the list row and History name a day alike, except that today's
+// says what its short brief does (shortDayTitle).
 func dayCard(d day, today string, folder int64, history []api.BriefDay, more bool) api.Card {
 	preview := ""
 	if d.Date == today {
@@ -651,9 +700,13 @@ func dayCard(d day, today string, folder int64, history []api.BriefDay, more boo
 	if t, err := time.Parse("2006-01-02", d.Date); err == nil {
 		source = "Your day · " + t.Format("Mon 2 Jan")
 	}
+	title := briefDay(d).Title
+	if short := shortDayTitle(d.Short); d.Date == today && short != "" {
+		title = short
+	}
 	card := legacyCard(BriefCardID(d.Date), folder, "Morning brief", source, preview, d.Stamp, d.Unread,
 		api.LegacySection{Kind: api.LegacyMorningBrief, Items: d.PlanItems, Attention: d.Attention,
-			History: history, HistoryMore: more, DayTitle: briefDay(d).Title})
+			History: history, HistoryMore: more, DayTitle: title, Short: d.Short})
 	// Each plan item's facts, in item order: the phone's rows (Check,
 	// Uncheck, its row screen) read them, as on any card's rows.
 	card.RefFacts = planItemFacts(d.PlanItems)
@@ -704,77 +757,115 @@ func briefDay(d day) api.BriefDay {
 	return api.BriefDay{Date: d.Date, Stamp: formatStamp(d.Stamp), Unread: d.Unread, Title: title}
 }
 
-// tracksCard is Track my threads: "N unread" over the active tracks, its
-// time the newest track's (stopped ones included); the active tracks
-// newest first, then the stopped ones flagged.
+// olderIdeasToJudge is how many ideas awaiting a verdict are Older: no count
+// has them.
+func (l legacy) olderIdeasToJudge() int {
+	n := 0
+	for _, i := range l.ideas {
+		if i.Older && i.AwaitsVerdict {
+			n++
+		}
+	}
+	return n
+}
+
+// onlyOlder reports whether card c has older rows and, besides stopped
+// tracks, no others.
+func onlyOlder(c api.Card) bool {
+	if c.Legacy == nil {
+		return false
+	}
+	older := false
+	for _, it := range c.Legacy.Items {
+		if !it.Older && !it.Stopped {
+			return false
+		}
+		older = older || it.Older
+	}
+	return older
+}
+
+// tracksCard is Track my threads: "N unread" over the active tracks that are
+// not Older, its time the newest track's (stopped ones included); the active
+// tracks newest first, then the stopped ones flagged, then the older ones.
 func tracksCard(l legacy, folder int64) (api.Card, bool) {
 	if len(l.tracks)+len(l.stoppedTracks) == 0 {
 		return api.Card{}, false
 	}
 	var at time.Time
 	unread := 0
-	active := append([]track{}, l.tracks...)
+	sorted := append([]track{}, l.tracks...)
 	for _, t := range append(append([]track{}, l.tracks...), l.stoppedTracks...) {
-		if t.LastEventAt.After(at) {
-			at = t.LastEventAt
-		}
+		at = laterOf(at, t.NewsAt)
 	}
 	for _, t := range l.tracks {
-		if t.Unread {
+		if t.Unread && !t.Older {
 			unread++
 		}
 	}
-	sort.SliceStable(active, func(i, j int) bool {
-		if !active[i].LastEventAt.Equal(active[j].LastEventAt) {
-			return active[i].LastEventAt.After(active[j].LastEventAt)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if !sorted[i].NewsAt.Equal(sorted[j].NewsAt) {
+			return sorted[i].NewsAt.After(sorted[j].NewsAt)
 		}
-		return active[i].ID < active[j].ID
+		return sorted[i].ID < sorted[j].ID
 	})
 	items := make([]api.LegacyItem, 0, len(l.tracks)+len(l.stoppedTracks))
-	for _, t := range active {
-		items = append(items, trackItem(t, false))
+	var older []api.LegacyItem
+	for _, t := range sorted {
+		if t.Older {
+			older = append(older, trackItem(t, false))
+		} else {
+			items = append(items, trackItem(t, false))
+		}
 	}
 	for _, t := range l.stoppedTracks {
 		items = append(items, trackItem(t, true))
 	}
+	items = append(items, older...)
 	return legacyCard(TracksCardID, folder, "Track my threads", "", countLine(unread, "unread"), at, unread > 0,
 		api.LegacySection{Kind: api.LegacyTracks, Items: items}), true
 }
 
+// trackItem is a track's row. An older one has no unread mark: neither the
+// dot nor "N new".
 func trackItem(t track, stopped bool) api.LegacyItem {
 	preview := ""
-	if t.NewEvents > 0 {
+	if t.NewEvents > 0 && !t.Older {
 		preview = strconv.Itoa(t.NewEvents) + " new"
 	}
 	return api.LegacyItem{RefKind: api.RefTrack, ID: t.ID, Title: t.Text, Subtitle: "Track", Preview: preview,
-		Stamp: formatStamp(t.LastEventAt), Unread: t.Unread, High: t.Priority == "high", Stopped: stopped}
+		Stamp: formatStamp(t.NewsAt), Unread: t.Unread && !t.Older, High: t.Priority == "high", Stopped: stopped, Older: t.Older}
 }
 
 // ideasCard is Idea finder: "N to judge", its time the newest idea's; the
-// ideas awaiting a verdict first, then the rest newest first.
+// ideas awaiting a verdict first, then the rest newest first, then the older
+// ones, judged or not, which "to judge" leaves out.
 func ideasCard(l legacy, folder int64) api.Card {
 	var at time.Time
-	var decide, rest []idea
+	var decide, rest, older []idea
 	for _, i := range l.ideas {
-		if i.UpdatedAt.After(at) {
-			at = i.UpdatedAt
-		}
-		if i.AwaitsVerdict {
+		at = laterOf(at, i.UpdatedAt)
+		switch {
+		case i.Older:
+			older = append(older, i)
+		case i.AwaitsVerdict:
 			decide = append(decide, i)
-		} else {
+		default:
 			rest = append(rest, i)
 		}
 	}
-	sort.SliceStable(rest, func(a, b int) bool {
-		if !rest[a].UpdatedAt.Equal(rest[b].UpdatedAt) {
-			return rest[a].UpdatedAt.After(rest[b].UpdatedAt)
-		}
-		return rest[a].ID < rest[b].ID
-	})
+	for _, list := range [][]idea{rest, older} {
+		sort.SliceStable(list, func(a, b int) bool {
+			if !list[a].UpdatedAt.Equal(list[b].UpdatedAt) {
+				return list[a].UpdatedAt.After(list[b].UpdatedAt)
+			}
+			return list[a].ID < list[b].ID
+		})
+	}
 	items := make([]api.LegacyItem, 0, len(l.ideas))
-	for _, i := range append(decide, rest...) {
+	for _, i := range slices.Concat(decide, rest, older) {
 		items = append(items, api.LegacyItem{RefKind: api.RefIdea, ID: i.ID, Title: i.Title, Subtitle: ideaSource(i),
-			Preview: i.Essence, Stamp: formatStamp(i.UpdatedAt), Unread: i.AwaitsVerdict})
+			Preview: i.Essence, Stamp: formatStamp(i.UpdatedAt), Unread: i.AwaitsVerdict && !i.Older, Older: i.Older})
 	}
 	return legacyCard(IdeasCardID, folder, "Idea finder", "", countLine(len(decide), "to judge"), at, len(decide) > 0,
 		api.LegacySection{Kind: api.LegacyIdeas, Items: items})
@@ -796,7 +887,7 @@ func ideaSource(i idea) string {
 
 // messagesCard is the Messages entry: "N waiting", "Mentions, DMs and
 // replies", unread while one message is; its time the newest message's;
-// the messages newest first.
+// the messages newest first, the ones a rule raises before the rest.
 func messagesCard(l legacy, folder int64, st refState) api.Card {
 	msgs := append([]message{}, l.messages...)
 	var at time.Time
@@ -808,6 +899,9 @@ func messagesCard(l legacy, folder int64, st refState) api.Card {
 		unread = unread || m.Unread
 	}
 	sort.SliceStable(msgs, func(i, j int) bool {
+		if msgs[i].Top != msgs[j].Top {
+			return msgs[i].Top
+		}
 		if !msgs[i].Stamp.Equal(msgs[j].Stamp) {
 			return msgs[i].Stamp.After(msgs[j].Stamp)
 		}

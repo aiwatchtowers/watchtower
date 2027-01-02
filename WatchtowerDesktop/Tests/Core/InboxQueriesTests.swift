@@ -70,6 +70,30 @@ final class InboxQueriesTests: XCTestCase {
         }
     }
 
+    /// A raised message leads the list whatever its age, a folded one is not
+    /// in it, and the badge counts the same rows: the unread raised one, not
+    /// the unread one the limit leaves out (Go: `OpenInboxOrder`).
+    func testUnreadCountFollowsTheListedMessages() throws {
+        let db = try TestDatabase.create()
+        let ids = try db.write { conn in
+            let ids = [
+                try Self.message(conn, 1, created: "2026-10-01T07:00:00Z"),
+                try Self.message(conn, 2, created: "2026-10-21T08:00:00Z"),
+                try Self.message(conn, 3, created: "2026-10-21T09:00:00Z", readAt: "2026-10-21T10:00:00Z"),
+                try Self.message(conn, 4, created: "2026-10-21T09:30:00Z")
+            ]
+            try conn.execute(sql: "UPDATE inbox_items SET rule_action = 'top' WHERE id = ?", arguments: [ids[0]])
+            try conn.execute(sql: "UPDATE inbox_items SET rule_action = 'fold' WHERE id = ?", arguments: [ids[3]])
+            return ids
+        }
+        try db.read { conn in
+            let listed = try InboxQueries.fetchOpenMessages(conn, nowUTC: Self.now, limit: 2).map(\.item.id)
+            XCTAssertEqual(listed, [ids[0], ids[2]])
+            XCTAssertEqual(try InboxQueries.unreadOpenMessageCount(conn, nowUTC: Self.now, limit: 2), 1)
+            XCTAssertEqual(try InboxQueries.unreadOpenMessageCount(conn, nowUTC: Self.now), 2)
+        }
+    }
+
     /// A Jira row whose issue was deleted at the source is neither listed
     /// nor counted; a live issue's row is both.
     func testADeletedJiraIssueRowIsNeitherListedNorCounted() throws {

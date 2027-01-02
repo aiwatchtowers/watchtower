@@ -81,9 +81,9 @@ A chat opens where you left it: [Where a chat opens](where-a-chat-opens.md).
 
 **Other assistant chats.** The same chat appears in a target's **Assistant** tab, a track, idea, decision, recording or automation, and the Settings setup assistant, without attachments, @-mentions or branches. All but the last act through proposals; on Codex, OpenCode, Antigravity and GitHub Copilot, one that reads a folder only reads. At most three replies across all of them run at once; a fourth shows **Queued**.
 
-**Questions about Watchtower itself.** The assistant searches this guide and links the section it used. An answer can link a sidebar screen such as **Inbox**; the link opens that tab.
+**Questions about Watchtower itself.** The assistant searches this guide and links the section it used. An answer can link to a tab such as **Inbox**.
 
-Messages sent from the ⌘/ panel tell the assistant your tab and item; that note is never stored.
+Messages sent from the ⌘/ and **Help** panels tell the assistant your tab and item; that note is never stored.
 
 ## Using it
 <!-- learn
@@ -141,7 +141,7 @@ since: 0.30.1
 action: nav:chat
 -->
 
-1. Open **Chats**. A start page offers a composer, starter prompts and recent chats beside [the Chats panel](#the-chats-panel). If you left a chat less than two hours ago, the tab reopens it instead. A chat with a reply running, or an unsent draft or file, always reopens.
+1. Open **Chats**. A start page offers a composer, starter prompts and recent chats beside [the Chats panel](#the-chats-panel). A chat left less than two hours ago reopens instead; one with a reply running or an unsent draft or file always does.
 2. Press Enter to send (Shift+Enter adds a line). **Stop** (Esc) keeps what was written and offers **Continue**. **Edit** your message or **Regenerate** a reply on hover; every version is kept. Sent mid-answer, a message queues above the field until the answer ends; **Stop**, a failure or leaving the chat returns it.
 3. Type `@` to point at a person, Slack channel, Jira issue, target or track. Type `/` at the start to load one of your enabled skills.
 4. Attach files with the paperclip, drag and drop, or ⌘V: images (PNG, JPEG, GIF, WebP) up to 5 MB, PDFs up to 32 MB, text-like files up to 256 KB, 30 MB per message. Files are deleted with their chat.
@@ -180,9 +180,9 @@ since: 0.24.0
 action: hotkey:help
 -->
 
-Press **⌘/** (**Help** → **Ask Watchtower…**) on any tab to open the chat as a panel over it. It continues the conversation selected in the **Chats** tab. **New** starts a fresh conversation, and **Open in Chats** switches to the tab on this conversation.
+Press **⌘/** (**Help** → **Ask Watchtower…**) on any tab to open the chat as a panel over it. It continues the chat selected in **Chats**. **New** starts a fresh one, and **Open in Chats** opens it in the tab. The menu's **?** asks [about the screen](menu.md#ask-about-the-screen-you-are-on) in a chat of its own.
 
-**Esc** stops a running answer; a second closes the panel. In the **Chats** tab, **⌘/** puts the cursor in the message box; in a Workbench **Files** editor it still toggles a comment.
+**Esc** stops a running answer; a second closes the panel. In the **Chats** tab, **⌘/** puts the cursor in the message box; in a Workbench **Files** editor it toggles a comment.
 
 ### Artifacts
 

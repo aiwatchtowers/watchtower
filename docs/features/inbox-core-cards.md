@@ -38,7 +38,7 @@ How the Inbox feed (`internal/inboxfeed`, [inbox-core.md](inbox-core.md)) builds
 
 `legacy.go` carries each older Inbox entry as a `legacy` root card whose `legacy` section lists its rows with the words of the Mac's list row (`title`, `subtitle`, `preview`, `stamp`, `unread`, `high`). The Mac keeps drawing their panes with its own views.
 
-**Morning brief** (`brief-<date>`, at most one root card, or the day the client asked for):
+**Morning brief** (`brief-<date>`, at most one root card, or the day the client asked for). Its first lines, `legacy.short`, are in [inbox-short-brief.md](inbox-short-brief.md).
 
 - It is today's day; else today's placeholder (the owner is known, today has neither briefing nor plan, and the briefing or day-plan feature is on); else the newest past day while it is unread or older days exist, so History keeps an entry point. A single read day lists nothing. A plan made for a later day is never the root.
 - A past root card shows its unread dot but counts 0: only today's briefing counts.
@@ -50,8 +50,8 @@ How the Inbox feed (`internal/inboxfeed`, [inbox-core.md](inbox-core.md)) builds
 
 **The others:**
 
-- **Track my threads** (`tracks`) while a track exists, stopped ones included: active tracks newest first, then the stopped ones.
-- **Idea finder** (`ideas`) while an idea exists or the `idea-finder` built-in is indexed: the ideas to judge first, then the rest newest first.
+- **Track my threads** (`tracks`) while a track exists, stopped ones included: active tracks newest first, then the stopped ones, then the older ones.
+- **Idea finder** (`ideas`) while an idea exists or the `idea-finder` built-in is indexed: the ideas to judge first, then the rest newest first, then the older ones. What makes a track or an idea older: [inbox-clearing.md](inbox-clearing.md).
 - **Messages** (`messages`) while it stands in for Waiting for me and has a message.
 - **Thread briefs** (`thread-brief-<id>`): one card per `brief_context` applied in the last 24 hours, never unread.
 - **Watchman** (`watchman`) once a workbench was turned on for Watchman or any `watchman_items` row exists. The preview counts every waiting item of every night; it is unread while one waits, and never counted in the folder. Nights run 12:00 to 12:00 in `Options.Now`'s zone. Mac only.

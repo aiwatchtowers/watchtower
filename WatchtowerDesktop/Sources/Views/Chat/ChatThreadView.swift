@@ -48,8 +48,9 @@ struct ChatThreadView: View {
         if let id = chatVM.conversationID, let store = appState.readingPlaceStore {
             context.readingPlace = ChatReadingPlace(key: ChatReadingPlaceKey.conversation(id), store: store)
         }
-        // An open helper covers the thread (`ChatHelperCover`): nobody reads the chat under it.
-        context.isInSight = ChatFeedSight.isInSight(window: windowInSight, underHelper: chatVM.openedHelper != nil)
+        // An open helper covers the thread (`ChatHelperCover`), and in the help panel the sources: nobody reads the chat
+        // under them.
+        context.isInSight = ChatFeedSight.isInSight(window: windowInSight, underHelper: chatVM.openedHelper != nil || chatVM.showsSourcesOverFeed)
         // Shown once: a later opening of the chat goes to its reading place. A hit chosen since then stays.
         context.onFocusApplied = { [conversation = chatVM.conversation, focus = context.focusMessageID] in
             if conversation.focusMessageID == focus { conversation.focusMessageID = nil }
@@ -58,8 +59,10 @@ struct ChatThreadView: View {
     }
 
     /// Under a reply: the actions under review ("Review actions" on a reply stopped by the quota). **Approve all** is
-    /// ChatUI's own (`ChatApprovalServices.approveAll`).
-    private func messageAccessory(_ message: ChatFeed.Message) -> AnyView? {
+    /// ChatUI's own (`ChatApprovalServices.approveAll`). Under a ready help question the provider could not answer: its
+    /// guide section.
+    func messageAccessory(_ message: ChatFeed.Message) -> AnyView? {
+        if let section = chatVM.guideSection(under: message) { return AnyView(ReadInTheGuideLink(section: section)) }
         guard chatVM.reviewedMessageID == message.id else { return nil }
         return AnyView(ChatActionReviewView(actions: chatVM.actionFeed.rows.filter { chatVM.reviewedActionIDs.contains($0.id) }))
     }
@@ -111,6 +114,18 @@ struct ChatThreadView: View {
                     reconnectSlack: { id in await appState.reconnectSlack(accountID: id) },
                     reconnectSlackWait: { appState.cardSlackSignInWait(accountID: $0) },
                     sessionHolds: chatVM.holdsSessionCall, openBrowserPanel: chatVM.openBrowserPanel(for:))
+    }
+}
+
+/// Under a ready question's error when the provider is not signed in or did not start.
+struct ReadInTheGuideLink: View {
+    @Environment(AppState.self) private var appState
+    let section: GuideSection
+
+    var body: some View {
+        Button("Read in the guide") { appState.openGuide(section) }
+            .buttonStyle(.link)
+            .help("Open this question's section of the guide in the browser")
     }
 }
 

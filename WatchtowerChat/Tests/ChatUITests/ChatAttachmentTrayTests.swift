@@ -107,6 +107,25 @@ final class ChatAttachmentTrayTests: XCTestCase {
         XCTAssertEqual(tray.notice?.hasPrefix("pasted.txt: "), true, "an unnamed paste is pasted.txt")
     }
 
+    /// A waiting message's file comes back to the draft while a paste uploads: the refused paste is still not taken.
+    func testAFileTakenBackDuringARefusedPasteDoesNotCountAsThePaste() async throws {
+        client.respond { _ in .applied(.attachment(id: 41)) }
+        await tray.attach(.path("/tmp/acme-report.pdf"))
+        tray.setAside([41])
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .refused(code: "invalid", message: "Too big.")
+        }
+        let paste = Task { try await tray.attachPasted(Data("x".utf8), name: "") }
+        while tray.importing.isEmpty { await Task.yield() }
+        tray.takeBack([41], behind: [])
+        await gate.release()
+        let taken = try await paste.value
+        XCTAssertFalse(taken)
+        XCTAssertEqual(tray.attachments.map(\.id), [41])
+    }
+
     func testSendWaitsForImportsAndGetsTheRefusal() async {
         let gate = Gate()
         client.respond { _ in

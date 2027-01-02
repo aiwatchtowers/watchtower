@@ -357,9 +357,9 @@ final class WatchmanChatScreenTests: XCTestCase {
             !Self.showsChat(host) && DuoLayoutTests.leadingStack(host)?.viewControllers.count == 5
         }
         DuoLayoutTests.leadingStack(host)?.popViewController(animated: false)
-        try await DuoLayoutTests.turn(host, "Back to the chat") { Self.showsChat(host) }
-        // SwiftUI writes the pop back a moment after the chat is on screen.
-        try await DuoLayoutTests.turn(host, "only the chat's push is kept") { Set(navigation.localPushes.keys) == [Self.sessionKey] }
+        // The chat is on screen a moment before SwiftUI clears the binding of the screen that went.
+        try await DuoLayoutTests.turn(host, "Back to the chat") { Self.showsChat(host) && navigation.localPushes.count == 1 }
+        XCTAssertEqual(Set(navigation.localPushes.keys), [Self.sessionKey])
     }
 
     /// "In chat" on a decision opens the chat from the session's screen, and goes back to it from the chat's own.

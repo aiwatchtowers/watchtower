@@ -71,7 +71,8 @@ extension WorkbenchCLI: SpecReviewQuestionFiling {}
 ///   thread opened later picks up an answer that landed while the Desktop
 ///   was closed;
 /// - the Fix comment fields drafted from a thread, by thread key, so closing
-///   or switching the drawer keeps them for the app run.
+///   or switching the drawer keeps them for the app run;
+/// - each thread's words that were not sent, in the same way.
 ///
 /// Go writes the questions from another process, so GRDB observation never
 /// fires: the poll re-reads them.
@@ -119,6 +120,14 @@ final class SpecReviewThreadCenter {
     /// The Fix comment fields drafted from a thread, by thread key
     /// (`SpecReviewModel.fixDrafts` reads its ask's).
     var fixDrafts: [String: SpecReviewFixDraft] = [:]
+    /// The words in each thread's field that were not sent, by thread key
+    /// (`SpecReviewModel.threadDrafts` reads its ask's). Not observed: the
+    /// field holds what it shows, and `setDraft` tells the other screens. An
+    /// entry goes when its words are sent or erased, and with its review
+    /// (`dropEndedDrafts`).
+    @ObservationIgnored var threadDrafts: [String: String] = [:]
+    /// The open review screens: two windows may show one thread.
+    @ObservationIgnored private let screens = NSHashTable<SpecReviewModel>.weakObjects()
 
     @ObservationIgnored private let dbPool: DatabasePool
     @ObservationIgnored private let cli: any SpecReviewQuestionFiling
@@ -162,7 +171,7 @@ final class SpecReviewThreadCenter {
     /// Whose context each thread's chat runs on: the `turns` of the
     /// `SpecReviewThreadContext` a screen last installed in it. A closed
     /// drawer's late reading can install an older one over a newer screen's.
-    @ObservationIgnored private var installed: [String: ObjectIdentifier] = [:]
+    @ObservationIgnored private var installed: [String: Installed] = [:]
     /// The chat each thread's context was last installed in, held weakly:
     /// Watchtower's lines (`tell`) go there whoever's context it runs on —
     /// a line is no turn, so it needs no ownership. Used only while it is
@@ -170,6 +179,15 @@ final class SpecReviewThreadCenter {
     /// go (maybe still draining) is never shown again, so its lines go to
     /// `engines` or `pendingNotices` instead.
     @ObservationIgnored private var installedChats: [String: WeakChat] = [:]
+
+    /// Workbenches that are gone (their ids are never given again): no chat is made under one.
+    private var removedWorkbenches: Set<Int64> = []
+
+    private struct Installed {
+        let turns: ObjectIdentifier
+        /// The result the context was read for (`SpecReviewRow.resultFingerprint`).
+        let result: Int?
+    }
 
     private struct WeakChat {
         weak var chat: EmbeddedChatEngine?
@@ -392,18 +410,93 @@ final class SpecReviewThreadCenter {
 
     /// A screen installed its context (`turns`) in `thread`'s chat, `chat`:
     /// Watchtower's lines for the thread go there from now on, the ones
-    /// kept while no chat was known first.
+    /// kept while no chat was known first. `result`: what the context was read for.
     func noteInstalled(
-        thread: String, turns: SpecReviewThreadTurns, chat: EmbeddedChatEngine, in chats: EmbeddedChatCenter
+        thread: String,
+        turns: SpecReviewThreadTurns,
+        result: Int? = nil,
+        chat: EmbeddedChatEngine,
+        in chats: EmbeddedChatCenter
     ) {
-        installed[thread] = ObjectIdentifier(turns)
+        installed[thread] = Installed(turns: ObjectIdentifier(turns), result: result)
         installedChats[thread] = WeakChat(chat: chat, chats: chats)
         for notice in pendingNotices.removeValue(forKey: thread) ?? [] { chat.appendLocal(role: "system", text: notice) }
     }
 
     /// Whether `thread`'s chat runs on the context whose `turns` these are.
     func isInstalled(thread: String, turns: SpecReviewThreadTurns) -> Bool {
-        installed[thread] == ObjectIdentifier(turns)
+        installed[thread]?.turns == ObjectIdentifier(turns)
+    }
+
+    /// Whether `thread`'s chat runs on a context read for `result`; true
+    /// while no context is known.
+    func isInstalled(thread: String, result: Int?) -> Bool {
+        installed[thread].map { $0.result == result } ?? true
+    }
+
+    /// The workbench was deleted, or merged into another (`workbench merge` re-keyed its threads, their messages and
+    /// their saved words): its chats stop without a word. The words typed in the threads stay for `addScreen`, those
+    /// returned to a chat ahead of them; the ones still waiting come back from the saved row. The poll lets
+    /// go of its questions, which it no longer finds under the old key.
+    func workbenchRemoved(_ id: Int64) {
+        removedWorkbenches.insert(id)
+        for (thread, held) in installedChats where thread.hasPrefix("\(id):") {
+            installed[thread] = nil
+            engines[thread] = nil
+            installedChats[thread] = nil
+            if let chat = held.live, !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                threadDrafts[thread] = threadDrafts[thread].map { "\(chat.draft)\n\($0)" } ?? chat.draft
+                chat.draft = ""
+            }
+            held.chats?.dropContext(type: SpecReviewThreadKey.contextType, id: thread)
+        }
+    }
+
+    /// Whether `id` is gone: a screen still open on it makes no chat.
+    func isRemoved(workbenchID id: Int64) -> Bool { removedWorkbenches.contains(id) }
+
+    // MARK: - Unsent words
+
+    /// A screen wrote `thread`'s draft (nil: sent or erased): the others
+    /// show it. The screen itself is not told, as its field holds the words.
+    func setDraft(_ thread: String, _ text: String?, from screen: SpecReviewModel) {
+        guard threadDrafts[thread] != text else { return }
+        threadDrafts[thread] = text
+        for other in screens.allObjects where other !== screen { other.draftChangedElsewhere(thread: thread) }
+    }
+
+    /// A review screen read its ask: it follows the drafts of its threads.
+    /// The review's drafts under another workbench's id (a merge re-keyed
+    /// its threads) move to this one's, ahead of what is there.
+    func addScreen(_ screen: SpecReviewModel) {
+        screens.add(screen)
+        let (bench, review) = ("\(screen.ask.projectID)", "\(screen.rootAskID)")
+        for (thread, text) in threadDrafts {
+            let parts = thread.split(separator: ":", maxSplits: 2).map(String.init)
+            guard parts.count == 3, parts[1] == review, parts[0] != bench else { continue }
+            threadDrafts[thread] = nil
+            let moved = "\(bench):\(review):\(parts[2])"
+            threadDrafts[moved] = threadDrafts[moved].map { "\(text)\n\($0)" } ?? text
+        }
+    }
+
+    /// Drops the unsent words of the reviews that are over
+    /// (`SpecReviewThreadQueries.endedReviews`): no screen shows them again.
+    /// Run as a screen opens. A failed read drops nothing.
+    func dropEndedDrafts() async {
+        // A thread key: `<workbench>:<first ask>:<item>`.
+        func review(_ thread: String) -> Int64? {
+            let parts = thread.split(separator: ":", maxSplits: 2)
+            return parts.count == 3 ? Int64(parts[1]) : nil
+        }
+        let reviews = Set(threadDrafts.keys.compactMap(review))
+        guard !reviews.isEmpty else { return }
+        do {
+            let ended = try await dbPool.read { try SpecReviewThreadQueries.endedReviews($0, rootAskIDs: Array(reviews)) }
+            threadDrafts = threadDrafts.filter { review($0.key).map { !ended.contains($0) } ?? true }
+        } catch {
+            NSLog("SpecReviewThread: reading which reviews are over failed: %@", "\(error)")
+        }
     }
 
     /// Whether `thread` has a question the author may answer: only such a

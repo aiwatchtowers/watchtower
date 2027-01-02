@@ -189,6 +189,7 @@ inbox folders route
 inbox folders update
 inbox generate
 inbox resolve
+inbox setup draft
 inbox snooze
 instructions forget
 instructions preview

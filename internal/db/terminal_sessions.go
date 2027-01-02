@@ -1343,7 +1343,7 @@ type NewTerminalSession struct {
 	// was given (target_inherited, 00287).
 	TargetInherited bool
 	// StartPromptHash is sessionfeed.PromptHash of a first prompt the owner did
-	// not write (start_prompt_sha256, 00290); "" is NULL.
+	// not write (start_prompt_sha256, 00291); "" is NULL.
 	StartPromptHash string
 }
 

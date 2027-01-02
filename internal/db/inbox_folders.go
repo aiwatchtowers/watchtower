@@ -21,13 +21,15 @@ type InboxFolder struct {
 	Hidden                  bool
 }
 
-// ErrInboxRevisionConflict is the refusal of a folder write whose expected
-// revision is not the tree's: nothing was written. Now is the tree's
+// ErrInboxRevisionConflict is the refusal of a compare-and-set write whose
+// expected revision is not the stored one: nothing was written. A folder
+// write compares the tree's revision (inbox_folder_state), a save of the
+// Inbox setup its own (inbox_setup, SaveInboxSetup). Now is the stored
 // revision, Given the caller's.
 type ErrInboxRevisionConflict struct{ Now, Given int64 }
 
 func (e *ErrInboxRevisionConflict) Error() string {
-	return fmt.Sprintf("inbox folder revision conflict (revision %d, you had %d)", e.Now, e.Given)
+	return fmt.Sprintf("inbox revision conflict (revision %d, you had %d)", e.Now, e.Given)
 }
 
 // InboxFolderTree reads the folder tree in one read-only transaction: the
@@ -227,10 +229,7 @@ func resolveOutputFolderTx(tx *sql.Tx, automationID, runID int64, stamp string, 
 	if err := tx.QueryRow(routeTitleSQL, automationID).Scan(&route); err != nil {
 		return nil, fmt.Errorf("reading the inbox folder of automation %d: %w", automationID, err)
 	}
-	line := clipStepText(fmt.Sprintf("folder %q not found — shown in %s", o.FolderSlug, route))
-	if _, err := tx.Exec(`INSERT INTO automation_run_steps (run_id, seq, kind, name, args_json, status, started_at, finished_at)
-		VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM automation_run_steps WHERE run_id = ?), 'log', 'log', ?, 'ok', ?, ?)`,
-		runID, runID, line, stamp, stamp); err != nil {
+	if err := logRunLineTx(tx, runID, stamp, fmt.Sprintf("folder %q not found — shown in %s", o.FolderSlug, route)); err != nil {
 		return nil, fmt.Errorf("journaling the missing folder %q: %w", o.FolderSlug, err)
 	}
 	return nil, nil

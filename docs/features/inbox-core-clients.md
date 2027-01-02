@@ -8,12 +8,13 @@ Specs: `docs/superpowers/specs/2026-11-28-inbox-redesign-design.md`, `docs/super
 
 - **Filters** (`InboxListFilter`): `all` is the root's cards plus every waiting card of every shown folder, so its waiting group matches the folders' sums. `needsApproval`, `waitingForMe` (its cards and the Messages stand-in) and `folder(id)` are the others. A hidden folder's cards are never listed.
 - **Falling back.** A feed never changes the picked filter, except that a folder that disappeared or was hidden falls back to All (`keepListFilterShown` on the Mac, `InboxFilterMenu.shown` on the phone). The Mac saves the owner's pick (`inbox.folder`; a route's folder is not saved). The phone starts at All each launch.
-- **Groups** are Go's `Card.group`; a card from an older tower is grouped from its stamp. Under `all` the waiting group ranks approvals, then reminders, then the rest, as Go's `waitingKindRank`. Every other filter keeps the feed's order.
+- **Groups** are Go's `Card.group`; a card from an older tower is grouped from its stamp. Under `all` the waiting group ranks approvals, then reminders, then cards with a raised message that waits, then the rest, as Go does. Every other filter keeps the feed's order.
 - **Thread rows.** A card with waiting ref rows becomes one entry per waiting row, five at most before "▸ N more threads" (`inbox.expandedThreadFolds`). The group's count is the rows that wait. Earlier starts folded (`inbox.earlierFolded`).
 - **Older fold.** Under `all` only, waiting entries marked `older` fold under one line at the end of the group (`InboxListGroup.olderFold`, "▸ Older than 7 days · M"), collapsed by default.
   - Never under `needsApproval` (APPROVAL-01: every open approval is drawn), `waitingForMe` or a folder.
   - The group header still counts every waiting row. M is the rows the fold lists plus, on the phone, `FolderMore.waitingOlder` of the shown folders. Home's M and the fold's M differ only by rows hidden on this device (`InboxHiddenRows`).
   - The open state is never saved. It survives a reload, closes on relaunch and resets when M reaches 0. An older tower sends no flags, so there is no fold.
+- **Folded by your rules** and the line about the clearing stand outside the groups: [inbox-rules.md](inbox-rules.md), [inbox-clearing.md](inbox-clearing.md).
 - **Rows.** A waiting entry carries its symbol, title, meta, next step and detail. An entry offers an inline decision only when its content can be seen on the row (STRIP-03): a Confluence edit, a connector call (`contentMustBeSeen`) and a pending `save_automation` are decided in the card. That last card's **Open Draft** opens the recipe editor, whose save settles the proposal (`actions settle-draft`, [automations.md](automations.md)).
 
 ## Badge
@@ -29,7 +30,8 @@ Code: `Views/Inbox/List`, `Views/Inbox/Card`, `ActionStripViewModel` and its ext
 - One `PanelSplit` of the list panel (`inbox.listPanelWidth`, 280 to 480; hidden with the card header's toggle or ⌥⌘S, `inbox.listPanelHidden`) and the card pane. **Inbox ⌄** (`InboxListSwitcher`) opens the filters and folders. A card is not dragged onto a folder: **Move Automation to Folder** is in the row's menu and the card's ⋯.
 - An approval's decision stays in the card body (`MacAgentActionCard`), which alone knows an edited draft.
 - **Keys** (`InboxListKeys`): ↑/↓ select, ⌘↩ presses the primary as drawn (STRIP-03) and never a row of a closed fold, Space marks read. Go has no unread verb, so a read card stays read.
-- **Read only by the owner's pick.** The automatic selection on entering, or after a card leaves, never marks a card read (`testAutoSelectionDoesNotMarkRead`). A card that left shows "This card is gone".
+- **Read only by the owner's pick.** The automatic selection on entering, or after a card leaves, never marks a card read (`testAutoSelectionDoesNotMarkRead`). A card that left shows "This card is no longer in the Inbox".
+- Under **All** the list ends with the modules that are not set up (`InboxNotSetUpLine`, [quiet-start.md](quiet-start.md)): the Mac's own view, not a part of the feed.
 - The Tune icon puts `InboxTuningPanelHost` in the card pane's place ([tuning-chat.md](tuning-chat.md)).
 
 **Which facts the Mac does not decide.** It draws them from the feed's `Card`:
@@ -51,6 +53,6 @@ Code: `Views/Inbox/List`, `Views/Inbox/Card`, `ActionStripViewModel` and its ext
 
 `Views/Home`, `Services/HomeInboxCenter.swift`. Layout and the other blocks: [first-run.md](first-run.md).
 
-- **Waiting for you** (`HomeWaitingZoneView`, `HomeWaitingModel`) splits the `all` filter's waiting group by `older`: **New · N** (newest first) and **Older · M** (oldest first, Review only). N and M are Go's sums over the shown folders, never a count of the drawn rows. **Review** and **N more in Inbox** open All with the fold open (`HomeInboxDestination.allOlder`).
+- **Waiting for you** (`HomeWaitingZoneView`, `HomeWaitingModel`) splits the `all` filter's waiting group by `older`: **New · N** (newest first, raised messages in the first places messages hold) and **Older · M** (oldest first, Review only). N and M are Go's sums over the shown folders, never a count of the drawn rows. **Review** and **N more in Inbox** open All with the fold open (`HomeInboxDestination.allOlder`).
 - **Dismiss all older than 30 days** plans from a fresh unfiltered read (`HomeDismissPlan`: pending approvals stamped more than 30 × 24 h before `built_at`) and rejects them one by one through `inbox.act`.
 - A failed read says "Couldn't read the Inbox.", never "All clear". **Day** (`HomeDayZoneView`) takes today's urgent lines from the same feed.

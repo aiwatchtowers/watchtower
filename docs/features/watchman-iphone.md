@@ -17,6 +17,8 @@ Overview: [watchman.md](watchman.md). The chat: [watchman-chat.md](watchman-chat
 - **Model**: a waiting message runs on the pick it was sent with. A provider no longer offered runs on Auto and sets `orchestrator_turns.pick_dropped`. A pick that cannot be read is a failed start.
 - **Age**: up to 30 minutes of waiting do not count against the 10-minute rule (`PhoneTurnMaxAge`); after that the turn may only read.
 
+- **The Mac's own composer** does not use `chat_taken_turns`: a message typed there during a turn waits in the app ([embedded-chat.md](embedded-chat.md), "Sending while a turn runs"). Both queues take the same turn lock; a Mac message that loses it stays first and goes at the view's next look at the lock, so only while the chat is on screen.
+
 ## The drain (`DrainTakenTurns`)
 
 It runs on a store, a child's end, the hub's start and its 5 s tick, and starts the oldest waiting message of a free chat with the stored turn id.

@@ -55,10 +55,11 @@ package enum EmptyStateAction: Equatable, Sendable {
     case allowBackgroundAI
 }
 
-/// The per-tab copy (first-run spec §1.5). UI text is English only.
+/// The per-tab copy (first-run spec §1.5). UI text is English only. The
+/// tab modules of `ModuleTable` take their one sentence from here.
 package enum EmptyStateCopyTable {
     /// Keyed by `SidebarDestination.rawValue` (SidebarDestination lives in the
-    /// Desktop target; Workbench's persisted raw value is "projects"), plus
+    /// Desktop target), plus
     /// the Inbox legacy lists' own keys (`InboxLegacyList.emptyCopyKey`) and the
     /// Inbox folders' (`InboxFolderListContent.emptyCopyKey`); `folderTitle`
     /// fills an owner folder's `{folder}`.
@@ -87,7 +88,7 @@ package enum EmptyStateCopyTable {
     /// Raw values with intentionally no shared empty state (usage,
     /// mcpServer, chat keep theirs; home is never empty; connections always
     /// shows a card per service; notifications always lists the catalog).
-    package static let exempt: Set<String> = ["usage", "mcpServer", "chat", "home", "connections", "notifications"]
+    package static let exempt: Set<String> = ["usage", "mcpServer", "chat", "home", "connections", "notifications", "projects"]
 
     private static let rows: [String: EmptyStateCopy] = [
         "catchUp": EmptyStateCopy(
@@ -144,10 +145,6 @@ package enum EmptyStateCopyTable {
             icon: "binoculars", title: "No tracks yet",
             landsHere: "Ongoing topics Watchtower follows across channels.",
             feature: .tracks, primaryAction: nil),
-        "projects": EmptyStateCopy(
-            icon: "folder.badge.gearshape", title: "No workbenches yet",
-            landsHere: "Boards bound to a folder, where Claude Code or Codex works.",
-            feature: nil, primaryAction: .tabAction(label: "Add a folder")),
         "automations": EmptyStateCopy(
             icon: "gearshape.2", title: "No automations yet",
             landsHere: "Recipes the assistant runs for you on a schedule, on an event or at a click.",

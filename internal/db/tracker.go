@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -86,11 +87,14 @@ type TrackerIssueFilter struct {
 	ReporterIDs     []string // reporter_id IN (...)
 	ReporterSlackID string
 	Key             string
-	OpenOnly        bool   // status_category != 'done'
-	ActiveOnly      bool   // status_category IN ('todo','in_progress')
-	UpdatedAfter    string // updated_at > ? (the connectors' fixed-width UTC form)
-	NewestFirst     bool   // order by updated_at DESC only, instead of priority first
-	Limit           int    // 0 = no limit
+	Keys            []string // key IN (...)
+	DueBefore       string   // due_date set and < ? (yyyy-MM-dd)
+	Connected       bool     // only accounts that are on and neither removed nor purged
+	OpenOnly        bool     // status_category != 'done'
+	ActiveOnly      bool     // status_category IN ('todo','in_progress')
+	UpdatedAfter    string   // updated_at > ? (the connectors' fixed-width UTC form)
+	NewestFirst     bool     // order by updated_at DESC only, instead of priority first
+	Limit           int      // 0 = no limit
 }
 
 const trackerIssueColumns = `tracker, account_id, issue_id, key, project_key, title, description_text,
@@ -107,6 +111,16 @@ const trackerIssueColumns = `tracker, account_id, issue_id, key, project_key, ti
 func (db *DB) ListTrackerIssues(f TrackerIssueFilter) ([]TrackerIssue, error) {
 	q, args := trackerIssueQuery(f)
 	rows, err := db.Query(q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list tracker issues: %w", err)
+	}
+	return scanTrackerIssues(rows)
+}
+
+// ListTrackerIssuesTx is ListTrackerIssues inside the caller's transaction.
+func ListTrackerIssuesTx(ctx context.Context, tx *sql.Tx, f TrackerIssueFilter) ([]TrackerIssue, error) {
+	q, args := trackerIssueQuery(f)
+	rows, err := tx.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list tracker issues: %w", err)
 	}
@@ -141,6 +155,18 @@ func trackerIssueQuery(f TrackerIssueFilter) (string, []any) {
 	if f.Key != "" {
 		q += ` AND key = ?`
 		args = append(args, f.Key)
+	}
+	if len(f.Keys) > 0 {
+		q += ` AND key IN (` + sqlPlaceholders(len(f.Keys)) + `)`
+		args = appendStrings(args, f.Keys)
+	}
+	if f.DueBefore != "" {
+		q += ` AND due_date != '' AND due_date < ?`
+		args = append(args, f.DueBefore)
+	}
+	if f.Connected {
+		q += ` AND EXISTS (SELECT 1 FROM tracker_accounts a WHERE a.tracker = tracker_issues.tracker
+			AND a.id = tracker_issues.account_id AND a.status != 'purged')`
 	}
 	if f.OpenOnly {
 		q += ` AND status_category != 'done'`

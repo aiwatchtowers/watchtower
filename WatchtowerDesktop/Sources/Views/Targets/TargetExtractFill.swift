@@ -31,7 +31,7 @@ enum TargetExtractOutcome: Equatable {
     case nothing
 }
 
-/// Merge rules for "Extract with AI" results, plus the request text the button
+/// Merge rules for "Split into several…" results, plus the request text the button
 /// sends. Pure by construction: no view state, no I/O.
 enum TargetExtractFill {
     /// Decides how `proposals` land on `draft`. A single proposal fills the

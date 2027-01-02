@@ -115,7 +115,7 @@ A part has the level of its most critical submodule.
 | Submodule | Level | Data | What it does | Read more |
 |---|---|---|---|---|
 | Home | C1 | D | Start screen: what needs attention now, switches and Learn cards. | [home](guide/features/home.md), [learn](features/learn.md) |
-| Inbox | C1 | MDO | One feed of cards from automations, reminders and work that waits for the owner; folders, Needs approval, Tune chat. | [inbox](guide/features/inbox.md), [inbox-core](features/inbox-core.md), [inbox-folders](features/inbox-folders.md) |
+| Inbox | C1 | MDO | One feed of cards from automations, reminders and work that waits for the owner; folders, Needs approval, Tune chat. | [inbox](guide/features/inbox.md), [inbox-core](features/inbox-core.md), [inbox-folders](features/inbox-folders.md), [inbox-rules](features/inbox-rules.md), [inbox-setup](features/inbox-setup.md) |
 | Attention detection | C2 | MP | Finds mentions, DMs, replies and mail addressed to the owner and closes them when answered. No AI. | [attention-detection](features/attention-detection.md) |
 | Catch Up | C3 | MD | Recap of a period the owner was away for. | [catch-up](guide/features/catch-up.md), [catchup](features/catchup.md) |
 | Briefing | C3 | D | One morning read of the day. | [briefings](guide/features/briefings.md) |
@@ -124,7 +124,7 @@ A part has the level of its most critical submodule.
 | Statistics | C3 | MP | Activity by channel and by person. | [statistics](guide/features/statistics.md) |
 | Reaction commands | C2 | MO | A Slack reaction becomes a Watchtower action. | [reaction-commands](features/reaction-commands.md) |
 
-- **Go:** `briefing`, `catchup`, `customtracks`, `digest`, `inbox`, `inboxfeed`, `inboxfolders`, `inboxtune`, `reactioncmd`, `tracks`
+- **Go:** `briefing`, `catchup`, `customtracks`, `digest`, `freshstart`, `inbox`, `inboxfeed`, `inboxfolders`, `inboxrules`, `inboxsetup`, `inboxtune`, `reactioncmd`, `tracks`
 - **Swift and others:** Views/Home, Inbox, CatchUp, Briefings, Digests, Tracks, Statistics
 
 <a id="part-plan"></a>
@@ -325,7 +325,7 @@ A part has the level of its most critical submodule.
 
 | Submodule | Level | Data | What it does | Read more |
 |---|---|---|---|---|
-| Onboarding and first run | C3 | O | Goals, connections, welcome tour, Learn cards. | [welcome-tour](guide/features/welcome-tour.md), [onboarding-v2](features/onboarding-v2.md), [first-run](features/first-run.md) |
+| Onboarding and first run | C3 | O | Goals, connections, welcome tour, Learn cards. | [welcome-tour](guide/features/welcome-tour.md), [onboarding-v2](features/onboarding-v2.md), [first-run](features/first-run.md), [modules](features/quiet-start.md) |
 | Feature Manager | C2 | O | Turn product parts on and off. | [features-on-and-off](guide/concepts/features-on-and-off.md), [feature-manager](features/feature-manager.md) |
 | Menu bar, daemon and updates | C1 | T | Tray, background process, self-update. | [menu-bar-and-updates](guide/features/menu-bar-and-updates.md), [tray-daemon-lifecycle](features/tray-daemon-lifecycle.md) |
 | Mac load | C3 | T | CPU, memory and disk of this Mac; off by default. | [mac-load](guide/features/mac-load.md), [mac-load](features/mac-load.md) |
@@ -468,7 +468,7 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 
 ### Go packages (`internal`)
 
-173 modules, 269 packages with the nested ones: 89 at C1, 64 at C2, 64 at C3, 52 at C4. Grouped by business part; nested packages follow their parent. The number after a name is how many other `internal` packages import it, tests left out.
+176 modules, 272 packages with the nested ones: 89 at C1, 67 at C2, 64 at C3, 52 at C4. Grouped by business part; nested packages follow their parent. The number after a name is how many other `internal` packages import it, tests left out.
 
 #### Staying informed: Go
 
@@ -477,11 +477,14 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 | `briefing` (3) | C3 | DM | AW | Provides the daily briefing generation pipeline. | A wrong or missing morning brief; it can be generated again | [automations](inventory/automations.md) |
 | `catchup` | C3 | DM | AW | Builds an on-demand absence recap: one persisted document per time window composed from the summaries Watchtower already keeps plus the items that arrived for the owner in that window (inbox, tracks, targets). | A recap leaves out something important | [catchup](inventory/catchup.md) |
 | `customtracks` (2) | C3 | MD | AW | Scans user-authored custom tracks (tracks with origin='custom') over recent cross-source activity and produces an event timeline (track_events) of relevant updates. | False or missed track events | [tracks](inventory/tracks.md) |
-| `digest` (36) | C2 | MD | ARWF | Provides digest generation and pipeline for summarizing workspace conversations. | Raw messages go to the wrong model; every feature built on digests gets bad input | [history-backfill](inventory/history-backfill.md), [local-only](inventory/local-only.md) |
+| `digest` (37) | C2 | MD | ARWF | Provides digest generation and pipeline for summarizing workspace conversations. | Raw messages go to the wrong model; every feature built on digests gets bad input | [history-backfill](inventory/history-backfill.md), [local-only](inventory/local-only.md) |
+| `freshstart` (3) | C2 | MDO | WX | Clears the old Inbox once and remembers what was there, so that the detectors do not bring it back. | More than the Inbox is deleted, or something that still needs the owner never comes back | [inbox-pulse](inventory/inbox-pulse.md), [account-purge](inventory/account-purge.md) |
 | `inbox` (2) | C2 | MP | AW | Detects messages awaiting the owner's response and resolves them by rule. | A message that needs the owner is never shown, or is closed too early | [inbox-pulse](inventory/inbox-pulse.md), [owner-identity](inventory/owner-identity.md); surface: llm-injection |
 | `inboxfeed` (6) | C2 | DO | WX | The one Inbox implementation: it builds the feed both clients draw (inbox.feed) from one read-only snapshot. | Cards or approvals disappear from both the Mac and the phone | [inbox-folders](inventory/inbox-folders.md), [reaction-commands](inventory/reaction-commands.md) |
 | `inboxfeed/feedtest` | C4 | - | - | Seeds an Inbox of the size the speed gates are measured on, for BenchmarkInboxFeedBuild and the socket round-trip benchmark. | Test support | [inbox-folders](inventory/inbox-folders.md), [reaction-commands](inventory/reaction-commands.md) |
 | `inboxfolders` (3) | C3 | O | WX | The Inbox menu's folder tree: its rules (the fixed root and Needs approval, depth, count, titles, icons, slugs) and its five writes. | The folder tree or its order is lost | [inbox-folders](inventory/inbox-folders.md) |
+| `inboxrules` (4) | C2 | - | - | Decides which of the owner's Inbox rules an item follows: first, folded or neither. | A message that needs the owner is folded | [inbox-pulse](inventory/inbox-pulse.md) |
+| `inboxsetup` (1) | C2 | MPO | AW | Serves the Inbox setup: the rules and guesses, the save, and the AI draft from the owner's words. | A rule names a person the owner did not mean, and their messages are folded | [inbox-pulse](inventory/inbox-pulse.md); surface: llm-injection |
 | `inboxtune` (1) | C3 | O | W | Holds the tools of the Inbox's Tune chat, served on the tools.SurfaceInboxTuning surface. | The chat changes the wrong Inbox rule | [inbox-folders](inventory/inbox-folders.md) |
 | `reactioncmd` (2) | C2 | MO | AW | Turns the owner's Slack reactions into Watchtower agent-actions: a reaction whose emoji is in the dictionary (reaction_command_map) becomes a command that gathers the reacted message's context and dispatches a. | A reaction starts the wrong action, or the same action twice | [reaction-commands](inventory/reaction-commands.md); surface: llm-injection |
 | `tracks` (2) | C3 | MD | AW | Provides per-channel extraction of action-item tracks with cross-channel merging. | Tracks merge wrongly or repeat | [tracks](inventory/tracks.md) |
@@ -642,7 +645,7 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 | `oauthclient` (8) | C1 | S | W | Keeps one account's own OAuth client: the client an account added from a company bundle signed in with, so its refresh still finds that client when the bundle is gone. | Refresh uses the wrong client and the account is signed out | [account-purge](inventory/account-purge.md), [linear](inventory/linear.md), [policy](inventory/policy.md), [slack-accounts](inventory/slack-accounts.md); surface: auth-secrets |
 | `oauthpage` (3) | C3 | - | NR | Renders the page every loopback OAuth callback serves (Slack, Jira, Google, Gmail, Outlook, MCP connections) and brings the desktop app back to the front once a Desktop-started sign-in is done. | The browser page after sign-in is wrong | surface: auth-secrets |
 | `oauthpage/oauthpagetest` | C4 | - | - | Holds test helpers for the loopback OAuth logins. | Test support | surface: auth-secrets |
-| `slack` (21) | C1 | SMP | EN | Provides Slack API client and utilities with rate limiting support. | A message is sent wrongly, or Slack limits are broken | surface: network-ssrf |
+| `slack` (22) | C1 | SMP | EN | Provides Slack API client and utilities with rate limiting support. | A message is sent wrongly, or Slack limits are broken | surface: network-ssrf |
 | `slackapp` (1) | C1 | S | ENWFX | Sets up a company's own Watchtower app in its Slack workspace from a configuration token: it builds our manifest (or merges it into an app the company already has). | A company's Slack app is changed wrongly, or its token leaks | [slack-accounts](inventory/slack-accounts.md); surface: auth-secrets |
 | `slackauth` (2) | C1 | S | NW | Keeps Slack user tokens fresh: every token reader goes through LoadFresh. | A Slack token is lost during refresh | [slack-accounts](inventory/slack-accounts.md); surface: auth-secrets |
 | `slackbackfill` | C3 | M | NF | `watchtower slack backfill`: an owner-run refetch of a past date range of one Slack account through the history backfill's search (sync.Orchestrator.BackfillSearch). | A refetch misses messages or overloads the API | - |
@@ -682,13 +685,13 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 | `llmusage` (17) | C3 | T | WF | Records one ledger row per LLM call made by a Watchtower process. | AI cost is counted wrongly | [plan-usage](inventory/plan-usage.md) |
 | `planusage` (3) | C3 | T | WF | Reads the owner's Claude plan limits (5-hour, weekly, per-model weekly) from the installed Claude Code's get_usage answer, and the limits of other harnesses that report them (Codex, Antigravity); stores samples and projects when each limit is hit. | Plan limits are shown wrongly | [plan-usage](inventory/plan-usage.md) |
 | `pricing` (4) | C4 | T | - | Holds the Anthropic price table shared by agent analytics (agentlog) and the LLM usage ledger (llmusage), and the OpenAI table agent analytics prices Codex sessions with (CodexCost). | Costs are shown wrongly | - |
-| `prompts` (27) | C2 | DO | W | Provides prompt management, storage, and tuning for AI-powered features. | Quality of every AI feature changes; the owner's prompt edits are lost | [coach](inventory/coach.md), [targets](inventory/targets.md); surface: llm-injection |
+| `prompts` (28) | C2 | DO | W | Provides prompt management, storage, and tuning for AI-powered features. | Quality of every AI feature changes; the owner's prompt edits are lost | [coach](inventory/coach.md), [targets](inventory/targets.md); surface: llm-injection |
 | `providerhealth` (1) | C3 | T | F | Stores installation-wide quota circuits. | Calls stop, or go on after the quota ends | - |
 | `providerrouting` (4) | C1 | M | - | Bounds quota-only routing. | Data goes to a provider the owner did not allow | - |
 | `providers` (33) | C1 | ST | NRF | The single source of truth for the AI provider registry: which backends exist, their default per-tier models, and how a config resolves to concrete light/strong models. | An AI provider key leaks, or work goes to the wrong provider | [policy](inventory/policy.md) |
 | `providers/caps` (15) | C2 | T | - | The transport capability table: what each AI provider's transport offers. | A feature trusts a guard its provider does not have | - |
 | `providers/transport` (1) | C2 | M | A | The one client factory: a row per registry provider whose constructors take an Options struct, so a caller states what it needs up front instead of probing a client for optional setters. | All AI calls are built with wrong options | - |
-| `replyschema` (11) | C3 | T | - | Builds the JSON schema a local model's reply is constrained to, from the Go type the reply's parser reads. | Replies of local models cannot be read | - |
+| `replyschema` (12) | C3 | T | - | Builds the JSON schema a local model's reply is constrained to, from the Go type the reply's parser reads. | Replies of local models cannot be read | - |
 | `replyschema/schematest` | C4 | - | - | Checks a reply schema against a full sample reply and the value the pipeline's own parser made of it. | Test support | - |
 | `sessions` (2) | C4 | T | F | Manages concurrency limiting for Claude CLI calls. | Too many AI calls run at once | - |
 | `streamline` (3) | C3 | M | - | Reads the JSONL output of an LLM CLI child (claude, codex) one line at a time, the same way on every transport: a line up to MaxLine bytes is returned. | Long AI replies are cut | - |
@@ -792,7 +795,7 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 |---|---|---|---|---|---|---|
 | `config` (49) | C1 | SO | F | Manages watchtower configuration loading and management. | The owner's settings are lost, or a privacy setting reads as off | [backup](inventory/backup.md), [features](inventory/features.md), [local-only](inventory/local-only.md) |
 | `daemon` (1) | C2 | MOD | ANRWFX | Background daemon: the cycle that syncs sources and runs pipelines. | Sync and every background job stop | 18 contract files |
-| `db` (116) | C1 | SMPDO | WFX | Provides database operations and schema management for watchtower's SQLite database. | All of the owner's data is lost, damaged or unreadable | 34 contract files; surface: crypto-sync, data-lifecycle |
+| `db` (118) | C1 | SMPDO | WFX | Provides database operations and schema management for watchtower's SQLite database. | All of the owner's data is lost, damaged or unreadable | 34 contract files; surface: crypto-sync, data-lifecycle |
 | `db/cmd/cachebench` | C4 | - | FX | Benchmark of the encrypted database cache sizes. | A measurement is wrong | - |
 | `db/lockmetrics` (3) | C3 | T | F | Records slow SQLite write-lock waits and holds, busy errors and WAL samples as JSON lines in `<workspace>/dblock.jsonl`, next to the DB file. | Slow locks are not recorded | - |
 | `dbfile` (3) | C1 | M | - | Holds the one rule that tells a plaintext SQLite file from an encrypted one: the file's header decides. | An encrypted file is treated as plaintext, or the reverse | - |
@@ -808,11 +811,11 @@ Root commands of `watchtower`; most have subcommands. The level is that of the m
 | `platform` (7) | C1 | T | NF | Holds the operating-system specifics of local unix sockets every Watchtower server shares: who is at the other end of a connection. | Another user's process is accepted on a local socket | surface: local-endpoints |
 | `powerstate` (1) | C4 | T | - | Battery and power state of the Mac. | The daemon works at the wrong time and uses battery | - |
 | `proctest` | C4 | - | - | Holds test-only process helpers: waiting for a process to end on a kernel event, never by polling or against a clock. | Test support | - |
-| `sqlcipher` (12) | C1 | SM | WF | In-repo SQLCipher build of mattn/go-sqlite3: the encrypted SQLite driver (cgo). | The database cannot be opened or is not encrypted | surface: crypto-sync, supply-chain |
+| `sqlcipher` (13) | C1 | SM | WF | In-repo SQLCipher build of mattn/go-sqlite3: the encrypted SQLite driver (cgo). | The database cannot be opened or is not encrypted | surface: crypto-sync, supply-chain |
 | `sqlcipher/cmd/interop` | C4 | - | - | Go half of the Go and Swift encryption interop test. | Test support | surface: crypto-sync |
 | `textutil` (13) | C4 | - | - | Holds small text helpers shared by the prompt builders. | Prompt text is cut wrongly | - |
-| `tower` (10) | C1 | O | NWF | The one interface every client reaches Watchtower's data through: a registry of named commands (domain.verb), an envelope, and a request ledger (tower_requests) that applies each write command once. | A client write is applied twice or without rights | surface: local-endpoints |
-| `tower/api` (11) | C2 | OM | - | Holds the tower interface's wire types: the envelope every transport carries and each command's request and response. | The Mac, the phone and Go disagree about a command | - |
+| `tower` (11) | C1 | O | NWF | The one interface every client reaches Watchtower's data through: a registry of named commands (domain.verb), an envelope, and a request ledger (tower_requests) that applies each write command once. | A client write is applied twice or without rights | surface: local-endpoints |
+| `tower/api` (12) | C2 | OM | - | Holds the tower interface's wire types: the envelope every transport carries and each command's request and response. | The Mac, the phone and Go disagree about a command | - |
 | `tower/commands` (1) | C2 | O | - | The one place every package registers its tower commands, so the daemon socket, the hub and the generator see one table. | A command is missing for every client | - |
 | `tower/gen` | C3 | - | RF | Writes the Swift side of the tower interface from the Go types registered in internal/tower/commands: the types, the command list. | Generated Swift is wrong | - |
 | `transporttest` | C4 | - | - | The transport contract suite: one scenario table run against every LLM transport adapter at the batch, stream and chat levels, and against the Workbench session agents. | Test support | [llm-transport](inventory/llm-transport.md) |

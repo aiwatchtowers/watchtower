@@ -112,6 +112,62 @@ func (s *purgeSteps) knowledge(kind, prefix string) {
 	s.del("document links "+prefix, "doc_links", `from_kind = ? AND from_ref >= ? AND from_ref < ?`, kind, lo, hi)
 }
 
+// freshSeenOfAccount is the predicate of what the fresh start remembered of
+// one account (inbox_fresh_seen: source is the account's kind — google |
+// imap | calendar | jira | linear —, then the account id). The rows go only
+// with their account: a purge step, and the delete of a Google, mail or
+// calendar account in its own transaction (deleteFreshSeenTx).
+const freshSeenOfAccount = `source = ? AND account_id = ?`
+
+// freshSeen adds the step for what the fresh start remembered of the
+// account: its mail, events, issues and comments are deleted, so one fetched
+// again later is new.
+func (s *purgeSteps) freshSeen(source string, accountID int64) {
+	s.del("fresh start records", "inbox_fresh_seen", freshSeenOfAccount, source, accountID)
+}
+
+// keptEventSeen is the predicate of what the fresh start remembered of the
+// Google account's events that are still stored: the ones a wipe keeps for a
+// recording. A row already under account 0 is left out, so a repeated step
+// ends.
+const keptEventSeen = `source = 'google' AND account_id = ? AND kind = 'event'
+		   AND EXISTS (SELECT 1 FROM calendar_events e WHERE e.id = inbox_fresh_seen.ref)
+		   AND NOT EXISTS (SELECT 1 FROM inbox_fresh_seen z
+		                    WHERE z.source = 'google' AND z.account_id = 0 AND z.kind = 'event' AND z.ref = inbox_fresh_seen.ref)`
+
+// keepEventSeen adds the step that moves those rows to account 0, the account
+// of a calendar that names none: the kept event stays seen after its account
+// is gone, and when another account takes its calendar. It runs after the
+// step that deletes the account's events and before freshSeen.
+func (s *purgeSteps) keepEventSeen(accountID int64) {
+	*s = append(*s, PurgeStep{
+		Name:  "fresh start records of kept events",
+		Table: "inbox_fresh_seen",
+		SQL: `UPDATE inbox_fresh_seen SET account_id = 0
+			WHERE rowid IN (SELECT rowid FROM inbox_fresh_seen WHERE ` + keptEventSeen + ` LIMIT ?)`,
+		Count: `SELECT count(*) FROM inbox_fresh_seen WHERE ` + keptEventSeen,
+		Args:  []any{accountID},
+	})
+}
+
+// keepEventSeenTx is keepEventSeen inside the transaction that deletes the
+// account, after its events and before deleteFreshSeenTx.
+func keepEventSeenTx(tx *sql.Tx, accountID int64) error {
+	if _, err := tx.Exec(`UPDATE inbox_fresh_seen SET account_id = 0 WHERE `+keptEventSeen, accountID); err != nil {
+		return fmt.Errorf("keeping the fresh start records of google account %d's kept events: %w", accountID, err)
+	}
+	return nil
+}
+
+// deleteFreshSeenTx deletes what the fresh start remembered of one account,
+// inside the transaction that deletes the account.
+func deleteFreshSeenTx(tx *sql.Tx, source string, accountID int64) error {
+	if _, err := tx.Exec(`DELETE FROM inbox_fresh_seen WHERE `+freshSeenOfAccount, source, accountID); err != nil {
+		return fmt.Errorf("deleting the fresh start records of %s account %d: %w", source, accountID, err)
+	}
+	return nil
+}
+
 // streamDigests adds the steps for one account's stream digests of kind
 // (gmail | jira | linear): each digest's pending knowledge marks, then its
 // knowledge documents, as key ranges (ids read by PurgeSteps outside any
@@ -349,6 +405,8 @@ func googleSteps(s *purgeSteps, id int64, digests []int64) {
 	s.del("local ideas state", "ai_local_state",
 		`tag = 'ideas.digest_email' AND item >= ? AND item < ?`, gLo, gHi)
 
+	s.keepEventSeen(id)
+	s.freshSeen("google", id)
 	s.streamDigests("gmail", id, digests)
 	s.knowledge("gmail", gmailPrefix)
 	s.del("history backfill", "history_backfill", `source_kind = 'gmail' AND account_id = ?`, id)
@@ -391,6 +449,7 @@ func jiraSteps(s *purgeSteps, id int64, digests []int64, spaces []extSpace) {
 		AND NOT EXISTS (SELECT 1 FROM doc_links l WHERE l.from_kind = ext_sources.provider
 		                AND l.from_ref >= `+spacePrefix+` || ':' AND l.from_ref < `+spacePrefix+` || ';')`, id)
 
+	s.freshSeen("jira", id)
 	s.streamDigests("jira", id, digests)
 	s.knowledge("jira", fmt.Sprintf("jira:%d:", id))
 	s.del("history backfill", "history_backfill", `source_kind = 'jira' AND account_id = ?`, id)
@@ -406,6 +465,7 @@ func linearSteps(s *purgeSteps, id int64, digests []int64) {
 	} {
 		s.del(t, t, `account_id = ?`, id)
 	}
+	s.freshSeen("linear", id)
 	s.streamDigests("linear", id, digests)
 	s.knowledge("linear", fmt.Sprintf("linear:%d:", id))
 }

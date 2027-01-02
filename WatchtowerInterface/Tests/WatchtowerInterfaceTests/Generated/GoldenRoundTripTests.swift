@@ -86,6 +86,10 @@ final class GoldenRoundTripTests: XCTestCase {
         try assertRoundTrip(ChatSelectBranchRequest.self, golden: "ChatSelectBranchRequest")
     }
 
+    func testChatSetBrainstormRequestRoundTrip() throws {
+        try assertRoundTrip(ChatSetBrainstormRequest.self, golden: "ChatSetBrainstormRequest")
+    }
+
     func testChatSetModelRequestRoundTrip() throws {
         try assertRoundTrip(ChatSetModelRequest.self, golden: "ChatSetModelRequest")
     }
@@ -160,6 +164,18 @@ final class GoldenRoundTripTests: XCTestCase {
 
     func testIdeaUndoChatRequestRoundTrip() throws {
         try assertRoundTrip(IdeaUndoChatRequest.self, golden: "IdeaUndoChatRequest")
+    }
+
+    func testInboxSetupGetResponseRoundTrip() throws {
+        try assertRoundTrip(InboxSetupGetResponse.self, golden: "InboxSetupGetResponse")
+    }
+
+    func testInboxSetupSaveRequestRoundTrip() throws {
+        try assertRoundTrip(InboxSetupSaveRequest.self, golden: "InboxSetupSaveRequest")
+    }
+
+    func testInboxSetupSaveResponseRoundTrip() throws {
+        try assertRoundTrip(InboxSetupSaveResponse.self, golden: "InboxSetupSaveResponse")
     }
 
     func testMacLoadHistoryRoundTrip() throws {

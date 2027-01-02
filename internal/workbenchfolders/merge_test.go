@@ -394,7 +394,9 @@ func TestMergeReKeysTheChats(t *testing.T) {
 	explainItemDraft := fmt.Sprintf("owner_ask_explain.%s:9:q2.%d", bs, explainItem)
 	longerDraft := fmt.Sprintf("owner_ask_explain.%s1:9.1", bs)
 	discussDraft := fmt.Sprintf("session_decision_discuss.%s:4.%d", bs, discuss)
-	for _, k := range []string{explainDraft, explainItemDraft, longerDraft, discussDraft} {
+	// The Inbox setup's kept words are no chat's: a merge leaves them.
+	const setupDraft = "inbox_setup.draft"
+	for _, k := range []string{explainDraft, explainItemDraft, longerDraft, discussDraft, setupDraft} {
 		_, err := d.Exec(`INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, 'and B?', 1)`, k)
 		require.NoError(t, err)
 	}
@@ -434,6 +436,59 @@ func TestMergeReKeysTheChats(t *testing.T) {
 	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`,
 		fmt.Sprintf("session_decision_discuss.%s:4.%d", as, discuss)), "the Discuss chat's draft follows it to A")
 	assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, discussDraft))
+	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ? AND text = 'and B?'`, setupDraft),
+		"the Inbox setup's kept words stay")
+}
+
+// The unsent words of every chat keyed by the workbench id move with it: the
+// Desktop saves them under "<context type>.<context id>.<conversation>", and
+// a row left on B's key is words nobody can find.
+func TestMergeMovesTheUnsentWordsOfItsChats(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	bHome := homeOf(t, d, b).ID
+	save := func(key, text string) {
+		_, err := d.Exec(`INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, ?, 1)`, key, text)
+		require.NoError(t, err)
+	}
+	moves := []struct{ name, from, into string }{
+		{"code question", "code_question.%d:src/main.go:12.31", "code_question.%d:src/main.go:12.31"},
+		{"spec review thread", "spec_review_thread.%d:7:ag:2.32", "spec_review_thread.%d:7:ag:2.32"},
+		{"ask explain", "owner_ask_explain.%d:9:q2.33", "owner_ask_explain.%d:9:q2.33"},
+		{"discuss", "session_decision_discuss.%d:4.34", "session_decision_discuss.%d:4.34"},
+		{"reviewer, B's home", "review_reviewer.%d:release/1.2.35", fmt.Sprintf("review_reviewer.%%d:f%d:release/1.2.35", bHome)},
+		{"reviewer, a folder", "review_reviewer.%d:f77:wt/fix.36", "review_reviewer.%d:f77:wt/fix.36"},
+	}
+	for _, m := range moves {
+		save(fmt.Sprintf(m.from, b), m.name)
+		// A bench whose id only starts with B's digits.
+		save(fmt.Sprintf(m.from, b*10+1), "longer")
+	}
+	// A row already on the new key is a leftover: a conversation has one chat, and it was B's until now.
+	save(fmt.Sprintf(moves[0].into, a), "leftover")
+	save(fmt.Sprintf("review_reviewer.%d:main.40", a), "A's own")
+	save(fmt.Sprintf("target.%d:1.41", b), "another kind")
+
+	_, err := Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	text := func(key string) string {
+		var v string
+		err := d.QueryRow(`SELECT text FROM chat_queued_drafts WHERE surface_key = ?`, key).Scan(&v)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ""
+		}
+		require.NoError(t, err)
+		return v
+	}
+	for _, m := range moves {
+		assert.Equal(t, m.name, text(fmt.Sprintf(m.into, a)), m.name)
+		assert.Empty(t, text(fmt.Sprintf(m.from, b)), m.name)
+		assert.Equal(t, "longer", text(fmt.Sprintf(m.from, b*10+1)), m.name)
+	}
+	assert.Equal(t, "A's own", text(fmt.Sprintf("review_reviewer.%d:main.40", a)))
+	assert.Equal(t, "another kind", text(fmt.Sprintf("target.%d:1.41", b)))
 }
 
 // An ask's questions and checklist key its "Not clear?" item chats by

@@ -553,3 +553,12 @@ extension ChatAttachmentQueries {
             """, arguments: [conversationID])
     }
 }
+
+extension TestDatabase {
+    /// An empty main chat under a chosen id, as the engine's `.new` writes it.
+    package static func insertMainChat(_ db: Database, id: Int64, createdAt: Double) throws {
+        try db.execute(sql: """
+            INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (?, '', ?, ?)
+            """, arguments: [id, createdAt, createdAt])
+    }
+}

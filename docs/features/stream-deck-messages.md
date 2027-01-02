@@ -153,7 +153,8 @@ Sending closes the drawer. So a press is refused while the review has text that 
 - The margin composers and the comment fields of the dispute card, the Fix row and the marks report their text to `OwnerAsksViewModel` by ask id while they hold more than spaces (`reportsUnsavedComment`).
 - The classic view's margin composer (`OwnerAskReviewBody`) keeps its text by ask, so it counts for its own ask while the drawer shows another one.
 - A saved comment counts until it is stored. One whose write failed counts until the owner saves it again or cancels it.
-- A discussion's unsent text and a Fix comment in work count too, also with the field hidden.
+- A Fix comment in work counts too, also with the field hidden.
+- So does a discussion's unsent text, hidden or not: in its field, returned to its chat, or waiting behind its reply or for a free slot. Words about an item the result no longer has do not count, because no field shows them.
 - The note, saved margin comments and Fix drafts go with the approval.
 
 ## Limits

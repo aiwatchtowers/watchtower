@@ -90,6 +90,16 @@ type ChatSelectBranchRequest struct {
 	MessageID      int64 `json:"message_id"`
 }
 
+// ChatSetBrainstormRequest is chat.set_brainstorm: a target chat's brainstorm
+// mark, from the signed Desktop only. State "open" starts one, refused
+// `changed` for a chat that has messages; "accepted" and "" (ended) change
+// only an open one and are otherwise done with nothing written.
+type ChatSetBrainstormRequest struct {
+	WriteParams
+	ConversationID int64  `json:"conversation_id"`
+	State          string `json:"state"`
+}
+
 // ChatContextRequest is chat.context: a new automation's draft chat becomes
 // the saved automation's chat. A conversation the target context already
 // has wins when it holds messages (Changed false).

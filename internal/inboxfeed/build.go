@@ -49,6 +49,9 @@ type Options struct {
 	// HistoryBefore asks for the brief card's History page of the days
 	// strictly before it (FeedRequest.HistoryBefore); "" = the first page.
 	HistoryBefore string
+	// FoldedLimit caps the folded card's rows (FeedRequest.FoldedLimit); 0
+	// = defaultFoldedLimit.
+	FoldedLimit int
 	// DisabledFeatures are the feature registry ids turned off (the
 	// config's switches, as `features list` reports them "disabled"): the
 	// Mac's own feature list. Attention detection off ("secretary-inbox")
@@ -87,7 +90,7 @@ func Build(ctx context.Context, d *db.DB, o Options) (api.Feed, error) {
 		return api.Feed{}, fmt.Errorf("inboxfeed: opening the read: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	s, err := read(ctx, tx, o.Now, day, o.DisabledFeatures, briefRead{open: o.Day, historyBefore: o.HistoryBefore})
+	s, err := read(ctx, tx, o.Now, day, o.DisabledFeatures, briefRead{open: o.Day, historyBefore: o.HistoryBefore}, o.FoldedLimit)
 	if err != nil {
 		return api.Feed{}, err
 	}
@@ -102,7 +105,7 @@ func Build(ctx context.Context, d *db.DB, o Options) (api.Feed, error) {
 // compose lays the snapshot out as the feed: every folder with its counts,
 // then the cards (narrowed, capped and clipped by o).
 func compose(s *snapshot, o Options) api.Feed {
-	feed := api.Feed{V: api.FeedVersion, Folders: s.apiFolders()}
+	feed := api.Feed{V: api.FeedVersion, Folders: s.apiFolders(), Setup: s.setup, Folded: s.folded}
 	cards := []api.Card{}
 	for _, f := range s.tree.folders {
 		if o.Folder != nil && *o.Folder != f.ID {
@@ -191,12 +194,18 @@ type snapshot struct {
 	// recipeReminders are the recipe's cards drawing a reminder (by card
 	// id), which the root's order ranks as reminders (approvalCard).
 	recipeReminders map[string]bool
+	// setup is Feed.Setup; folded how many open items the rules fold
+	// (Feed.Folded).
+	setup  *api.FeedSetup
+	folded int
 }
 
 // read reads the snapshot at now with the features off in disabled; day is
 // now in the client's zone, for the groups and the Morning brief's today;
 // brief is the Morning brief's open day and History page.
-func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string, brief briefRead) (*snapshot, error) {
+func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string, brief briefRead,
+	foldedLimit int,
+) (*snapshot, error) {
 	off := func(id string) bool { return slices.Contains(disabled, id) }
 	t, err := readTree(ctx, tx)
 	if err != nil {
@@ -211,8 +220,11 @@ func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string
 	}
 	s.needs.Builtin.FeatureOn = !off(approvalsFeatureID)
 	approvalsAutomation := s.needs.Builtin.AutomationID
-	all, err := readOutputs(ctx, tx)
+	all, err := readOutputs(ctx, tx, s.waitingForMe.shownID())
 	if err != nil {
+		return nil, err
+	}
+	if all, err = s.refreshWaiting(ctx, tx, all); err != nil {
 		return nil, err
 	}
 	s.outputs = make(map[int64]output, len(all))
@@ -233,11 +245,16 @@ func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string
 	if s.legacy, err = readLegacy(ctx, tx, now, day, off, s.waitingForMe.standIn, brief); err != nil {
 		return nil, err
 	}
-	// The Messages card's items carry their facts too (Reply, an open
-	// Reply, shown, waits), as an artifact's rows do.
-	for _, m := range s.legacy.messages {
+	if err = s.readRules(ctx, tx, foldedLimit); err != nil {
+		return nil, err
+	}
+	// The Messages and the folded card's items carry their facts too (Reply,
+	// an open Reply, shown, waits), as an artifact's rows do.
+	for _, m := range slices.Concat(s.legacy.messages, s.legacy.folded) {
 		refs = append(refs, ref{Kind: api.RefInboxItem, ID: m.ID})
 	}
+	briefs := s.legacy.storedBriefs()
+	refs = append(refs, messageRefs(briefs)...)
 	if s.refState, err = readRefState(ctx, tx, refs, now, s.olderThan); err != nil {
 		return nil, err
 	}
@@ -250,7 +267,8 @@ func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string
 	if err := readApprovalExtras(ctx, tx, s); err != nil {
 		return nil, err
 	}
-	legacy, err := legacyCounts(ctx, tx, t, now, s.legacy.today, s.waitingForMe.standIn, len(s.notices))
+	legacy, err := legacyCounts(ctx, tx, t, now, s.legacy.today, s.waitingForMe.standIn, len(s.notices),
+		s.legacy.olderIdeasToJudge())
 	if err != nil {
 		return nil, err
 	}
@@ -263,5 +281,8 @@ func read(ctx context.Context, tx *sql.Tx, now, day time.Time, disabled []string
 		}
 	}
 	s.waitingOlder = waitingOlderCounts(t, s.artifacts, s.refs, s.refState.waits, s.refState.older, olderApprovals)
+	if err := s.readShortBriefs(ctx, tx, briefs); err != nil {
+		return nil, err
+	}
 	return s, nil
 }

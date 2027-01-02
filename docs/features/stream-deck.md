@@ -169,7 +169,6 @@ A sent press is forgotten after 10 minutes: a later run or refusal is not counte
 - The deck cannot know that the owner read the document.
 - The deck approves fewer reviews than the Mac's one press: a skipped review, or a plain review with every finding marked, goes to the Mac.
 - A comment box closed by a click outside, with text left in it, still counts as unfinished although no field is visible. For the full document's composer the sentence says how to find it.
-- An unsent discussion message whose item was dropped counts until the drawer closes, and the sentence may show a raw key instead of a title.
 - Saving an unchanged comment counts as unfinished until that write returns. A press already loading the review still refuses, even if the write returns meanwhile.
 - The deck does not check field types inside a ledger, open items, a payload or the reviewer's result. For such a broken row it can show **Approve**; the Mac refuses it.
 - A press refused at the last check (switch off, too old, locked) may already have saved the owner's typed Fix comments. No answer is written.

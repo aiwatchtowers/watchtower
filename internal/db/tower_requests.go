@@ -39,6 +39,18 @@ func (db *DB) GetTowerRequest(ctx context.Context, id string) (*TowerRequest, er
 	return &r, nil
 }
 
+// TowerRequestDoneTx says whether id already has a done row, read inside the
+// caller's transaction.
+func TowerRequestDoneTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	var done bool
+	err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM tower_requests WHERE request_id = ? AND state = 'done')`, id).Scan(&done)
+	if err != nil {
+		return false, fmt.Errorf("read tower request: %w", err)
+	}
+	return done, nil
+}
+
 // BeginTowerRequestTx records a non-idempotent command's intent as a begun
 // row inside the caller's transaction. An id that already has a row fails
 // with ErrTowerRequestExists.

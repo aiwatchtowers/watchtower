@@ -406,7 +406,9 @@ final class ConnectionsTabTests: XCTestCase {
         XCTAssertNil(SidebarDestination(rawValue: "boards"))
         let stale: Set<String> = ["search", "boards"]
         for section in SidebarSection.ordered {
-            XCTAssertEqual(section.partition(hidden: stale).visible, section.items, section.title)
+            XCTAssertEqual(
+                SidebarView.visibleItems(in: section, hidden: stale, disabledFeatures: [], connected: .all, modules: .none),
+                section.items, section.title)
         }
 
         let appState = AppState.isolated()

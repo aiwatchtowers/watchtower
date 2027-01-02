@@ -297,6 +297,8 @@ func TestGoalClear_DropsTheGoalsChat(t *testing.T) {
 	g := mustSet(t, d, target, 0, "a")
 	conv, draft := chatWithDraft(t, d, target)
 	keptConv, keptDraft := chatWithDraft(t, d, other)
+	// The Inbox setup's kept words are no chat's.
+	exec(t, d, `INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES ('inbox_setup.draft', 'kept', 1)`)
 
 	require.NoError(t, clearAt(d, target, g.Revision))
 	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM chat_conversations WHERE id = ?`, conv))
@@ -304,6 +306,7 @@ func TestGoalClear_DropsTheGoalsChat(t *testing.T) {
 	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, draft))
 	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, keptConv), "another target's chat stays")
 	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, keptDraft))
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = 'inbox_setup.draft' AND text = 'kept'`))
 
 	mustSet(t, d, target, 0, "b")
 	next := goalChat(t, d, target)

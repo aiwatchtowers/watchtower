@@ -537,6 +537,15 @@ type InboxItem struct {
 	ComposedAt      string // empty if not yet folded into a situation by the composer
 	Mentions        string // JSON []InboxMention: the messages folded into a channel-level Slack item (the 20 newest); "[]" otherwise
 	MentionsEarlier int    // older folded messages that fell off Mentions
+	// UnlistedMessages is JSON [{sender, kind}]: what rule matching needs
+	// about the item's messages that Mentions does not list (a thread item's
+	// every message, a channel item's dropped ones). "" on a row written
+	// before the column existed; CreateInboxItem fills it when it is "".
+	UnlistedMessages string
+	// RuleAction is what the owner's Inbox rules decide for the item: "",
+	// inboxrules.ActionTop or inboxrules.ActionFold. Read only: the writers
+	// compute it (applyInboxRules).
+	RuleAction string
 }
 
 // DashboardSituation is a cluster of inbox signals composed into a single
@@ -578,6 +587,7 @@ type InboxCandidate struct {
 	Permalink    string
 	TriggerType  string // "mention", "dm", "thread_reply", "reaction"
 	TSUnix       float64
+	SyncedAt     float64 // messages.synced_at as stored: 0 when unstamped, the post time when the storing time is not known
 }
 
 // InboxFilter specifies criteria for querying inbox items.

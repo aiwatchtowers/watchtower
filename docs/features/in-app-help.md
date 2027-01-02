@@ -1,6 +1,6 @@
 # In-app help: the ⌘/ popup
 
-The assistant answers questions about Watchtower from the user guide, in a popup over any tab. The popup is the AI Chat itself: the same conversation and the same tools. The guide is a source of Knowledge search, so there is one index and no second help search.
+The assistant answers questions about Watchtower from the user guide, in a popup over any tab. The popup is Chats itself: the same conversation and the same tools. The **?** on every tab has a help chat of its own: [in-app-help-question.md](in-app-help-question.md). The guide is a source of Knowledge search, so there is one index and no second help search.
 
 Design: [2026-10-16-in-app-help-design.md](../superpowers/specs/2026-10-16-in-app-help-design.md). User view: [ai-chat.md](../guide/features/ai-chat.md) and [search-and-knowledge.md](../guide/features/search-and-knowledge.md).
 
@@ -27,8 +27,8 @@ Design: [2026-10-16-in-app-help-design.md](../superpowers/specs/2026-10-16-in-ap
 
 ## The popup
 
-- `HelpChatPanel` (420×560, top right) drives the one `ChatViewModel` of `AppState`. It continues the last chat after a relaunch by the same rules as the tab, outside projects.
-- **New** shows the landing and makes no conversation row until a send. **Open in AI Chat** selects the tab. Esc stops an answer first, then closes.
+- `HelpChatPanel` (420×560, top right; `kind: .ask`, titled "Ask Watchtower") drives the `ChatViewModel` the Chats tab uses (`AppState.chatViewModel`). It continues the last chat after a relaunch by the same rules as the tab, outside projects.
+- **New** shows the landing and makes no conversation row until a send. **Open in Chats** selects the tab. Esc stops an answer first, then closes.
 - `openHelpChat(prefill:)` opens it with text in the composer and never overwrites a draft (`HelpChatPrefill.merge`). Learn cards and the recording search use it.
 
 ## What ⌘/ does
@@ -51,9 +51,18 @@ From the Settings window, or with only the tray, the main window comes forward f
 
 `watchtower-nav://<screen>` (`NavLink.swift` in `WatchtowerChatText`), where the screen is a `SidebarDestination` raw value.
 
-- Only a screen visible in the sidebar becomes a link (`AppState.visibleHelpScreenIDs`, `AllowedURLSchemes.strippingDisallowedLinks(navScreens:)`); any other is plain text.
+- Only a screen visible in the sidebar becomes a link (`AppState.visibleHelpScreenIDs`, `AllowedURLSchemes.strippingDisallowedLinks(navScreens:)`); any other is plain text. The tab of a module that is off and never used counts as visible and explains itself. The tab of a removed module is plain text in an answer drawn now, and a link drawn before Remove opens Home (`AppState.leaveHiddenTab`).
 - The scheme is never handed to macOS. `AppState.mainWindowOpenURL` sends it to `openNavLink`, which opens the screen and closes the popup.
 - **Aliases.** `InboxRoute.aliasHosts` keeps links to screens that are now Inbox filters working in stored answers: `briefings`, `dayPlan` and `day-plan` open the Day filter, `tracks` and `ideas` theirs. They count while the Inbox is visible. The prompt does not offer them.
+
+### The Set Up Inbox button
+
+`watchtower-nav://inbox-setup?words=…` is no screen: `NavLink.destination` and every link gate refuse it. Only a chat answer's text part draws it (`InboxSetupOffer` in `WatchtowerChatText`, `ChatAnswerText.offersInboxSetup`).
+
+- **Mac:** one button on a line of its own, in a window that shows the Inbox and not in a chat whose links open code (`markdownCodeLinks`). **iPhone:** the line "Set up the Inbox on your Mac". In cards, memory, artifacts and the owner's own messages it is plain text.
+- `NavLink.inboxSetupWords` cleans the words (control, direction and invisible characters out, 1,000 scalars at most) and refuses any other parameter, a path, a fragment, a user or a port.
+- `openNavLink` hands them to `AppState.receiveInboxSetup(words:)`, which fills the field and opens the setup, or Tune once there is one ([inbox-setup.md](inbox-setup.md)). No rule is saved.
+- The link is taught twice in the same words: Go's `inboxSetupLinkRule` (main chat) and Swift's `ChatPromptRules.inboxSetupLinkRule` (target chat). `NavLinkTests` compares them.
 
 ## Checks
 

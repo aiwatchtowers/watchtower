@@ -25,6 +25,8 @@
 
 **Why locked:** A folder is the owner's arrangement of the Inbox menu, not a store of items (STRIP-02). If deleting a folder took its contents with it, tidying the menu would silently lose artifacts and stop automations from showing anywhere the owner looks; moving everything up one level keeps every item reachable and the delete safe to press.
 
+**One-time exception (2026-12-31, approved by the owner in ask #3265):** the fresh start after the quiet start update deletes the owner's folders and the routes together with the Inbox cards in them, once, in one transaction (INBOX-11, [inbox-pulse.md](inbox-pulse.md)). It is no folder delete: it does not go through `internal/inboxfolders`, moves nothing up and raises the tree's revision once. The root and Needs approval stay, and so do the automations, whose next cards go to the main Inbox. Every delete by the owner, before and after it, keeps the contract above; its guards are unchanged.
+
 **Locked since:** 2026-11-06
 
 ## FOLDER-02 — An agent-proposed route runs only on the owner's Approve
@@ -63,6 +65,8 @@
 
 - 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **FOLDER-02** guard name corrected; no guard relaxed.
 - 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **APPROVAL-01** text only: the rows and the folder come in one read of the tower's feed (since 2026-11-17, ask #1368), not of the Swift view model; no guard relaxed.
+- 2026-12-31 (quiet start Task 10; owner approval in ask #3265): FOLDER-01 has a one-time exception, the fresh start (INBOX-11). The contract's text and its guards are unchanged, and so are FOLDER-02 and APPROVAL-01.
+
 - 2026-12-06 (Home with switches, #1198; owner ask #1079, D13, C17): the Inbox list folds waiting rows older than 7 days under "Older than 7 days · M" at the end of Waiting for you **under All only**, never under Needs approval, Waiting for me or a folder. APPROVAL-01 is intact: Needs approval still draws every open approval on screen, and `Approval01Tests` run unchanged. The group header still counts every waiting row; only the badge counts New.
 
 - 2026-12-01 (Inbox redesign Task 18, #2427; spec `docs/superpowers/specs/2026-11-28-inbox-redesign-design.md` §4, owner approval ask #1898): FOLDER-02 added — an agent-proposed folder route (`propose_inbox_route`, the Inbox Tune chat) writes nothing until the owner's Approve, then routes through `inboxfolders.Store.Route` in the owner's process with the proposal's revision; the `inbox folders route` CLI stays refused under every agent marker; `AlwaysAsk` and `NoRetry` (a failed route is dismissed, never retried). FOLDER-01 and APPROVAL-01 unchanged by it; Tune is the new writer of `inbox_folder_routes` beside the CLI, the indexer's seed and a folder delete.

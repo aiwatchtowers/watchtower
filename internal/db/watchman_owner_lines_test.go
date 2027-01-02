@@ -86,9 +86,9 @@ var (
 	dropped = [3]int{}
 )
 
-func TestMigration00290_WatchmanOwnerLines(t *testing.T) {
+func TestMigration00291_WatchmanOwnerLines(t *testing.T) {
 	t.Parallel()
-	raw := openRawDBAtVersion(t, 289)
+	raw := openRawDBAtVersion(t, 290)
 	tables := func() (n int) {
 		require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'watchman_owner_%'`).Scan(&n))
 		return n

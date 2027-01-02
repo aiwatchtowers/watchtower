@@ -65,6 +65,38 @@ final class TargetChatViewModelTests: XCTestCase {
         }
     }
 
+    /// A prompt the app wrote (a next-step button) is refused during a turn: it stays in the field and takes none of
+    /// the owner's quotes. What the owner typed waits.
+    func testAnAppWrittenPromptIsRefusedDuringATurnAndTheOwnersWaits() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager, intent: "")
+        let service = ScriptedAIService()
+        let chat = try makeChat(target: target, vm: TargetsViewModel(dbManager: manager, tower: manager.fakeTower),
+                                manager: manager, aiService: service)
+        chat.inputText = "one"
+        chat.send()
+        await chat.engine.started()
+        XCTAssertTrue(chat.isStreaming)
+        chat.engine.addQuote("a passage")
+        let quotes = chat.engine.quotes
+        let sends = chat.engine.ownSends
+
+        chat.inputText = "the app's prompt"
+        chat.send(queues: false)
+        XCTAssertEqual(chat.inputText, "the app's prompt")
+        XCTAssertEqual(chat.engine.waiting, [])
+        XCTAssertEqual(chat.engine.quotes, quotes)
+        XCTAssertEqual(chat.engine.ownSends, sends)
+
+        chat.inputText = "typed by the owner"
+        chat.send()
+        XCTAssertEqual(chat.inputText, "")
+        XCTAssertEqual(chat.engine.waiting.map(\.typed), ["typed by the owner"])
+        chat.cancelStream()
+        await chat.engine.finished()
+    }
+
     func testSystemPromptIncludesIntentAndContract() throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
@@ -453,6 +485,7 @@ final class TargetChatViewModelTests: XCTestCase {
         XCTAssertTrue(prompt.contains("list_messages"))
         XCTAssertTrue(prompt.contains("search_knowledge"))
         XCTAssertTrue(prompt.contains(ChatPromptRules.knowledgeLinkRule), "search hits link via permalink or chunk_anchor")
+        XCTAssertTrue(prompt.contains(ChatPromptRules.inboxSetupLinkRule))
         // The target chat has write tools and Quick Connections: its rule
         // does not call them unavailable.
         XCTAssertTrue(prompt.contains(ChatPromptRules.toolModeSourcesRule))

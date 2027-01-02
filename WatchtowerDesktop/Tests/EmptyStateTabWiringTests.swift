@@ -35,7 +35,7 @@ final class EmptyStateTabWiringTests: XCTestCase {
         let copy = try copy(destination)
         XCTAssertNoThrow(try view.inspect().find(text: copy.title), file: file, line: line)
         XCTAssertNoThrow(try view.inspect().find(text: copy.landsHere), file: file, line: line)
-        // A tab with no pipeline (Targets, Workbench) has no readiness line.
+        // A tab with no pipeline (Targets) has no readiness line.
         guard copy.feature != nil else { return }
         XCTAssertNoThrow(try view.inspect().find(text: "Within ~15 min"), "the readiness line", file: file, line: line)
     }
@@ -153,21 +153,6 @@ final class EmptyStateTabWiringTests: XCTestCase {
         XCTAssertTrue(created)
         XCTAssertNoThrow(try view.inspect().find(text: TargetsListView.reactionHint))
         XCTAssertTrue(TargetsListView.reactionHint.contains("React with an emoji in Slack"))
-    }
-
-    func testWorkbenchEmptyOffersAddFolder() throws {
-        var added = false
-        let view = WorkbenchesView.emptyState(
-            hasWorkbenches: false, agentName: "Claude Code", context: context
-        ) { added = true }
-        let copy = try copy(.workbench)
-        XCTAssertNoThrow(try view.inspect().find(text: copy.title))
-        try view.inspect().find(button: "Add a folder").tap()
-        XCTAssertTrue(added)
-        // Workbenches exist, none picked: the tab's own hint.
-        let picking = WorkbenchesView.emptyState(hasWorkbenches: true, agentName: "Claude Code", context: context) {}
-        XCTAssertThrowsError(try picking.inspect().find(text: copy.title))
-        XCTAssertNoThrow(try picking.inspect().find(text: "Pick a folder to start a workbench. Claude Code sets it up from there."))
     }
 
     func testInboxEmptyKeepsCheatSheet() async throws {

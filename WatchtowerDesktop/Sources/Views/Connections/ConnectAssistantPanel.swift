@@ -363,15 +363,8 @@ struct ConnectAssistantHost: View {
         .id(ObjectIdentifier(session))
     }
 
-    /// The composer takes questions only while a run is under way: before
-    /// Start, after a failure (Retry starts the next) and while another
-    /// window holds the sign-in, a question would reach no run.
-    static func acceptsQuestions(_ state: ConnectAssistantState) -> Bool {
-        switch state {
-        case .empty, .browserMissing, .failed, .busy: false
-        case .thinking, .listening, .waiting, .secret, .confirm, .done: true
-        }
-    }
+    /// The session's own rule: it sends no waiting message while this is false.
+    static func acceptsQuestions(_ state: ConnectAssistantState) -> Bool { state.acceptsQuestions }
 
     private func perform(_ action: ConnectAssistantPresentation.Action) {
         switch action {

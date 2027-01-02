@@ -206,6 +206,29 @@ final class TargetActionExecutorTests: XCTestCase {
         XCTAssertEqual(summary, "updated context")
     }
 
+    /// A text of a brainstorm (C18): written over the Intent it was proposed
+    /// from, never over another one.
+    func testApplyUpdateIntentOverTheExpectedIntentOnly() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        let vm = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
+        let action = ProposedAction(type: .updateIntent, reason: "r", text: "Unblock the API team first")
+
+        _ = try await TargetActionExecutor.apply(action, target: target, viewModel: vm, expectedIntent: target.intent)
+        XCTAssertEqual(try fetchTarget(manager, id: target.id)?.intent, "Unblock the API team first")
+
+        try await manager.dbPool.write { db in try TargetQueries.updateIntent(db, id: target.id, intent: "By hand") }
+        do {
+            _ = try await TargetActionExecutor.apply(action, target: target, viewModel: vm, expectedIntent: target.intent)
+            XCTFail("overwrote an Intent it was not written from")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "The Intent changed after this text was proposed")
+        }
+        XCTAssertEqual(try fetchTarget(manager, id: target.id)?.intent, "By hand")
+        XCTAssertNil(vm.errorMessage, "the reason is on the card, not on the Targets screen")
+    }
+
     func testApplyAddLabel() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }

@@ -183,7 +183,7 @@ final class OwnerAsksViewModel {
     /// The text in the comment composer of each ask's document, by ask: it stays with its ask while the drawer shows
     /// another one, and goes when the owner closes the drawer (`closeDrawer`) or with the ask's answer.
     private var composerTexts: [Int64: (projectID: Int64, text: String)] = [:]
-    /// The review screens whose discussions had unsent text (`trackDiscussionDrafts`).
+    /// The open review screens with discussions (`trackDiscussionDrafts`).
     @ObservationIgnored private let discussionModels = NSHashTable<SpecReviewModel>.weakObjects()
     /// Review snapshots rendered for the drawer.
     let reviewDocuments = OwnerAskReviewDocuments()
@@ -1098,8 +1098,9 @@ final class OwnerAsksViewModel {
     }
 
     /// A review screen whose discussions may hold unsent text
-    /// (`SpecReviewModel.setThreadDraft`). Held weakly: once the drawer lets
-    /// the screen's model go, its texts are gone and count no more.
+    /// (from its `load`, or `SpecReviewModel.setThreadDraft`). Held weakly: once the drawer lets the screen's model
+    /// go, its texts count no more; `SpecReviewThreadCenter` keeps them for
+    /// the next screen.
     func trackDiscussionDrafts(of model: SpecReviewModel) {
         discussionModels.add(model)
     }
@@ -1143,13 +1144,27 @@ final class OwnerAsksViewModel {
         answerErrors[askID] = sentence
     }
 
+    /// Counts the words in a discussion's field, those that came back to its
+    /// chat while it was hidden, a message that waits for a slot, and those
+    /// behind its reply, also in a discussion this screen has not opened
+    /// since an earlier one closed. An item the result no longer has counts nothing: no field shows its words.
     private func unsentDiscussion(askID: Int64) -> (model: SpecReviewModel, key: String)? {
         discussionModels.allObjects
             .filter { $0.ask.id == askID }
             .flatMap { model in
-                model.threadDrafts
-                    .filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                    .map { (model: model, key: $0.key) }
+                let drafts = model.threadDrafts
+                let chats = model.loadedThreadChats
+                // The states: a discussion opened later is looked at again.
+                let keys = Set(drafts.keys).union(model.threadStates.keys).union(chats.keys)
+                let unsent = keys.filter { key in
+                    guard !model.isOrphanedItem(key) else { return false }
+                    let chat = chats[key]
+                    let queued = chat?.isQueued == true ? chat?.queuedText : nil
+                    return chat?.waiting.isEmpty == false || [drafts[key], chat?.draft, queued].contains {
+                        $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                    }
+                }
+                return unsent.map { (model: model, key: $0) }
             }
             .min { $0.key < $1.key }
     }

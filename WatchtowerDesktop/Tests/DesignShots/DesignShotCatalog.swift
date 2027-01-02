@@ -285,6 +285,10 @@ enum DesignShotCatalog {
             DesignShot(name: "home-day-before-brief", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(inbox: .allClear, brief: .before, dayShot: .beforeBrief)
             },
+            // The day of the fresh start: "Next brief tomorrow at 8:00 AM" in the same place.
+            DesignShot(name: "home-day-next-brief", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .allClear, brief: .madeAndGone, dayShot: .beforeBrief)
+            },
             // A day without meetings: "No meetings", then the next meeting (state-day-no-meetings.png).
             DesignShot(name: "home-day-no-meetings", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(dayShot: .noMeetings)
@@ -456,7 +460,7 @@ enum DesignShotCatalog {
             DesignShot(name: "inbox-builtin-notice", prepare: {
                 await OneInboxShotFixtures.builtinNotice()
             }, size: NSSize(width: 1180, height: 720))
-        ] + InboxFeedStateShotFixtures.shots + ChatArtifactsShotFixtures.shots + [
+        ] + OneInboxShotFixtures.paneShots + InboxFeedStateShotFixtures.shots + ChatArtifactsShotFixtures.shots + [
             // Built-in automations (C2): the Built in section and Morning brief's card.
             DesignShot(name: "automation-builtin-list", size: NSSize(width: 1280, height: 760)) {
                 BuiltinShotFixtures.list()
@@ -827,6 +831,9 @@ enum DesignShotCatalog {
             }
         } + ProviderFallbackShotFixtures.runtimeShots + InboxBuilderAShotFixtures.shots + InboxBuilderBShotFixtures.shots
             + InboxListShotFixtures.shots // The Inbox list and card pane (#2427).
+            + InboxSetupShotFixtures.shots // The Inbox's first setup (spec 2026-12-30-inbox-setup-mac).
+            + InboxTuneSetupShotFixtures.shots // "What matters to you" in Tune (the same spec).
+            + LearnedRulesShotFixtures.shots // The Inbox rules in Learned Rules (the same spec, J).
             + AutoCleanupShotFixtures.shots
             + ClosedAsksShotFixtures.shots
             + SplitDrawerShotFixtures.shots // An ask in the other pane's place (#1435).
@@ -841,6 +848,7 @@ enum DesignShotCatalog {
             + SlackAdaptiveSyncShotFixtures.shots // Adaptive Slack sync, Statistics → Channels (#1709).
             + JiraBoardSearchShotFixtures.shots // Jira board search and filters (spec 2026-12-01 §2).
             + EditedArtifactShotFixtures.shots // Artifacts changed in passages (spec 2026-12-19-chat-finish).
+            + ScreenHelpShotFixtures.shots // The menu's "?", its card and the help panel (quiet start mockup §7).
             + ChatHelperShotFixtures.shots // The chat's live line and its helpers (spec 2026-12-19-chat-finish §6).
             + CompactActionCardsShotFixtures.shots // Chat action cards as compact rows (spec 2026-12-06).
             + SlackPolicyShotFixtures.shots // Slack Developer Policy hygiene (#1769): People frames real, the rest design only.
@@ -894,6 +902,9 @@ enum DesignShotCatalog {
             + MeetingsShotFixtures.shots // The Meetings tab and its search in recordings (spec 2026-12-25).
             + AgyStartPromptsShotFixtures.shots // A session that may wait at its terminal, docs/design/mockups/harness-agy.
             + MacLoadShotFixtures.shots // Usage → This Mac, the tray line and the switch (spec 2026-12-27).
+            + OnboardingNoGoalsShotFixtures.shots // Onboarding with nothing chosen (quiet start, screen 15).
+            + NewTargetShotFixtures.shots // The New Target sheet and Brainstorm on a target's Details (quiet start, part 3).
+            + ModulesShotFixtures.shots // Modules on Home, in the menu and in Settings (docs/design/mockups/quiet-start-modules).
     }
 }
 
@@ -929,6 +940,9 @@ enum DesignShotFixtures {
         SpecReviewShotFixtures.cleanUp()
         InboxShotFixtures.cleanUp()
         InboxListShotFixtures.cleanUp()
+        InboxSetupShotFixtures.cleanUp()
+        InboxTuneSetupShotFixtures.cleanUp()
+        LearnedRulesShotFixtures.cleanUp()
         InboxTuneShotFixtures.cleanUp()
         OneInboxShotFixtures.cleanUp()
         AutomationShotFixtures.cleanUp()
@@ -954,6 +968,7 @@ enum DesignShotFixtures {
         EditedArtifactShotFixtures.cleanUp()
         ChatArtifactsShotFixtures.cleanUp()
         ChatHelperShotFixtures.cleanUp()
+        ScreenHelpShotFixtures.cleanUp()
         ReviewQuestionsShotFixtures.cleanUp()
         SpecReviewFailedCommentsShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
@@ -972,6 +987,8 @@ enum DesignShotFixtures {
         RoutingPillShotFixtures.cleanUp()
         NotificationsShotFixtures.cleanUp()
         MeetingsShotFixtures.cleanUp()
+        NewTargetShotFixtures.cleanUp()
+        ModulesShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil
         UserDefaults().removePersistentDomain(forName: defaultsSuite)

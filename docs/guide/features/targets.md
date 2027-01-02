@@ -45,9 +45,15 @@ requires: feature:next-step
 
 **Every target starts from something you did.** That is the **New Target** composer, **Make a Task** on a track, an idea or a briefing item, **Create task** on a digest, **Target** on a recording's action item, a request to the chat, `watchtower remind`, or a ✅ reaction on a Slack message (Reaction Commands, on by default; depending on trust it may arrive as a proposal to approve). Each keeps a link back to its source.
 
-**Creation never needs the AI.** The composer saves the row first, titled with the first line of your text. If you chose to brief the assistant, your whole text then goes to the target's chat as its first message. If the AI is down, the target still exists and the error shows in the chat.
+**Creation never needs the AI.** **Create** saves the target exactly as written: the first line is the title, the rest is the **Intent**, and no due date is set. A first line longer than 120 characters is cut at a word for the title and kept whole at the top of the Intent. **Brainstorm** saves the target the same way first, then sends your text to its chat; if the AI is down, the target still exists and your text stays in the chat with the reason and **Retry**. **Retry**, or **Brainstorm** pressed again with the same text, sends it again in the same chat.
+
+**A target splits into sub-targets.** Open it and tell its **Assistant** "break this down": the steps appear under it at once. To add a step yourself, press **Add sub-target** under **Dependencies** on the target's **Details** tab.
 
 **The assistant works only on your instruction.** In a discussion it proposes changes as cards you **Approve** or **Reject**. On a direct instruction ("break this down", "set the deadline to Friday") it applies edits to this target and its new sub-targets at once.
+
+**A brainstorm only proposes.** In a chat started with **Brainstorm** the assistant asks up to three questions, then proposes the target's text, and every change waits for your **Approve**, even with a tool you trust. It ends when you approve the text of this target or press **End Brainstorm** above the input. After the approved text the assistant waits for your next message; from then on the chat works as any other.
+
+If you edit the Intent after a text was proposed, approving it changes nothing and the card says **The Intent changed after this text was proposed**. Ask for the text again.
 
 A change to any other target on its line (sub-targets at any depth, parents) always waits for your **Approve**. It never touches siblings or unrelated targets, and never acts between your messages.
 
@@ -57,13 +63,15 @@ A change to any other target on its line (sub-targets at any depth, parents) alw
 
 ## Using it
 <!-- learn
-id: targets-new
+id: targets-new-create
 title: Write a target in your own words
-text: Press **⌘N** in **Targets**, write it, then **Enter** to brief the assistant or **⌘Enter** to just save it.
+text: Press **⌘N** in **Targets**, write it, then **Enter** to save it as written or **⌘Enter** to brainstorm it.
+replaces: [targets-new]
+changed: **Enter** now only creates the target; the assistant starts with **Brainstorm** (**⌘Enter**).
 area: tasks
 level: basics
 kind: shortcut
-since: 0.24.0
+since: next
 action: hotkey:new-target
 -->
 <!-- learn
@@ -77,13 +85,15 @@ since: 0.24.0
 action: nav:targets
 -->
 <!-- learn
-id: targets-extract
+id: targets-split
 title: Split notes into several targets
-text: Paste meeting notes or a ticket list into **New Target** and use **Extract with AI** to review the proposals.
+text: Paste meeting notes or a ticket list into **New Target** and use **Split into several…** to review the proposals.
+replaces: [targets-extract]
+changed: The button is now called **Split into several…**.
 area: tasks
 level: next
 kind: feature
-since: 0.24.0
+since: next
 action: nav:targets
 -->
 <!-- learn
@@ -118,11 +128,12 @@ action: nav:targets
 -->
 
 1. Press **⌘N** in the Targets tab (or the **+** in the toolbar). Write the target in your own words.
-2. Press **Enter** to brief the assistant, or **⌘Enter** to just create. **Shift+Enter** adds a line.
-3. To split a pasted blob (meeting notes, a ticket list) into several targets, use **Extract with AI** and review the proposals first.
-4. Open a target. **Watch** holds custom tracks watching this goal ([Tracks](tracks.md)), **Links** can propose connections to other targets (**Suggest links**), and **Assistant** is the chat, with several chats per target.
-5. Right-click a row for **Mark Done**, **Dismiss**, **Snooze** (**Tomorrow**, **In 3 days**, **In a week**) and **Delete…**.
-6. To file a target under another one, right-click it and choose **Move to…**. Search, select the new parent and press **Return** or double-click it; **Show closed** also offers done and dismissed targets. **Move to Top Level** takes a sub-target out of its parent. Both parents' progress updates at once.
+2. Press **Enter** (**Create**) to save it as written; in Targets it opens on the right, on **Details**. Press **⌘Enter** (**Brainstorm**) to save it and open its chat. **Shift+Enter** adds a line.
+3. To split a pasted blob (meeting notes, a ticket list) into several targets, use **Split into several…** and review the proposals first.
+4. To think an open target through later, press **Brainstorm** beside **Intent** on its **Details**. It saves the Intent you are typing and sends the title and the Intent to a chat. A target that already has a conversation gets a new chat tab named **Brainstorm**.
+5. Open a target. **Watch** holds custom tracks watching this goal ([Tracks](tracks.md)), **Links** can propose connections to other targets (**Suggest links**), and **Assistant** is the chat, with several chats per target.
+6. Right-click a row for **Mark Done**, **Dismiss**, **Snooze** (**Tomorrow**, **In 3 days**, **In a week**) and **Delete…**.
+7. To file a target under another one, right-click it and choose **Move to…**. Search, select the new parent and press **Return** or double-click it; **Show closed** also offers done and dismissed targets. **Move to Top Level** takes a sub-target out of its parent. Both parents' progress updates at once.
 
 **Today** shows active targets that are overdue, due today, or high priority. **All Targets** holds the rest. The sidebar badge shows the overdue count in red when there are overdue targets, otherwise the active count.
 

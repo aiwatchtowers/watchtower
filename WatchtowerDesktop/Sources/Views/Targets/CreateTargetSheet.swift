@@ -3,25 +3,34 @@ import AppKit
 import WatchtowerCore
 import ChatUI
 
-/// Chat-first creation composer (spec §9.5): one multiline editor, a permanent
-/// key-hint caption, the Extract affordance as a secondary control, and an
-/// error row — no form fields. Enter creates the target row mechanically
-/// (TGT-BRIEF-02: no AI involvement in row creation) and briefs the assistant
-/// via `TargetBriefCenter`; ⌘Enter creates silently; Shift+Enter inserts a
-/// newline. Submit logic (title derivation) lives in the testable Core type
-/// `TargetComposerLogic`.
+/// The New Target sheet (quiet start, part 3, screen 6): one multiline editor
+/// and three buttons, each named with its key — what a button does is its
+/// tooltip (D11). **Create** (Enter) saves the target as written, with no AI
+/// (TGT-BRIEF-02); **Brainstorm** (⌘Enter) creates it the same way, then opens
+/// its chat; **Split into several…** proposes several targets from the text.
+/// Shift+Enter inserts a newline. The writes live in `TargetCreationModel`,
+/// the text split in the Core type `TargetComposerLogic`.
 struct CreateTargetSheet: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
 
+    static let placeholder = "What needs to happen? The first line becomes the title."
+    static let createHelp = "Save the target as written"
+    static let brainstormHelp = "Create the target, then answer up to three questions about it"
+    static let splitHelp = "Propose several targets from this text. You choose which to create"
+
     var prefill: TargetPrefill? = nil
-    /// Fires after a successful insert with the new target id. Used by
-    /// TargetsListView to land on the new target's streaming chat after an
-    /// Enter-submit. Other callsites pass nil.
-    var onCreated: ((Int) -> Void)? = nil
+    /// Where the sheet was opened from: it decides where the owner lands
+    /// (`TargetCreationLanding`).
+    let origin: TargetCreationLanding.Origin
+    /// Fires after the target was created, before the owner is taken
+    /// anywhere, with the button that made it.
+    var onCreated: ((Target, TargetCreationLanding.Action) -> Void)?
 
     @State private var text: String = ""
-    @State private var errorMessage: String?
+    /// This sheet's model, made at its first press: it holds the one reason
+    /// shown under the field and makes at most one target.
+    @State private var creation: TargetCreationModel?
     @State private var showExtractSheet = false
     @State private var extractedResult: TargetExtractResult?
     /// True only while THIS sheet instance is the one that started the
@@ -29,20 +38,11 @@ struct CreateTargetSheet: View {
     /// so a sheet never reacts to a result/error started by a different
     /// CreateTargetSheet instance elsewhere in the app.
     @State private var awaitingOwnExtraction = false
-    @State private var isCreating: Bool = false
-    @State private var sourceType: String = "manual"
-    @State private var sourceID: String = ""
-    @State private var secondaryLinks: [TargetPrefillLink] = []
-    /// Optional parent target (`targets.parent_id`). nil = top-level target.
-    /// Kept for the "Add sub-target" call site (TargetDetailView).
-    @State private var parentID: Int?
 
-    private let dateFormatter: DateFormatter = {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd"
-        fmt.locale = Locale(identifier: "en_US_POSIX")
-        return fmt
-    }()
+    private var isCreating: Bool { creation?.isCreating ?? false }
+    /// Saving, or saved and closing: a press now would make a second target.
+    private var isLocked: Bool { isCreating || (creation?.isDone ?? false) }
+    private var isBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,24 +50,17 @@ struct CreateTargetSheet: View {
             Divider()
             VStack(alignment: .leading, spacing: 10) {
                 composerEditor
-                captionRow
-                extractButton
                 sourceInfo
                 errorRow
+                actionRow
             }
             .padding()
         }
         .frame(width: 520)
         .onAppear { applyPrefill() }
-        .background {
-            // ⌘Enter — just create. The editor's NSTextView does not consume
-            // Cmd+Return as a key equivalent, so this window-level shortcut
-            // fires even while the editor has focus (the TargetsListView ⌘N
-            // hidden-button precedent).
-            Button("") { Task { await submit(brief: false) } }
-                .keyboardShortcut(.return, modifiers: .command)
-                .hidden()
-        }
+        // A create being saved is not walked away from: its target would
+        // appear with nobody shown where.
+        .interactiveDismissDisabled(isCreating)
         .sheet(isPresented: $showExtractSheet) {
             if let result = extractedResult {
                 ExtractPreviewSheet(
@@ -114,6 +107,7 @@ struct CreateTargetSheet: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .keyboardShortcut(.cancelAction)
+                .disabled(isCreating)
         }
         .padding(.horizontal)
         .padding(.vertical, 12)
@@ -122,15 +116,15 @@ struct CreateTargetSheet: View {
     private var composerEditor: some View {
         ZStack(alignment: .topLeading) {
             EditorPlaceholder(isEmpty: text.isEmpty) {
-                Text("Brief the assistant: what needs to happen, links, context — it will name the task, break it down, and gather data.")
+                Text(Self.placeholder)
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 8)
             }
             ComposerTextInput(
                 text: $text,
-                onSubmit: { Task { await submit(brief: true) } },
-                onSilentSubmit: { Task { await submit(brief: false) } }
+                onCreate: { submit(.create) },
+                onBrainstorm: { submit(.brainstorm) }
             )
             .padding(4)
         }
@@ -139,47 +133,68 @@ struct CreateTargetSheet: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
-    /// Permanent discoverability caption (spec §4) — not a transient tooltip.
-    private var captionRow: some View {
-        Text("Enter — brief the assistant · ⌘Enter — just create")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+    /// Screen 6: Split into several… on the left, Brainstorm and the
+    /// prominent Create on the right, each with its key.
+    private var actionRow: some View {
+        HStack(spacing: Spacing.regular) {
+            splitButton
+            Spacer()
+            // ⌘Return is this button's own key: the editor's NSTextView does
+            // not consume it, so it fires while the editor has the keyboard.
+            Button { submit(.brainstorm) } label: { keyLabel("Brainstorm", key: "⌘↩") }
+                .buttonStyle(.kitSecondary)
+                .keyboardShortcut(.return, modifiers: .command)
+                .accessibilityLabel("Brainstorm")
+                .help(Self.brainstormHelp)
+            // Return reaches Create through the editor (`ComposerTextInput`).
+            Button { submit(.create) } label: { keyLabel("Create", key: "↩") }
+                .buttonStyle(.kitPrimary)
+                .accessibilityLabel("Create")
+                .help(Self.createHelp)
+        }
+        // Never disabled for an empty field: a phrase still being dictated
+        // is not in the binding yet, and a blank text creates nothing anyway.
+        .disabled(isLocked)
     }
 
-    private var extractButton: some View {
+    private func keyLabel(_ title: String, key: String) -> some View {
+        HStack(spacing: Spacing.compact) {
+            Text(title)
+            Text(key).opacity(0.7)
+        }
+    }
+
+    private var splitButton: some View {
         let center = appState.targetExtractCenter
         let isExtracting = center.phase == .extracting
-        return HStack {
-            Button {
-                Task { await runExtract() }
-            } label: {
-                if isExtracting && awaitingOwnExtraction {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text("Extracting…")
-                    }
-                } else {
-                    Label("Extract with AI", systemImage: "sparkles")
+        return Button {
+            Task { await runExtract() }
+        } label: {
+            if isExtracting && awaitingOwnExtraction {
+                HStack(spacing: Spacing.compact) {
+                    ProgressView().controlSize(.small)
+                    Text("Splitting…")
                 }
+            } else {
+                Text("Split into several…")
             }
-            .buttonStyle(.bordered)
-            .disabled(isExtracting || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .help(
-                isExtracting && !awaitingOwnExtraction
-                    ? "An extraction is already running — wait for it to finish"
-                    : "Run the entered text through the LLM to propose structured targets"
-            )
-            Spacer()
         }
+        .buttonStyle(.kitQuiet)
+        .disabled(isExtracting)
+        .help(
+            isExtracting && !awaitingOwnExtraction
+                ? "Another text is being split. Wait for it to finish"
+                : Self.splitHelp
+        )
     }
 
     @ViewBuilder
     private var sourceInfo: some View {
-        if sourceType != "manual" {
+        if let prefill, prefill.sourceType != "manual" {
             HStack(spacing: 4) {
-                Image(systemName: sourceIcon)
+                Image(systemName: sourceIcon(prefill.sourceType))
                     .foregroundStyle(.secondary)
-                Text("From \(sourceType) #\(sourceID)")
+                Text("From \(prefill.sourceType) #\(prefill.sourceID)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -188,14 +203,14 @@ struct CreateTargetSheet: View {
 
     @ViewBuilder
     private var errorRow: some View {
-        if let errorMessage {
-            Text(errorMessage)
+        if let message = creation?.errorText {
+            Text(message)
                 .font(.caption)
                 .foregroundStyle(.red)
         }
     }
 
-    private var sourceIcon: String {
+    private func sourceIcon(_ sourceType: String) -> String {
         switch sourceType {
         case "track": return "binoculars"
         case "digest": return "doc.text.magnifyingglass"
@@ -204,132 +219,73 @@ struct CreateTargetSheet: View {
         }
     }
 
+    /// The prefill's text and intent (as a second paragraph) are the
+    /// composer's first text: Create splits them back the same way.
     private func applyPrefill() {
         guard let p = prefill else { return }
-        // Prefill text plus intent (as a second paragraph) become the
-        // composer's initial text — the assistant derives structure from it.
         var combined = p.text
         let intentTrimmed = p.intent.trimmingCharacters(in: .whitespacesAndNewlines)
         if !intentTrimmed.isEmpty {
             combined = combined.isEmpty ? intentTrimmed : combined + "\n\n" + intentTrimmed
         }
         text = combined
-        sourceType = p.sourceType
-        sourceID = p.sourceID
-        secondaryLinks = p.secondaryLinks
-        parentID = p.parentID
     }
 
-    /// Both submit paths create the row mechanically, instantly, locally —
-    /// an unreachable AI CLI can never block creating a target
-    /// (TGT-BRIEF-02). `brief: true` (Enter) additionally hands the full
-    /// composer text to `TargetBriefCenter`, whose run survives this sheet's
-    /// dismissal; `brief: false` (⌘Enter) stops at the row.
-    private func submit(brief: Bool) async {
-        guard !isCreating else { return }
+    /// Create or Brainstorm, from a key or a button. Text still being
+    /// composed or dictated is committed first. The row is always written
+    /// before anything reaches the assistant (TGT-BRIEF-02); a failed write
+    /// keeps the sheet open with the text and the reason.
+    private func submit(_ action: TargetCreationLanding.Action) {
         ComposedText.commit()
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        guard let db = appState.databaseManager else {
-            errorMessage = "Database not available"
-            return
-        }
-
-        isCreating = true
-        errorMessage = nil
-        defer { isCreating = false }
-
-        let title = TargetComposerLogic.deriveTitle(from: trimmed)
-        let today = dateFormatter.string(from: Date())
-        // Snapshot @MainActor-isolated values into Sendable locals before
-        // they're captured by the async write closure.
-        let sourceTypeCopy = sourceType
-        let sourceIDCopy = sourceID
-        let secondaryLinksCopy = secondaryLinks
-        let parentIDCopy = parentID
-
-        let newID: Int
-        do {
-            newID = try await db.dbPool.write { dbConn -> Int in
-                // A composer-created sub-target inherits the parent's level
-                // and planning period — the TargetsViewModel.createChild
-                // semantics, so it matches an assistant-created one. No
-                // parent → day/today.
-                var level = "day"
-                var periodStart = today
-                var periodEnd = today
-                if let parentIDCopy,
-                   let parent = try TargetQueries.fetchByID(dbConn, id: parentIDCopy) {
-                    level = parent.level
-                    periodStart = parent.periodStart
-                    periodEnd = parent.periodEnd
-                }
-                return try TargetQueries.create(
-                    dbConn,
-                    text: title,
-                    intent: "",  // the assistant fills it (update_intent)
-                    level: level,
-                    periodStart: periodStart,
-                    periodEnd: periodEnd,
-                    parentId: parentIDCopy,
-                    sourceType: sourceTypeCopy,
-                    sourceID: sourceIDCopy,
-                    secondaryLinks: secondaryLinksCopy
-                )
+        let model = model()
+        let (written, prefill) = (text, prefill)
+        Task {
+            let target: Target?
+            switch action {
+            case .create: target = await model.create(written, prefill: prefill)
+            case .brainstorm: target = await model.brainstorm(written, prefill: prefill)
             }
-        } catch {
-            errorMessage = error.localizedDescription
-            return
+            guard let target else { return }
+            onCreated?(target, action)
+            dismiss()
+            TargetCreationLanding.land(
+                TargetCreationLanding.outcome(from: origin, action: action), on: target.id, in: appState
+            )
         }
-
-        if brief {
-            // The row exists either way (mechanical create succeeded); a
-            // failed hand-off lands on the center's `.failed` phase so the
-            // target's Assistant tab shows the failure banner — the owner
-            // re-asks in the target's chat (spec §7).
-            do {
-                if let created = try await db.dbPool.read({ dbConn in
-                    try TargetQueries.fetchByID(dbConn, id: newID)
-                }) {
-                    appState.targetBriefCenter.startBrief(target: created, text: trimmed)
-                } else {
-                    appState.targetBriefCenter.markFailed(
-                        targetID: newID,
-                        message: "Couldn't start the brief: the created target could not be loaded"
-                    )
-                }
-            } catch {
-                appState.targetBriefCenter.markFailed(
-                    targetID: newID,
-                    message: "Couldn't start the brief: \(error.localizedDescription)"
-                )
-            }
-        }
-
-        onCreated?(newID)
-        dismiss()
     }
 
+    private func model() -> TargetCreationModel {
+        if let creation { return creation }
+        let made = TargetCreationModel(
+            database: { [appState] in appState.databaseManager }, briefCenter: appState.targetBriefCenter
+        )
+        creation = made
+        return made
+    }
+
+    /// "Split into several…": the extraction, unchanged but for its name.
     private func runExtract() async {
         ComposedText.commit()
+        guard !isBlank else { return }
+        let model = model()
+        model.splitStarts()
         guard let runner = ProcessCLIRunner.makeDefault() else {
-            errorMessage = "watchtower CLI not found in PATH"
+            model.splitCouldNotStart("watchtower CLI not found in PATH")
             return
         }
-        errorMessage = nil
         awaitingOwnExtraction = true
         appState.targetExtractCenter.start(text: text, runner: runner)
     }
 }
 
 // MARK: - Composer text input
-// Enter = brief the assistant, ⌘Enter = just create, Shift+Enter = newline
+// Enter = Create, ⌘Enter = Brainstorm, Shift+Enter = newline
 // (the ChatComposerField/ExpandingTextInput key-handling shape, fixed-height variant).
 
 struct ComposerTextInput: NSViewRepresentable {
     @Binding var text: String
-    var onSubmit: () -> Void
-    var onSilentSubmit: () -> Void
+    var onCreate: () -> Void
+    var onBrainstorm: () -> Void
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSTextView.scrollableTextView()
@@ -388,15 +344,14 @@ struct ComposerTextInput: NSViewRepresentable {
                     return true
                 }
                 if event?.modifierFlags.contains(.command) == true {
-                    // Normally intercepted by the sheet's hidden ⌘Enter
-                    // shortcut before reaching the text view; handled here too
-                    // so ⌘Enter can never fall through to a plain newline —
-                    // and never to a brief the owner didn't ask for.
-                    parent.onSilentSubmit()
+                    // Normally taken by the Brainstorm button's ⌘Enter before
+                    // it reaches the text view; handled here too so ⌘Enter
+                    // can never fall through to a newline or a plain Create.
+                    parent.onBrainstorm()
                     return true
                 }
-                // Plain Enter → brief the assistant
-                parent.onSubmit()
+                // Plain Enter → Create
+                parent.onCreate()
                 return true
             }
             return false

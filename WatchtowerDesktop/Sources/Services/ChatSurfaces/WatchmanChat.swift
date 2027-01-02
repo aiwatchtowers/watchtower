@@ -130,7 +130,7 @@ final class WatchmanChat {
         modelPick.onSettled = { [weak engine] in engine?.turnsReleased() }
         // Only the daemon can run what this chat proposes: a decision never goes to the `watchtower actions` child.
         engine.actionFeed?.towerDecide = decide
-        engine.onTurnFinished = { [weak self] _ in Task { @MainActor in await self?.follow() } }
+        engine.onTurnFinished = { [weak self] _ in Task { @MainActor in await self?.follow(drains: false) } }
     }
 
     /// The decision line of journal item `item` in this chat, if Watchman wrote one and the version shown holds it
@@ -174,15 +174,17 @@ final class WatchmanChat {
 
     /// One look at the conversation as other processes left it: the daemon's notes, the phone's turn. While another
     /// process holds the turn lock its reply says so and offers no Retry (`InboxTuningChat.followTurns`).
-    func follow() async {
+    /// A free lock sends the first waiting message. `drains` false: the look a turn's own end asks for, which starts
+    /// nothing, or a refused message would be tried again at once; the view's next look sends it.
+    func follow(drains: Bool = true) async {
         let held = lockHeld(conversationID)
         engine.refresh()
         // Watchman's own notes say nothing about who answers (`isNote`).
         let newest = engine.newestReply?.id
         if engine.isStreaming || !held {
-            engine.setTurnHeldElsewhere(false)
+            engine.setTurnHeldElsewhere(false, drains: drains && !held)
         } else if !engine.isStarting {
-            engine.setTurnHeldElsewhere(newest == nil || newest != engine.ownReplyID)
+            engine.setTurnHeldElsewhere(newest == nil || newest != engine.ownReplyID, drains: false)
         }
         engine.retryFromNewestReply()
         readRememberMarks()

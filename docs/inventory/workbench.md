@@ -3592,6 +3592,7 @@ owner never saw.
 ## Changelog
 
 - 2027-01-02 (Watchman sub-sessions, #1509, spec `docs/superpowers/specs/2026-12-31-watchman-sub-sessions-view-design.md`, **owner approval: ask #1764**): the **Sessions panel** note beside PROJ-11 gains (g), the fold of a goal's other sessions under the row that shows its Watchman view. Additive; no contract text changed, no guard relaxed or renamed.
+- 2027-01-02 (queue in the Mac's embedded chats): **PROJ-02 strengthened**, no guard relaxed or renamed. Deleting a workbench also deletes, in the same transaction, the queued drafts of its spec review threads and reviewer chats (`chat_queued_drafts` under `spec_review_thread.<id>:` and `review_reviewer.<id>:`, exact prefix). Guard: `internal/db/workbenches_test.go::TestDeleteWorkbenchDropsSpecReviewAndReviewerDrafts`.
 - 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **PROJ-11** guard name corrected (`TestResolveCodexHookRow_CodexFromEnv`); no guard relaxed.
 - 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **PROJ-16** and **PROJ-21** name the Go hub's `TestProj16_NeedsApprovalNeverGetsAPhoneLine` where they named its deleted Swift twin; no guard relaxed.
 - 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **PROJ-18** text only: an owner's own clean-up runs the repository's hooks but never its fsmonitor command (`gitbin.OwnerArgs`, `TestProj18_PlantedGitConfigRunsNoCommand`, `TestSystemGit_ReadsAndOwnerWritesArgv`); the sentence said both ran; no guard relaxed.

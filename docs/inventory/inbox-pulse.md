@@ -243,6 +243,63 @@ deleted with the triage stage, not relaxed.
 
 **Locked since:** 2026-07-05 (partial-advance rule added 2026-07-06 and retired with triage 2026-09-14, see changelog; multi-account detector scoping noted 2026-07-30 for Google and 2026-07-31 for Slack, same semantics; Slack trigger-detector scoping completed 2026-08-15, see changelog; sync-start bound and revoked-token carve-out amended 2026-10-01, approved by the owner 2026-10-01, see changelog; channel-item accumulation amended 2026-10-17, approved by the owner in ask #310, see changelog; team-mismatch carve-out amended 2026-11-03, owner decision in ask #454, see changelog; Slack detection ordered by store time 2026-11-15, approved in ask #1337, see changelog)
 
+## INBOX-10 — A folded item is counted and shown, never lost
+
+**Status:** Enforced in the feed and drawn by both apps (2026-12-29, quiet start, spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.4, approved by the owner in asks #1624, #1631, #1638)
+
+**Observable:** The owner's Inbox rules raise an item (`top`) or fold it (`fold`); no rule deletes, closes or marks one read. A folded item stays open: it can be opened, answered, closed and snoozed like any other. It does not wait on the owner, so it is in no badge and no waiting count, not in the "Waiting for me" card, not in the Morning brief's list, and its arrival starts no run and no notification. It is not hidden: the Inbox root ends with "Folded by your rules", which lists the folded items newest first, each with the label of its rule, and says how many there are in all, past the rows it draws and past any limit of the feed.
+
+- `top` beats `fold`, and comes first among the messages, on Home too. It moves no approval and no reminder.
+- A direct message is folded only by a rule that names its sender; an item with messages of several people only when every message matches.
+- No rule reaches an approval or a reminder (APPROVAL-01).
+- An item that no rule folds any more is listed at once: the feed shows the shipped "Waiting for me" card as its next run will write it, also when the owner had closed the stored one. Until that run the card offers no Done and no Dismiss of its own. The owner's edited copy only loses its folded rows.
+- With "Waiting for me" or attention detection turned off the Inbox lists no messages, so it shows no folded group either; the items are back when the part is.
+- Readers of what happened, not of what waits, see folded items as before: meeting preparation, Catch-Up, the track scan, the channel statistics. `list_inbox` and `watchtower inbox` list them marked `folded`.
+
+**Why locked:** A rule is written from a sentence by a model and can be wrong. The owner finds that out only if everything it hides is counted and can be opened in one place; a folded item that vanished would be a lost message nobody can notice.
+
+**Test guards:**
+- `internal/inboxfeed/rules_test.go::TestFeed_FoldedCard`, `::TestFeed_FoldedLimit`, `::TestLimit_KeepsTheFoldedCard` — the group, its labels, its full count, kept past the limits.
+- `internal/inboxfeed/rules_test.go::TestFeed_RulesNeverHideAnApproval`
+- `internal/inboxfeed/rules_test.go::TestFeed_UnfoldedItemReturnsAfterTheCardWasClosed`, `::TestFeed_CardEmptiedByTheRulesIsInNoCount`
+- `internal/inboxfeed/rules_test.go::TestFeed_OldCardHidesFoldedRows`, `::TestFeed_UnfoldedItemIsListedBeforeTheNextRun`, `::TestFeed_ClosedWaitingCard`, `::TestFeed_UnreadableWaitingCardIsBuiltAnew` — the card between two runs.
+- `internal/inboxfeed/rules_test.go::TestAnswerCloseSnoozeOnAFoldedItem`, `::TestFeed_FoldedRowsAreOpenAndDoNotWait`
+- `internal/automations/builtin/waiting_test.go::TestWaitingFingerprint_FoldedItemStartsNoRun`, `::TestWaitingDocument_SameAsTheShippedRecipe`
+- `internal/db/inbox_open_test.go::TestOpenInboxItems_SharedFixture` with the Desktop's `OpenInboxItemsFixtureTests` — one fixture, one answer in Go and Swift; `::TestUnchangedReaders_SeeFoldedItems`.
+- `internal/db/inbox_test.go::TestGetInboxItemsForBriefing_RulesApply`
+- `internal/db/inbox_rules_writers_test.go::TestInboxWriters_AreAllDecided` — every writer of an item decides its rule.
+- `WatchtowerDesktop/Tests/HomeWaitingModelTests.swift` — `top` on Home.
+- `WatchtowerInterface/Tests/WatchtowerInterfaceTests/Inbox/InboxFoldedGroupTests.swift` — the one group both apps draw: apart from what waits, its full count, a row's own presses.
+- `WatchtowerDesktop/Tests/InboxFoldedPanelTests.swift` and `WatchtowerMobile/Tests/InboxQuietStartTests.swift` — the group on the Mac (last, closed, every row reachable through Show 200 More, a message's buttons act) and on the iPhone.
+
+## INBOX-11 — The fresh start clears the Inbox once, whole or not at all, and never an approval
+
+**Status:** Enforced (2026-12-31, quiet start Task 10, spec `docs/superpowers/specs/2026-12-31-fresh-start-design.md`, approved by the owner in ask #1727; the lists of what goes and what stays in ask #3265)
+
+**Observable:** After the update that brings the Inbox's rules, the Inbox is cleared once. Deleted: the Inbox items, the automations' Inbox cards (closed ones too), the briefs, the owner's folders and the routes. Nothing else the owner has is deleted.
+
+- **Once.** Only while `inbox_setup.fresh_start` is `pending`, which a migration sets on an install that has something to clear; a new install is never cleared. `done` is written in the transaction that deletes, and `pending` is read again under the write lock, so two daemons, a restart or a returned lease never clear twice. Only the Mac that holds the writer lease clears; the always-on host never does, and a link that cannot be read counts as the host.
+- **Whole or not at all.** Remembering what is stored, the deletions and `done` are one transaction. A failed statement, a full disk or more than 4 seconds under the write lock undoes all of it.
+- **After a failure** the old Inbox is there as it was and works, and the daemon starts as usual. The step and SQLite's reason are stored (`fresh_start_error`, never the owner's data) and the Inbox shows them. The next start of the daemon tries again, not the same process. When the reason cannot be stored either, it is in the log only and the clearing is still `pending`.
+- **Quitting or a power cut** part-way leaves the old Inbox and `pending` too, with no reason: it is no failure. A lease lost before anything was written is no try: the next hold clears.
+- **Never an approval.** No proposal (`agent_actions`) and no reminder is deleted, decided or changed, and the Needs approval folder stays. The cards the Needs approval automation drew are Inbox cards and go; the feed then draws each open approval natively (APPROVAL-01), so none leaves the screen. An open approval that names a deleted message can still be approved, edited and dismissed.
+- What was stored before does not come back as new, and what was not is not lost: `inbox_fresh_seen` is a second condition beside the watermark, which the clearing does not write (INBOX-09). Its first row is a marker with the moment of the clearing: the always-on host gets the setup row in another record than the deletions, so the moment travels with them too. Only the owner's "Reset AI data" forgets anything of it but an account's removal: the dates of the briefs, so that the brief is made again.
+
+**Why locked:** There is no archive and no undo. A clearing that ran twice would delete what came since; one that stopped half-way would leave cards without their folders, or old mail coming back as new; one that took an approval would leave an agent waiting for an answer nobody sees.
+
+**Test guards:**
+- `internal/freshstart/run_test.go::TestInbox11_ClearsOnce`
+- `internal/freshstart/run_test.go::TestInbox11_WholeOrNotAtAll`
+- `internal/freshstart/run_test.go::TestInbox11_QuitLeavesTheOldInbox`
+- `internal/freshstart/run_test.go::TestInbox11_DeletesOnlyTheList`
+- `internal/inboxfeed/older_test.go::TestInbox11_ApprovalsStayOnScreen`
+- `internal/daemon/fresh_start_test.go::TestInbox11_OnlyTheLeaseHolderClears`
+- `internal/freshstart/run_test.go::TestFreshStart_ErrorCannotBeWritten`
+- What was stored before does not come back as new, and what was not is not lost, `internal/inbox/fresh_start_detect_test.go`: `::TestFreshStart_OldThingsStayGone`, `::TestFreshStart_SlackNewInAnOldThread`, `::TestFreshStart_SlackNewReaction`, `::TestSlack_TheSecondOfTStillArrives`, `::TestFreshStart_TrackerChanges`, `::TestFreshStart_CalendarChanges`, `::TestFreshStart_ICSExportWithoutLastModified`, `::TestFreshStart_KeptEventStaysSeen`, `::TestSeen_ReadErrorKeepsTheWatermark`, `::TestBackfill_SkipsAndSaysHowMany`, `::TestBackfill_LoadedHistoryIsNotSkipped`, `::TestBackfill_LeavesAccountsOut`
+- The same on the always-on host: `internal/freshstart/run_test.go::TestFreshStart_SeenBeforeDeletesInEveryBatch`, `internal/daemon/aoh_fresh_start_test.go::TestAOH_HandoverAfterFreshStart`, `::TestAOH_ClearedBetweenSettingsAndJournal`
+
+**Locked since:** 2026-12-31
+
 ## Changelog
 
 - 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **INBOX-05** text only: Learned Rules opens from the footer of the **Inbox ⌄** menu (since 2026-11-29, #2427; `InboxListSwitcherTests.testMenuOpensLearnedRulesAndProfile`); no guard relaxed. The header names `inbox.act`, the Messages cards and Linear.
@@ -289,3 +346,7 @@ deleted with the triage stage, not relaxed.
   - **Calendar auto-resolve (INBOX-02 amendment, owner decision 2026-09-29).** A `calendar_time_change` item resolves only on an RSVP given after the reschedule, or once the event has ended; see the contract text above. Migration 00079 also adds `calendar_events.rsvp_changed`, a per-attendee JSON of change stamps. It is keyed per attendee because the upsert does not know who the owner is; the inbox applies its own owner email. Re-affirming the same answer is not a visible change, so it leaves the item pending until the event ends. New guards: `TestInbox02_CalendarTimeChange*`. Before this, an item for an owner who had already answered was resolved in the same Run that minted it.
   - **Known limit.** Moving a whole recurring series gives each CalDAV instance a new row id (the UID embeds the occurrence start), so it reads as new rows, not a time change.
   - **Jira.** `jira_assigned` skips an issue whose `updated_at` is within 60 s of the owner's newest own-comment activity (a comment's creation or its edit). This is the bump the owner's resolving comment itself causes, which used to re-mint an item that could never auto-resolve. Trade-off: a colleague's change inside that window is not surfaced until the issue changes again. Auto-resolve still keys on a comment's creation only. The owner's identity is resolved once per cycle. Each issue key's own comments are read at most once per cycle, through `idx_jira_comments_issue_author` (00079). A failed read is a detector error, which freezes the watermark per INBOX-09 (`TestInbox09_OwnJiraCommentReadErrorFreezesWatermark`).
+- 2026-12-29 (quiet start Task 2, spec `docs/superpowers/specs/2026-12-27-quiet-start-design.md` §1.1–1.3): the writers under INBOX-02 and INBOX-09 (`CreateInboxItem`, `UpdateInboxItemSnippet`, `AppendInboxMentions`, `DeduplicateThreadInboxItems`) also decide `rule_action` and `rule_key` in their own transaction. A failed match rolls the item's write back and is returned, so the watermark stays. The detectors also find a message stored late and older than a full list when the pending item knows nobody with its sender and kind; before, it was taken for counted and never shown. No contract changed, no guard changed.
+- 2026-12-29 (quiet start Task 3): INBOX-10 added. The readers of the open items follow the owner's rules; the feed gains the folded card and `setup`/`folded`.
+- 2026-12-29 (quiet start Task 6): INBOX-10 is drawn: the Mac and the iPhone end All with "Folded by your rules · N". No contract text changed; guards added.
+- 2026-12-31 (quiet start Task 10, ask #1727): INBOX-11 added, for the one-time clearing of the Inbox. INBOX-02, INBOX-05, INBOX-09 and INBOX-10 are unchanged: the clearing writes no watermark and no learned rule, and it is no Inbox rule.

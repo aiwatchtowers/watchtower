@@ -121,14 +121,12 @@ struct TargetDetailView: View {
             loadHierarchy()
             syncNextStep()
             if let db = appState.databaseManager { startWatchesVM(db: db) }
-            // A creation-time brief run for this target lands the user on the
-            // chat, not the Details form — whether it is streaming, still
-            // queued behind an earlier brief, or showing a failure banner.
-            switch appState.targetBriefCenter.phase(for: target.id) {
-            case .queued, .briefing, .failed:
+            // A brainstorm of this target lands the owner on its chat, not on
+            // Details — whether it is streaming, still queued behind an
+            // earlier one, or showing why it failed. A target that was only
+            // created opens on Details.
+            if TargetCreationLanding.opensOnAssistant(target.id, center: appState.targetBriefCenter) {
                 selectedTab = .assistant
-            case .idle:
-                break
             }
         }
         .onChange(of: target.id) {
@@ -146,7 +144,7 @@ struct TargetDetailView: View {
             if let db = appState.databaseManager { startWatchesVM(db: db) }
         }
         .onChange(of: appState.targetBriefCenter.phase(for: target.id)) { oldPhase, newPhase in
-            // When the creation-time brief run for THIS target finishes, its
+            // When the brainstorm run for THIS target finishes, its
             // actions were applied through the run's own ad-hoc VM — reload
             // this view's data so title/priority/due/hierarchy reflect them
             // immediately.
@@ -165,6 +163,11 @@ struct TargetDetailView: View {
         .onDisappear {
             watchesVM?.stop()
         }
+        .onChange(of: target.intent) {
+            // Saved by anyone (the assistant's own edit too): the words a
+            // failed Brainstorm save kept, and its reason, are stale.
+            appState.targetPageBrainstorm.intentSaved(target.id)
+        }
         .onChange(of: target.nextStep) {
             // Pick up suggestions written by the daemon's next-step phase.
             if !isGeneratingNextStep { nextStep = target.decodedNextStep }
@@ -178,8 +181,11 @@ struct TargetDetailView: View {
                     sourceType: "manual",
                     sourceID: "",
                     parentID: target.id
-                )
-            ) { _ in loadHierarchy() }
+                ),
+                origin: .subTarget
+                // Create: the parent stays open with the new sub-target in
+                // its list. Brainstorm goes on to the new target's chat.
+            ) { _, _ in loadHierarchy() }
         }
         .sheet(isPresented: $showSuggestLinksSheet) {
             if let suggestedLinks {
@@ -233,6 +239,7 @@ struct TargetDetailView: View {
                     appState.targetAssistantCenter.drop(targetID: deleting.id)
                     // … and forget any brief still waiting for it.
                     appState.targetBriefCenter.drop(targetID: deleting.id)
+                    appState.targetPageBrainstorm.forget(targetID: deleting.id)
                     // The host closes the detail only while it still shows
                     // this target (TargetsListView's onClose).
                     assistant = nil
@@ -252,8 +259,8 @@ struct TargetDetailView: View {
         } label: {
             HStack(spacing: 5) {
                 Text(tab.rawValue)
-                // Working indicator while the creation-time brief run for
-                // THIS target is queued or streaming (TargetBriefCenter).
+                // Working indicator while a brainstorm of THIS target is
+                // queued or streaming (TargetBriefCenter).
                 if tab == .assistant, appState.targetBriefCenter.isWorking(target.id) {
                     ProgressView().controlSize(.mini)
                 }
@@ -273,19 +280,24 @@ struct TargetDetailView: View {
     private func syncState(from source: Target? = nil) {
         let t = source ?? target
         editingIntent = t.intent
-        settledIntent = t.intent
-        intentLoads += 1
         editingBlocking = t.blocking
         editingBallOn = t.ballOn
         hasDueDate = !t.dueDate.isEmpty
         if let date = Target.parseDueDate(t.dueDate) {
             dueDate = date
         }
+        // Words a failed Brainstorm save left unsaved come back, so the next
+        // press does not send the stored Intent in their place.
+        if let unsaved = appState.targetPageBrainstorm.unsavedIntent(for: t) {
+            editingIntent = unsaved
+        }
+        settledIntent = editingIntent
+        intentLoads += 1
     }
 
-    /// Compact failure banner for a brief run that errored (or never started)
+    /// Compact failure banner for a brainstorm that errored (or never started)
     /// for this target. Dismiss clears the center's `.failed` phase; the
-    /// owner recovers by re-asking in the chat below (spec §7).
+    /// owner recovers in the chat below or presses Brainstorm again.
     private func briefFailureBanner(_ message: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
@@ -1126,7 +1138,7 @@ struct TargetDetailView: View {
     private func handleNextStepAction(_ action: TargetNextStepAction) {
         switch action.kind {
         case "assistant":
-            sendToAssistant(action.prompt ?? action.label)
+            sendToAssistant(action.prompt ?? action.label, queues: false)
         case "open_links":
             selectedTab = .links
         case "mark_done":
@@ -1142,7 +1154,7 @@ struct TargetDetailView: View {
         let text = assistantInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         assistantInput = ""
-        sendToAssistant(text)
+        sendToAssistant(text, queues: true)
     }
 
     /// Resolves this target's assistant tab container from the app-wide center
@@ -1165,14 +1177,15 @@ struct TargetDetailView: View {
     /// Routes a prompt into the ACTIVE assistant tab, creating the container if
     /// needed, and switches to the Assistant tab so the user sees the reply.
     /// A target's first tab is written on first use: the prompt goes out once
-    /// it landed (board #670).
-    private func sendToAssistant(_ prompt: String) {
+    /// it landed (board #670). `queues`: during a turn the owner's own words
+    /// wait for it, a prompt the app wrote is refused and stays in the field.
+    private func sendToAssistant(_ prompt: String, queues: Bool) {
         guard let container = ensureAssistant() else { return }
         Task {
             guard let chat = await container.readyChat() else { return }
             selectedTab = .assistant
             chat.inputText = prompt
-            chat.send()
+            chat.send(queues: queues)
         }
     }
 
@@ -1196,14 +1209,73 @@ struct TargetDetailView: View {
 
     private var intentSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Intent")
-                .font(.headline)
-            // Not SwiftUI's `TextEditor`: a restyle of the page (the system turning dark) makes it put its
-            // binding's text back over a phrase still being composed.
+            HStack(spacing: Spacing.regular) {
+                Text("Intent")
+                    .font(.headline)
+                Spacer()
+                brainstormButton
+            }
+            if let reason = appState.targetPageBrainstorm.error(for: target.id) {
+                Text(reason)
+                    .font(.caption)
+                    .foregroundStyle(Tone.status("red"))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            // Not SwiftUI's `TextEditor`: a restyle of the page (the system
+            // turning dark, the last touches of a page just opened) makes it
+            // put its binding's text back over a phrase still being composed.
             CommentTextEditor(text: $editingIntent, draftKey: target.id, placeholder: "Why this target matters…",
                               minHeight: 56, maxHeight: 160, cornerRadius: Radius.row, onEndEditing: commitIntent)
                 // Another tab, another target or a closed page takes the field away without ending its editing.
-                .onDisappear { commitIntent() }
+                .onDisappear { if editingIntent != settledIntent { commitIntent() } }
+        }
+    }
+
+    static let brainstormHelp = "Answer up to three questions about this target"
+
+    /// D10: beside the Intent heading while the target is open, with or
+    /// without chats; disabled while this target's brainstorm waits to start
+    /// or its first reply is being written.
+    @ViewBuilder
+    private var brainstormButton: some View {
+        if TargetPageBrainstorm.isOffered(for: target) {
+            Button("Brainstorm") { startBrainstorm() }
+                .buttonStyle(.kitSecondary)
+                .controlSize(.small)
+                .disabled(appState.targetPageBrainstorm.isDisabled(target.id, center: appState.targetBriefCenter))
+                .help(Self.brainstormHelp)
+        }
+    }
+
+    /// Saves the Intent still being typed, then sends the current title and
+    /// Intent to a brainstorm chat and shows Assistant. An Intent that cannot
+    /// be saved sends nothing: the page stays on Details with the reason.
+    private func startBrainstorm() {
+        // A phrase still being composed or dictated reaches the binding in
+        // the commit, so the text is read inside the closure.
+        ComposedText.commit {
+            let (page, center, viewModel) = (appState.targetPageBrainstorm, appState.targetBriefCenter, viewModel)
+            let pressed = freshTarget() ?? target
+            if editingIntent == settledIntent, page.unsavedIntent(for: pressed) == nil {
+                // Nothing typed: the stored Intent goes, also when it was changed elsewhere meanwhile.
+                editingIntent = pressed.intent
+                settledIntent = pressed.intent
+                intentLoads += 1
+            }
+            let typed = editingIntent
+            Task {
+                let started = await page.start(target: pressed, typedIntent: typed, center: center) { intent in
+                    await viewModel.updateIntent(pressed, to: intent)
+                        ? nil : (viewModel.errorMessage ?? "The Intent could not be saved.")
+                }
+                // A page that shows another target by now is another view (the
+                // host keys it by id): this write then changes nothing on screen.
+                if started {
+                    settledIntent = typed
+                    selectedTab = .assistant
+                }
+            }
         }
     }
 
@@ -1761,19 +1833,29 @@ struct TargetDetailView: View {
 
     // MARK: - Commit Helpers
 
-    /// Saves what the owner typed. An Intent changed elsewhere meanwhile is not typing. Also runs as the
-    /// page goes away, so a target just deleted is left alone.
+    /// Also runs as the page goes away, so a target just deleted is left alone.
     private func commitIntent() {
-        guard editingIntent != settledIntent, !viewModel.deletedIDs.contains(target.id) else { return }
-        let typed = editingIntent
-        let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != target.intent else {
+        guard !viewModel.deletedIDs.contains(target.id) else { return }
+        let trimmed = editingIntent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (typed, saved, page) = (editingIntent, target, appState.targetPageBrainstorm)
+        guard trimmed != saved.intent else {
+            // The owner went back to the stored words.
             settledIntent = typed
+            page.intentSaved(saved.id)
             return
         }
+        // Nothing typed: the difference is an Intent changed elsewhere meanwhile. Words a failed
+        // Brainstorm save kept are still the owner's.
+        guard typed != settledIntent || page.unsavedIntent(for: saved) != nil else { return }
         let loads = intentLoads
         Task {
-            if await viewModel.updateIntent(target, to: trimmed), intentLoads == loads { settledIntent = typed }
+            // Saved after all: what a failed Brainstorm save kept is stale.
+            if await viewModel.updateIntent(saved, to: trimmed) {
+                if intentLoads == loads { settledIntent = typed }
+                page.intentSaved(saved.id)
+            } else {
+                page.intentNotSaved(saved, typed: trimmed)
+            }
         }
     }
 

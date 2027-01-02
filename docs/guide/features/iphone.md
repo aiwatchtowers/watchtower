@@ -1,6 +1,6 @@
 # iPhone
 
-The Watchtower iPhone app is a window onto your tower: your Mac or server running Watchtower. It shows what waits for you, lets you act on it, and records meetings away from your desk.
+The iPhone app is a window onto your tower: the Mac or server running Watchtower. See what waits for you, act on it, record meetings.
 
 ## Why use it
 
@@ -85,7 +85,7 @@ replaces: [iphone-inbox-waiting]
 changed: Now moved into Inbox; Calendar and Settings moved into Apps.
 -->
 
-- **Inbox** starts with your sessions: **Waiting for you**, **Working**, **Next meeting**, **Ended** ([Now and sessions](iphone-workbench.md#now-and-sessions)). Then the Mac's Inbox: **Waiting for you** (on **All**, week-old rows fold under **Older than 7 days**), **Today**, **Earlier**. **All ▾** picks a filter or folder; **Tune** asks your Mac to change what lands there. The badge counts waiting sessions and new Inbox rows. Swipe a row to act; an approval only opens. See [Inbox](inbox.md), [Tune](inbox-tune.md).
+- **Inbox** starts with your sessions: **Waiting for you**, **Working**, **Next meeting**, **Ended** ([Now and sessions](iphone-workbench.md#now-and-sessions)). Then your Mac's [Inbox](inbox.md): **Waiting for you** (**All** folds week-old rows under **Older than 7 days**), **Today**, **Earlier**, **Folded by your rules** (newest 200). **All ▾** picks a filter or folder; [Tune](inbox-tune.md) changes what lands there. The badge counts waiting sessions and new rows. Swipe a row to act; an approval only opens.
 - **Workbench** lists your workbenches as cards. Each has **Sessions** (split like Inbox) and **Board**. A group's done sub-targets hide behind **Show done (N)**.
 - **Chats** holds your AI chats; without Relay it says why it can't chat ([iPhone: AI chat](iphone-chat.md)).
 - **Apps** (a round button by the tab bar, a fourth tab before iOS 26) shows your next meeting with **Record** and tiles **Calendar**, **Recordings**, **Towers**, **Settings** and **Usage** (limits, spend, [Mac load](mac-load.md)). **Calendar** lists events, prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.

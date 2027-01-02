@@ -75,6 +75,15 @@ A thread is a `chat_conversations` row with context type `spec_review_thread` an
 - Thread text stays out of the ideas miner (`ListChatTurnsForIdeas`), in-place knowledge prefixes (`savesKnowledge`; `remember:` still works), chat-artifact knowledge and the Chats list. The coach's `ListOwnerChatTurnsSince` does read the owner's lines. `DeleteWorkbench` deletes the threads.
 - A thread on an item that a re-run dropped is listed under **From the previous run** and takes no new turns.
 
+### Sending while a thread replies
+
+The thread's field queues the message ([embedded-chat.md](embedded-chat.md), "Sending while a turn runs"), with Edit and Remove on a waiting one. Esc is Stop while something replies or waits, else it is the drawer's. A filled field has a small **Stop** above it while the assistant replies, and **Cancel** while the message waits for a slot. There is no Stop while a reply is written down.
+
+- **A changed result.** On an open screen a waiting message does not go against a stale or reloading context, a slot wait included: the words return to the thread's own draft, ahead of what is typed. A review opened again behind an earlier turn sends the message if its result is unchanged, else the words return; it decides from the moment it finds the turn, before its `thread-context` call, also when that call fails. With the drawer closed the message goes.
+- **Unsent words** (`SpecReviewModel.threadDrafts`) live in `SpecReviewThreadCenter` by thread key, for the app run. A closed or switched drawer keeps them. Screens on one thread share them: the last change wins, and the other screens' fields follow it. An entry goes when it is sent or erased, or once its review is approved or its ask is gone (`dropEndedDrafts`, as a review opens); a withdrawn ask may be filed again with the same threads. The Stream Deck counts them as unsent text only while a screen of the ask is open, and with them the messages waiting in (for a slot too), or returned to, a loaded chat of the review that this screen has not opened (`loadedThreadChats`).
+- **A thread that is not drawn** keeps returned words in its chat until it is drawn. A thread whose item a re-run dropped shows them above the read-only thread under **Not sent**, and is listed even without a message, after a relaunch too (by its saved queue, `chat_queued_drafts`).
+- **Retry** on a failed reply shows only once this screen's context is read and current, as Send needs. When the discussion could not open, the field is off, but **Cancel** and **Stop** work.
+
 ### Blocks at the end of a reply
 
 The assistant may end a reply with one `watchtower-ask-author` block (`{"question": "…"}`) and one `watchtower-finding` block (`specreview.ThreadFindingInput`). `SpecReviewThreadBlocks` takes the last valid one; fixtures are in `internal/specreview/testdata/thread_blocks/`. An invalid block becomes a notice row that says why.

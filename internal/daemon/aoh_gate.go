@@ -265,8 +265,9 @@ func (d *Daemon) writerLeaseHeld() bool {
 // executor: nil when the daemon was given no hub dir (never linked, always
 // the writer), else the gate asked afresh on each call — true while
 // unlinked, the lease while linked, false while the link cannot be read.
-// The automations log their own hold. A held answer first runs the
-// deferred built-in sweep (ensureBuiltinsSwept), once.
+// The automations log their own hold. A held answer first runs the step of
+// a new hold (leaseHeldStep) and the deferred built-in sweep
+// (ensureBuiltinsSwept), once.
 func (d *Daemon) AutomationsWriter() func() bool {
 	if d.aoh.hubDir == "" {
 		return nil
@@ -281,7 +282,18 @@ func (d *Daemon) AutomationsWriter() func() bool {
 			d.ensureBuiltinsSwept()
 			_, held = d.writerAllowed()
 		}
-		return held
+		if !held {
+			d.leaseNotHeld()
+			return false
+		}
+		// The step of a new hold runs before the automations do any gated
+		// work (the sweep above only ends runs a previous daemon left); the
+		// lease is asked again after it.
+		ran, owed := d.leaseHeldStep()
+		if ran {
+			_, held = d.writerAllowed()
+		}
+		return held && !owed
 	}
 }
 
@@ -367,9 +379,24 @@ func (d *Daemon) LeaseHolder() func() bool {
 // the phase-order tests (topLevelCallOrder) still see each phase call, and
 // TestAOHGatedPhasesWrapped checks every gated call is so wrapped. A
 // lease that brackets phases (PhaseHooks, aoh_phases.go) hears the phase
-// open here and may still refuse it.
+// open here and may still refuse it. A held answer first runs the step of
+// a new hold (leaseHeldStep), which is no phase of its own.
 func (d *Daemon) leaseAllows(name string) bool {
 	gated, held := d.writerAllowed()
+	if held {
+		// Before any gated work of a new hold its step runs (lease_held.go),
+		// and while the hold lasts the Inbox rules are followed. Either may
+		// take a while, so the lease is asked again.
+		ran, owed := d.leaseHeldStep()
+		if ran {
+			gated, held = d.writerAllowed()
+		}
+		if owed { // also when the link went away meanwhile
+			gated, held = true, false
+		}
+	} else {
+		d.leaseNotHeld()
+	}
 	if !gated {
 		d.aoh.mu.Lock()
 		d.aoh.logged = 0
