@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// What Day Plan and Briefings show in place of Generate while no connected
-/// account yields an owner identity (`AppState.owner`, OWNER-02): the CLI
-/// would refuse the run with "no owner identity", so the screen says why up
-/// front and points at the fix.
+/// What the Inbox's list and day pane show while no connected account yields
+/// an owner identity (`AppState.owner`, OWNER-02): the CLI would refuse to
+/// generate with "no owner identity", so the screen says why and points at
+/// the fix.
 struct NoOwnerEmptyState: View {
     /// Opens the Connections tab.
     let openConnections: () -> Void

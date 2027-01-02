@@ -49,7 +49,7 @@ The skill states its model at the start. If the session is not on Fable, it stop
 
 ## The map
 
-The work list is `~/.local/state/watchtower/module-review/modules.md`, the private copy of the module map. The owner keeps the map out of the repository (ask #3283). It gives the level, data, effects, worst mistake and contracts of each module.
+The work list is `docs/modules.md`, the module map, read from the worktree of the run. The first version was a private copy outside the repository (ask #3283); the owner then decided to publish it (ask #3545). It gives the level, data, effects, worst mistake and contracts of each module.
 
 - The map is missing: the skill stops and names the path. It does not invent levels.
 - A module exists in the code but not in the map: it is reviewed as C2, in the wave `c2` or when the owner names it, and every report lists it as "not in the map".
@@ -174,6 +174,6 @@ Measured in the first live run (25 agents, 2026-12-28): about $3 of API list pri
 - The report is a file outside the repository — conversation.
 - Review runs in waves, pilot first — ask #3285.
 - Test coverage is a check of its own — conversation.
-- The module map stays local — ask #3283.
+- The module map stays local — ask #3283. Changed by ask #3545: it is published as `docs/modules.md`.
 
 Proposed here, for the owner to confirm or change: Opus for C2 and C3, no Swift coverage numbers, no Codex, C4 without reading, and the pilot set.

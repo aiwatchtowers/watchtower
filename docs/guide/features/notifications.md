@@ -75,7 +75,7 @@ On the phone, open **Apps → Settings → Notifications**.
 
 - **Notifications on this iPhone** (formerly **When work stops**) turns everything off for this phone only. Other phones and your tower are not affected.
 - **For all devices** holds **Pause all**, **Quiet hours** and **Send to iPhone**, shared with the Mac: a change here applies there.
-- **By kind** shows how many kinds of each category are on, for example "5 of 7". Tap one to switch each kind's iPhone delivery. Mac delivery is set on the Mac.
+- **By kind** shows how many kinds of each category are on, for example "5 of 8". Tap one to switch each kind's iPhone delivery. Mac delivery is set on the Mac.
 
 Changing the shared settings from the phone needs **Permission prompts** allowed for it: turn on **Answer permission prompts from this phone** on the phone, and allow it on the Mac, when linking or in **Settings → Mobile**. Tap a notice on the phone to open Calendar, Inbox or Workbench, wherever it belongs.
 

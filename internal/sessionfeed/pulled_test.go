@@ -213,7 +213,7 @@ func TestPulledFeedEarlierPage(t *testing.T) {
 	var follow []bool
 	registerPulled(t, fakePulled{read: func(_ context.Context, c Conversation) (*Result, error) {
 		follow = append(follow, c.FollowUp)
-		return &Result{Entries: []Entry{{ID: "a", Kind: KindAgent}, {ID: "b", Kind: KindAgent}}, Partial: partial}, nil
+		return &Result{Entries: []Entry{{ID: "a", Kind: KindAgent, Text: "a"}, {ID: "b", Kind: KindAgent, Text: "b"}}, Partial: partial}, nil
 	}})
 	convs := []Conversation{{AgentSessionID: "A", Path: "/x", Harness: fakePulledID}}
 	_, _, err := BuildTailContext(t.Context(), convs, nil, nil, "", 1)

@@ -15,7 +15,7 @@ import WatchtowerTestSupport
 /// embedded surfaces T12 replaces. Synthetic data only.
 @MainActor
 enum UnifiedChatShotFixtures {
-    /// The exact UI copy of the plan's Global Constraints.
+    /// The exact UI copy.
     enum Copy {
         static let starting = "Chat is starting…"
         static let unavailable = "Chat is unavailable — Watchtower's background service is not running"

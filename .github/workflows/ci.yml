@@ -162,7 +162,7 @@ jobs:
               - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,internal/chatengine/testdata/**,internal/hub/slices/sources/testdata/**,Makefile,scripts/mobile-*,.github/workflows/ci.yml}'
             # The guide's tests also resolve its links to the developer docs.
             guide:
-              - '{docs/guide/**,docs/features/**,docs/mcp-server.md,scripts/tests/test-ci-path-filters.sh}'
+              - '{docs/guide/**,docs/features/**,scripts/tests/test-ci-path-filters.sh}'
             deck:
               - '{streamdeck/**,internal/tower/api/testdata/MacLoadState.json,internal/db/schema.sql,WatchtowerKit/Tests/Fixtures/permissions/allow_block_cases.json,Makefile,.github/workflows/ci.yml}'
 
@@ -216,6 +216,9 @@ jobs:
               - 'WatchtowerMobile/**'
               - 'WatchtowerChat/**'
               - 'WatchtowerChatText/**'
+              # only a tab's name in a Swift test; the path-filter scan cannot
+              # tell it from a read
+              - 'docs/README.md'
               # the phone's selector scan reads every source the phone compiles
               - 'WatchtowerInterface/**'
               - 'Makefile'
@@ -345,6 +348,28 @@ jobs:
       # otherwise: a page's new link must still be in the `guide` filter.
       - name: Path filter guard
         run: bash scripts/tests/test-ci-path-filters.sh
+
+  # Dead links, repo paths and doc citations, the feature index and the
+  # docs/README.md table (internal/docscheck). On every change, with no path
+  # filter: a document breaks when the code it names moves, and code when the
+  # document it cites goes. Nothing in it needs cgo. No Go cache: this fast
+  # job would save a nearly empty one under the key the heavy Go jobs share.
+  docs-check:
+    name: Docs Check
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.9"
+          cache: false
+
+      - name: Docs check
+        run: make docs-check
 
   # The Stream Deck plugin: plain Node, no dependencies to install.
   deck-plugin:

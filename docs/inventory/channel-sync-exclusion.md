@@ -29,4 +29,4 @@
 
 ## Changelog
 
-- 2026-11-15 (adaptive Slack sync, #1709, plan `docs/superpowers/plans/2026-11-15-slack-adaptive-sync.md` Task 5): file created with SYNCEX-01, approved in ask #1350. See `docs/features/slack-adaptive-sync.md`.
+- 2026-11-15 (adaptive Slack sync, #1709): file created with SYNCEX-01, approved in ask #1350. See `docs/features/slack-adaptive-sync.md`.

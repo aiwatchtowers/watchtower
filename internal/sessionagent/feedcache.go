@@ -46,7 +46,9 @@ var errUnholdable = errors.New("transcript cannot be held")
 // read of one held costs the bytes its transcripts got since the last read.
 // What it returns is always what ReadSession returns.
 //
-// It keeps the entries as the parser gave them and adds what can change
+// It keeps the entries as the parser gave them, takes the answers that say
+// nothing out of a copy on every read (sessionfeed.DropSilent: one held may
+// still grow into a text), and adds what can change
 // without new transcript bytes (ask answers, task results, subagents'
 // statuses) to a copy on every read. It does not read on with a
 // sessionfeed.Cursor: a parser started at a cursor does not know the calls
@@ -153,7 +155,7 @@ func (c *FeedCache) Read(ctx context.Context, d *db.DB, sessionID int64, e harne
 		c.drop(sessionID)
 		return entries, nil
 	}
-	entries := cloneEntries(next.raw)
+	entries := sessionfeed.DropSilent(next.convs, cloneEntries(next.raw))
 	next.fill(next.convs, entries, lookup)
 	if err := ctx.Err(); err != nil {
 		return nil, err

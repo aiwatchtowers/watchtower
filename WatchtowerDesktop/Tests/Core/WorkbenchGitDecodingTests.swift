@@ -8,9 +8,8 @@ import XCTest
 /// a repository, a status git could not read, a switch git refused, one
 /// whose stash could not be applied back, a failing post-checkout hook) and
 /// indented the way `cmd`'s `writeJSON` prints them — pasted verbatim, so a
-/// renamed key on either side fails here. The plan's
-/// contract (docs/superpowers/plans/2026-10-02-workbench-git-branch.md) and
-/// Go's `cmd/workbench_git_test.go` key-set guards pin the same shape.
+/// renamed key on either side fails here. Go's
+/// `cmd/workbench_git_test.go` key-set guards pin the same shape.
 final class WorkbenchGitDecodingTests: XCTestCase {
     private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         try JSONDecoder().decode(T.self, from: Data(json.utf8))

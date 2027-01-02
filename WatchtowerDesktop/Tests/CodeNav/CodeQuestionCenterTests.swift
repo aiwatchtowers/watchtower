@@ -976,7 +976,7 @@ final class CodeQuestionCenterTests: XCTestCase {
         XCTAssertNotNil(center.questionRef(otherID), "another workbench's question stays")
     }
 
-    /// Hand to Claude Code from the popover: refused with a beep (the
+    /// Hand to Session from the popover: refused with a beep (the
     /// popover kept) before the first question and while the answer
     /// streams; once it is done the popover closes and the sheet gets the
     /// conversation.

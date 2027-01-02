@@ -80,7 +80,7 @@ final class CodeQuestionCenter {
     @ObservationIgnored var modelSuggestions: (AIProvider) -> [String] = { _ in [] }
     /// The Files pane inspector, which Pin to inspector opens on Questions.
     @ObservationIgnored weak var usages: CodeUsagesCenter?
-    /// Hand to Claude Code (⌥⌘↩, spec §9.5).
+    /// Hand to Session (⌥⌘↩, spec §9.5).
     @ObservationIgnored weak var handoff: CodeHandoffCenter?
     @ObservationIgnored private var pages: [Int64: WeakQuestionPage] = [:]
     /// Per conversation: the surfaces' common view of it.

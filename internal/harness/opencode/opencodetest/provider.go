@@ -7,8 +7,8 @@ import (
 )
 
 // Unguarded makes OpenCode, for the test, an agent whose tool calls nothing
-// checks (harness.Caps.Unguarded). No shipped harness is one; the refusals
-// kept for the next one are tested on an agent that can really be launched.
+// checks (harness.Caps.Unguarded). Antigravity is one; here its refusals
+// are tested on an agent that reports through a plugin.
 func Unguarded(t testing.TB) {
 	t.Helper()
 	prev := agentkind.Registry()

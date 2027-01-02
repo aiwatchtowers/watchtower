@@ -37,12 +37,14 @@ def table(heading, *rows):
 
 
 def business(*parts):
-    """The "Business parts" of a map; each part is (name, where, Go line, Swift line)."""
+    """The "Business parts" of a map; each part is (name, where, Go line, Swift line),
+    and may end with the text of its "Other" line."""
     rows = "".join("| [%s](#x) | C1 | Why | %s |\n" % p[:2] for p in parts)
     sections = "".join(
         "### %s\n\n| Submodule | Level |\n|---|---|\n| x | C1 |\n\n"
-        "- **Go:** %s\n- **Swift and others:** %s\n\n" % (name, go, swift)
-        for name, _, go, swift in parts)
+        "- **Go:** %s\n%s- **Swift and others:** %s\n\n"
+        % (name, go, "".join("- **Other:** %s\n" % o for o in other), swift)
+        for name, _, go, swift, *other in parts)
     return ("## Business parts\n\n| Part | Level | Why it exists | Where |\n|---|---|---|---|\n"
             + rows + "\n" + sections + "## Code modules\n\n")
 
@@ -221,6 +223,49 @@ class ModuleReviewTest(unittest.TestCase):
             [core + "Chat/y.swift"], [app + "Connect/y.swift"],
             [app + "New/w.swift", core + "New/deep/w.swift"]])
         self.assertEqual(got["unmapped"], [app + "New", core + "New"])
+
+    def test_loose_package_root(self):
+        # The row of a package's project files must not hide a new folder in a base below it.
+        rows = (HEADER + "| `WatchtowerDesktop` (loose files) | C1 | - | - | x | y | - |\n"
+                "| `WatchtowerChat` (loose files) | C2 | - | - | x | y | - |\n\n")
+        self.setup_repo("#### Swift packages: project files\n\n" + rows, {
+            "WatchtowerDesktop/Package.swift": "\n", "WatchtowerChat/Package.swift": "\n",
+            "WatchtowerDesktop/Sources/NewTarget/v.swift": "\n",
+            "WatchtowerDesktop/Sources/Views/NewScreen/v.swift": "\n",
+            "WatchtowerChat/New/v.swift": "\n",
+        })
+        got = self.plan("c1")
+        self.assertEqual([u["files"] for u in got["units"]],
+                         [["WatchtowerDesktop/Package.swift"]])
+        self.assertEqual(got["unmapped"], [
+            "WatchtowerChat/New", "WatchtowerDesktop/Sources/NewTarget",
+            "WatchtowerDesktop/Sources/Views/NewScreen"])
+
+    def test_project_files(self):
+        # Pinned dependencies and app rights: the nearest module has them, also when it is
+        # the row of the package's loose files and the file lies deeper.
+        phone = "WatchtowerMobile/"
+        self.setup_repo(
+            "### Top level\n\n| Folder | Level | What it is |\n|---|---|---|\n"
+            "| `scripts/` | C1 | Scripts |\n\n"
+            + table("iPhone app extensions", ("NotifyService", "C1"))
+            + "#### Swift packages: project files\n\n" + HEADER
+            + "| `WatchtowerMobile` (loose files) | C1 | - | - | x | y | - |\n\n",
+            {phone + "project.yml": "\n", phone + "Phone.entitlements": "\n",
+             phone + "Phone.xcodeproj/shared/Package.resolved": "\n",
+             phone + "NotifyService/n.swift": "\n",
+             phone + "NotifyService/N.entitlements": "\n",
+             phone + "New/n.swift": "\n", "scripts/App.entitlements": "\n"})
+        got = self.plan("c1")
+        self.assertEqual({u["modules"][0]["path"]: u["files"] for u in got["units"]}, {
+            "WatchtowerMobile/NotifyService": [phone + "NotifyService/N.entitlements",
+                                               phone + "NotifyService/n.swift"],
+            "WatchtowerMobile": [phone + "Phone.entitlements",
+                                 phone + "Phone.xcodeproj/shared/Package.resolved",
+                                 phone + "project.yml"],
+            "scripts": ["scripts/App.entitlements"]})
+        self.assertEqual(got["unmapped"], ["WatchtowerMobile/New"])
+        self.assertEqual(got["not_taken"], {})
 
     def test_tests_not_counted(self):
         self.setup_repo(
@@ -464,6 +509,23 @@ class ModuleReviewTest(unittest.TestCase):
                                                 "--architecture")), [])
         shutil.rmtree(self.run_dir)
         self.assertIn("--architecture", self.plan("c1", "--architecture", code=1).stderr)
+
+    def test_cross_units_other_line(self):
+        # A part of release files only. The documents of the line are no code.
+        self.setup_repo(
+            "### Top level\n\n| Folder | Level | What it is |\n|---|---|---|\n"
+            "| `scripts/` | C1 | Scripts |\n| `.github/` | C1 | CI |\n\n"
+            + business(("Distribution", "Mac", "none of its own.", "Views/Usage",
+                        "`scripts/install.sh`, `.github/workflows/r.yml`, `docs/legal`, "
+                        "`scripts/lost.sh`"))
+            + table("Mac app: screens", ("Usage", "C3")),
+            {"scripts/install.sh": "\n", "scripts/x.sh": "\n", ".github/workflows/r.yml": "\n",
+             "docs/legal/p.md": "\n", VIEWS + "Usage/u.swift": "\n"})
+        got = self.plan("c1")
+        self.assertEqual(self.cross(got), ["seam-distribution-writers"])
+        self.assertEqual([m["path"] for m in got["units"][-1]["modules"]],
+                         ["scripts/install.sh", ".github/workflows/r.yml", VIEWS + "Usage"])
+        self.assertEqual(got["missing"], ["scripts/lost.sh"])
 
     def test_cross_units_pilot(self):
         go = ["dbkey", "secretstore", "purge", "ownerconfirm", "workbenchgit"]

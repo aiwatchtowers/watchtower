@@ -9,7 +9,7 @@
 > first. Any proposed change that would break a guard test or remove a
 > contract must be raised as a question before touching code.
 
-**Module:** `internal/aoh/` (journal classification, lease, ship, apply, host runner), `internal/db/aoh_migrations.go` and `internal/db/aoh_migrations/` (the AOH's own goose run), the daemon's lease gate. Feature note: `docs/features/always-on-hub.md`. Spec `docs/superpowers/specs/2026-11-03-always-on-hub-design.md` (§6.3 journal, §10a contracts); plan `docs/superpowers/plans/2026-12-12-aoh-phase1-plan.md`.
+**Module:** `internal/aoh/` (journal classification, lease, ship, apply, host runner), `internal/db/aoh_migrations.go` and `internal/db/aoh_migrations/` (the AOH's own goose run), the daemon's lease gate. Feature note: `docs/features/always-on-hub.md`. Spec `docs/superpowers/specs/2026-11-03-always-on-hub-design.md` (§6.3 journal, §10a contracts).
 **Last full audit:** 2026-12-13 (AOH-02 and AOH-03 with Task 14, AOH-04's ship half with Task 13; the others land with their tasks)
 
 ## AOH-01 — Only the lease holder writes
