@@ -81,6 +81,9 @@ package final class EmbeddedChatEngine {
     /// The reader's presses that send, for the feed: each counts once, as it is made, also when its turn waits. A turn
     /// that starts by itself is none, a waiting one included: the reader may be reading above the end by then.
     package private(set) var ownSends = 0
+    /// The number of the newest owner message this engine took, counted at the press: one that waits is older than
+    /// one sent after it, whenever they start. Words back in the field get a new number when they are sent again.
+    @ObservationIgnored package private(set) var lastOwnerMessage = 0
     /// The quoted passages waiting for the next owner message (#3014 C1): they join it through
     /// `ChatQuoteReply.compose` and go once that turn started, so a refused send keeps them.
     package private(set) var quotes: [ChatQuoteDraft] = []
@@ -295,6 +298,8 @@ package final class EmbeddedChatEngine {
         /// The waiting message this turn sends: its quotes and files stay out of the composer, and come back to it if
         /// the turn never starts.
         var waited: EmbeddedWaitingMessage?
+        /// `ChatTurnInput.ownerMessage`.
+        var ownerMessage: Int?
         /// The owner message this turn replaces with `ownerText` (`--edit`, #3014 D4b); nil for a plain send.
         var editsMessageID: Int64?
         /// The reply this turn replaces with a new one under the same owner (`--regenerate`); no owner row.
@@ -475,12 +480,16 @@ package final class EmbeddedChatEngine {
         guard !trimmed.isEmpty || filesOnly, !waits || (queues && edits == nil && !isQuitting),
               attachmentTray?.isBusy != true, !spec.holdsTurns(), historyLoaded() else { return false }
         if waits {
-            enqueue(EmbeddedWaitingMessage(typed: typed, text: trimmed, quotes: taken, attachmentIDs: files))
+            lastOwnerMessage += 1
+            enqueue(EmbeddedWaitingMessage(typed: typed, text: trimmed, quotes: taken, attachmentIDs: files,
+                                           number: lastOwnerMessage))
             return true
         }
         guard spec.willSend(trimmed) else { return false }
+        lastOwnerMessage += 1
         var request = TurnRequest(ownerText: trimmed, basePrompt: trimmed, carriedFollowUps: takeFollowUps(),
                                   previousOwnerMessageAt: previousOwnerMessageAt)
+        request.ownerMessage = lastOwnerMessage
         request.attachmentIDs = files
         request.editsMessageID = edits
         request.isAppWritten = appWritten
@@ -636,6 +645,7 @@ package final class EmbeddedChatEngine {
                                   previousOwnerMessageAt: previousOwnerMessageAt)
         request.attachmentIDs = head.attachmentIDs
         request.waited = head
+        request.ownerMessage = head.number
         start(request)
     }
 
@@ -1373,7 +1383,7 @@ package final class EmbeddedChatEngine {
             return (replay ?? "") + spec.turnPrompt(ChatTurnInput(
                 text: request.promptText, previousOwnerMessageAt: request.previousOwnerMessageAt, turnID: turnID,
                 alreadyApplied: request.alreadyApplied, leavesOutLocalText: leavingOut,
-                isNewOwnerMessage: request.ownerText != nil, followUps: request.carriedFollowUps))
+                ownerMessage: request.ownerMessage, followUps: request.carriedFollowUps))
         }
         guard !localOnly().ticked.isEmpty else { return (prompt(leavingOut: false), aiService) }
         let elsewhere = prompt(leavingOut: true)

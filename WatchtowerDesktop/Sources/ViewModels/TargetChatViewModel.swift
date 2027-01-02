@@ -150,10 +150,13 @@ final class TargetChatViewModel {
     @ObservationIgnored private let writes: ChatWrites
     @ObservationIgnored private var turnStart = TurnStart()
 
-    /// This target's text was accepted in a brainstorm, and the owner has
-    /// written nothing since: until then the assistant only proposes and every
-    /// follow-up tells it to wait. In memory only, as the cards are.
+    /// This target's text was accepted in a brainstorm, and no message the
+    /// owner sent since has gone out: until then the assistant only proposes
+    /// and every follow-up tells it to wait. In memory only, as the cards are.
     @ObservationIgnored private var waitsForOwner = false
+    /// The newest owner message sent before that text was accepted: one still
+    /// waiting in the queue then does not end the wait when it goes.
+    @ObservationIgnored private var lastMessageBeforeText = 0
     /// The turn being started ended that wait; one that never went out did not.
     @ObservationIgnored private var turnEndedWait = false
     /// The mark is being written on this chat, which had none: a message the
@@ -394,7 +397,7 @@ final class TargetChatViewModel {
     /// one. The target context and the action contract are in the system
     /// prompt every turn carries (no session is resumed, #604 G11).
     private func turnPrompt(_ input: ChatTurnInput) -> String {
-        if input.isNewOwnerMessage, waitsForOwner {
+        if waitsForOwner, let message = input.ownerMessage, message > lastMessageBeforeText {
             waitsForOwner = false
             turnEndedWait = true
         }
@@ -562,15 +565,20 @@ final class TargetChatViewModel {
     private func brainstormAccepted() async -> FollowUpEnding {
         refreshBrainstorm()
         guard brainstorm == .open else { return followUpEnding }
-        waitsForOwner = true
+        waitForOwner()
         // Again after the write: a message sent during it goes out before this follow-up.
-        defer { waitsForOwner = true }
+        defer { waitForOwner() }
         do {
             try await writeBrainstorm(.accepted)
         } catch {
             NSLog("TargetChat: the end of a brainstorm was not saved: %@", error.localizedDescription)
         }
         return brainstorm == .open ? .wait : .over
+    }
+
+    private func waitForOwner() {
+        waitsForOwner = true
+        lastMessageBeforeText = engine.lastOwnerMessage
     }
 
     /// The ending of any other decision's follow-up.
