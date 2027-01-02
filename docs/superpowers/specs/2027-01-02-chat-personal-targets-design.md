@@ -71,9 +71,9 @@ One line in `mainWriteTools` (`internal/chat/actions_contract.go`), after `creat
 
 The main prompt has a limit of 40,000 characters (`PromptBudgetChars`, pinned by `TestBuildSystemPrompt_Budget`) and 82 were free, so the line only names the tools. The rules for their use are in the tool descriptions, which Claude and Codex load only when they look the tools up:
 
-> create_personal_targets and update_personal_target: Read the list with list_targets (brief, limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. In a chat tied to a workbench list_targets shows only its board: send the owner to the main chat to reorganise personal targets.
+> create_personal_targets and update_personal_target: Read the list with list_targets (brief, limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. Done and dismissed targets are listed only with that status filter. In a chat tied to a workbench list_targets shows only its board: if you need the id of a personal target, send the owner to the main chat.
 >
-> delete_personal_target: Delete an emptied parent only after its moves are applied.
+> delete_personal_target: To delete a parent you are emptying, call this only after its moves are applied.
 
 **In a target's chat** the task itself and its vertical line still change only through `watchtower-action` blocks. The closing line of that block (`targetCoexistence`), right after the tool list, says so already; it gains one sentence, in this chat only: "Never use create_personal_targets, update_personal_target or delete_personal_target for them, and never propose one change both ways."
 

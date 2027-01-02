@@ -158,7 +158,7 @@ for _, s := range []string{"main", "target", "automation_editor", "inbox_tuning"
 }
 ```
 
-Add `TestPersonalTargets_DescriptionsCarryTheRules` in `internal/tools`: the create and update descriptions contain "list_targets (brief, limit 200) first; if it returns 200" and "send the owner to the main chat"; the delete description contains "Delete an emptied parent only after its moves are applied."
+Add `TestPersonalTargets_DescriptionsCarryTheRules` in `internal/tools`: the create and update descriptions contain "list_targets (brief, limit 200) first; if it returns 200" and "send the owner to the main chat"; the delete description contains "To delete a parent you are emptying, call this only after its moves are applied."
 
 - [ ] **Step 2: Add `testPersonalTargetSteps` to `ChatToolCatalogTests`**, calling the catalog as the neighbouring tests do, with args `{}` and with args `not json`: `create_personal_targets` → "Proposing new targets", `update_personal_target` → "Proposing a target change", `delete_personal_target` → "Proposing to delete a target". The icons are `text.badge.plus`, `square.and.pencil` and `trash`.
 
@@ -167,7 +167,7 @@ Add `TestPersonalTargets_DescriptionsCarryTheRules` in `internal/tools`: the cre
 Run: `go test ./internal/chat -run TestActionsContract 2>&1 | tail -20` and `make test-swift FILTER=ChatToolCatalogTests`
 Expected: FAIL on the missing line and on the labels.
 
-- [ ] **Step 4: Implement.** Append to the descriptions in `internal/tools/personal_targets.go`, exactly: to `create_personal_targets` and `update_personal_target` "Read the list with list_targets (brief, limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. In a chat tied to a workbench list_targets shows only its board: send the owner to the main chat to reorganise personal targets." (one shared constant), to `delete_personal_target` "Delete an emptied parent only after its moves are applied." In `mainWriteTools`, in Go and in Swift, the `create_target` line and a new one after it are exactly (the prompt limit of 40,000 characters leaves no room for more):
+- [ ] **Step 4: Implement.** Append to the descriptions in `internal/tools/personal_targets.go`, exactly: to `create_personal_targets` and `update_personal_target` "Read the list with list_targets (brief, limit 200) first; if it returns 200, filter by status or priority for the rest and tell the owner the list may be incomplete. Done and dismissed targets are listed only with that status filter. In a chat tied to a workbench list_targets shows only its board: if you need the id of a personal target, send the owner to the main chat." (one shared constant), to `delete_personal_target` "To delete a parent you are emptying, call this only after its moves are applied." In `mainWriteTools`, in Go and in Swift, the `create_target` line and a new one after it are exactly (the prompt limit of 40,000 characters leaves no room for more):
 
 ```
 - create_target — propose a new task or reminder (a task with a due date).

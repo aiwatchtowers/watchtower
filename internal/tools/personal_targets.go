@@ -51,8 +51,9 @@ const (
 // personalListRules ends the create and update descriptions. The chat prompt
 // has no room for it (chat.PromptBudgetChars), so it lives here.
 const personalListRules = "Read the list with list_targets (brief, limit 200) first; if it returns 200, filter by " +
-	"status or priority for the rest and tell the owner the list may be incomplete. In a chat tied to a workbench " +
-	"list_targets shows only its board: send the owner to the main chat to reorganise personal targets."
+	"status or priority for the rest and tell the owner the list may be incomplete." +
+	" Done and dismissed targets are listed only with that status filter. In a chat tied to a workbench " +
+	"list_targets shows only its board: if you need the id of a personal target, send the owner to the main chat."
 
 // personalTargetToolNames are the three write tools of TargetsSurface.
 var personalTargetToolNames = []string{"create_personal_targets", "update_personal_target", "delete_personal_target"}
@@ -845,7 +846,7 @@ func NewDeletePersonalTarget() *Tool {
 		Name: "delete_personal_target",
 		Description: "Propose deleting one target of the owner's personal target list (not a workbench board). " +
 			"Its direct sub-targets move to the top level; its Watchman chats are deleted with it. Nothing changes " +
-			"until the owner approves. Delete an emptied parent only after its moves are applied.",
+			"until the owner approves. To delete a parent you are emptying, call this only after its moves are applied.",
 		InputSchema: mustSchema[deletePersonalTargetArgs]("delete_personal_target"),
 		Access:      AccessWrite,
 		AlwaysAsk:   true,

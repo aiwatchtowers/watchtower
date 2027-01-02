@@ -984,7 +984,8 @@ func TestPersonalTargets_DeleteRecordsItsWatchmanChats(t *testing.T) {
 func TestPersonalTargets_DescriptionsCarryTheRules(t *testing.T) {
 	for _, tool := range []*Tool{NewCreatePersonalTargets(), NewUpdatePersonalTarget()} {
 		assert.Contains(t, tool.Description, "list_targets (brief, limit 200) first; if it returns 200", tool.Name)
-		assert.Contains(t, tool.Description, "send the owner to the main chat", tool.Name)
+		assert.Contains(t, tool.Description, "only with that status filter", tool.Name)
+		assert.Contains(t, tool.Description, "if you need the id of a personal target, send the owner to the main chat", tool.Name)
 	}
-	assert.Contains(t, NewDeletePersonalTarget().Description, "Delete an emptied parent only after its moves are applied.")
+	assert.Contains(t, NewDeletePersonalTarget().Description, "To delete a parent you are emptying, call this only after its moves are applied.")
 }
