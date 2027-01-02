@@ -162,7 +162,7 @@ Expected: FAIL on the missing line and on the labels.
 - create_personal_targets, update_personal_target, delete_personal_target — propose organising the owner's own target list (not a workbench board): create up to 30 targets in one proposal, nested, with existing ones moved under them; change, close or move one target; delete one. Read the list with list_targets first; a chat tied to a workbench sees only its board there, so send the owner to the main chat to reorganise personal targets. Delete an emptied parent only after its moves are applied. Always needs the owner's approval.
 ```
 
-Append to `targetCoexistence`, in Go and in Swift, one sentence exactly: `Never use create_personal_targets, update_personal_target or delete_personal_target for them, and never propose one change both ways.` Place it right after the sentence about this target's own changes and sub-targets, so that "them" refers to those; if that place would leave "them" unclear, stop and report it.
+Add to `targetCoexistence`, in Go and in Swift, one sentence exactly: `Never use create_personal_targets, update_personal_target or delete_personal_target for them, and never propose one change both ways.` It goes directly after the first sentence (the one that ends "(TASK ACTIONS above).") and before "Anything else the owner asks for", so "them" means this task and its vertical line.
 
 Add the three labels and icons to `ChatToolCatalog+Actions.swift`; if the switch passes the SwiftLint complexity limit, split as `linearActionLabel` does. Correct the three comments: the tools are on the full chats and on `mcp --targets`.
 
