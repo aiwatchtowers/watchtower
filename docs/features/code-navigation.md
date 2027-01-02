@@ -108,7 +108,7 @@ They exclude each other; `--tools` other than `chat` on a `chat_gate` provider i
 
 ## Hand to Session
 
-⌥⌘↩ or the button (popover, Questions tab, Open Quickly) puts a `CodeHandoffRequest` on `CodeHandoffCenter`, and the page shows `HandToSessionSheet`. Its Send is the owner's confirmation.
+⌥⌘↩ or the button (popover, Questions tab, Open Quickly) puts a `CodeHandoffRequest` on `CodeHandoffCenter`, and the page shows `HandToSessionSheet`. Its Send is the owner's confirmation. The popover's and the Questions tab's buttons are off while the engine is busy or messages wait to be sent (`EmbeddedChatEngine.allowsHandOff`), and `CodeQuestionCenter` refuses with a beep.
 
 - **The text** (`HandoffText`, Core) is built from stored messages: where it was asked, each owner question with its `complete` reply, and the references. A reply still streaming, a failed reply and system notices are left out. Selected code and file bodies are never added. The cap is 32 KB: the earliest turns go first, then the last turn is cut.
 - **Targets** (`CodeHandoffTarget`): a running agent session of the workbench, or a new session of any agent the policy allows. The default is the active session, or a new one when a permission prompt is or may be open there.

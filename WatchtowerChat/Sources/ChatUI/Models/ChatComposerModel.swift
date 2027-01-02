@@ -38,6 +38,9 @@ public struct ChatQueuedMessage: Identifiable, Equatable {
     /// The shell's staged files it took when it was queued (the phone); nil without hooks.
     let shellFiles: ChatShellFiles?
 
+    /// Its line in `QueuedMessagesView`.
+    public var row: QueuedMessagesView.Row { .init(id: id, preview: preview, isSending: isSending) }
+
     /// The message as the field held it, with the key it may have been taken under.
     var draft: ChatComposerDraft {
         ChatComposerDraft(text: content.draft, quotes: content.quotes, attachments: attachments,

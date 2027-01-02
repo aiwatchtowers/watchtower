@@ -310,10 +310,11 @@ final class InboxTuningChat {
 
     /// A turn of this engine ended or never started: a send refused busy
     /// means another process's turn holds the conversation, so the lock is
-    /// probed again at once, with no watch event needed.
+    /// probed again at once, with no watch event needed. This look starts no
+    /// waiting message: a refused one would be tried again at once.
     func turnFinished(conversationID: Int64) async {
         guard isShowing(conversationID) else { return }
-        followTurns()
+        followTurns(drains: false)
         await refreshCards()
     }
 
@@ -392,11 +393,14 @@ final class InboxTuningChat {
     /// while the newest reply is the latest turn this engine ran itself
     /// (`ownReplyID`; its child may still hold the flock as it exits after a
     /// Stop), and any other holder is another process's turn.
-    func followTurns() {
+    ///
+    /// A free lock sends the first waiting message (`drains`); a held one
+    /// never does, whoever holds it.
+    func followTurns(drains: Bool = true) {
         guard !closed else { return }
         let held = lockHeld(conversationID)
         // Until the rows are read, a held lock blocks Retry.
-        engine.setTurnHeldElsewhere(held && !engine.isStreaming)
+        engine.setTurnHeldElsewhere(held && !engine.isStreaming, drains: false)
         engine.refresh()
         let newest = engine.messages.last { $0.message.isAssistant }?.id
         if engine.isStreaming || !held {
@@ -408,7 +412,7 @@ final class InboxTuningChat {
         }
         // (Starting with the lock held: it may be this send's own child or
         // the turn seen before, so what was seen is kept.)
-        engine.setTurnHeldElsewhere(foreignTurn)
+        engine.setTurnHeldElsewhere(foreignTurn, drains: drains && !held)
         engine.retryFromNewestReply()
         followRememberMarks()
         armBackstop()
@@ -432,20 +436,23 @@ final class InboxTuningChat {
 
     /// While a foreign turn shows, looks again every `backstopInterval`: a
     /// child killed with `kill -9` commits nothing, so no watch event comes.
-    /// Stops once the turn is gone or the panel closed.
+    /// Messages waiting on an idle engine need the same look: the lock frees
+    /// with no event. Stops once neither is left or the panel closed.
     private func armBackstop() {
-        guard foreignTurn, backstop == nil else { return }
+        guard needsBackstop, backstop == nil else { return }
         let wait = backstopWait
         backstop = Task { [weak self] in
             while !Task.isCancelled {
                 await wait()
                 guard let self, !Task.isCancelled, !self.closed else { return }
                 self.followTurns()
-                guard self.foreignTurn else { break }
+                guard self.needsBackstop else { break }
             }
             self?.backstop = nil
         }
     }
+
+    private var needsBackstop: Bool { foreignTurn || (!engine.isBusy && !engine.waiting.isEmpty) }
 
     /// Re-reads the cards on every new Inbox feed while open: a decision or
     /// a delete made on the phone, in Needs approval or by the CLI reaches

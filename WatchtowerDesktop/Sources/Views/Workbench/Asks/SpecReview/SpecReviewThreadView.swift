@@ -38,13 +38,21 @@ struct SpecReviewThreadContent {
     /// The owner's and the assistant's finished messages on disk, for the
     /// folded line of a thread not loaded in this screen yet.
     var persistedMessageCount = 0
+    /// A dropped item's thread holds unsent words its draft here does not have yet: a saved queue, or a chat not drawn.
+    var hasUnsentWords = false
     /// The owner's message waits for a free slot (3 embedded turns at once).
     var isQueued = false
+    /// The owner's messages sent while the assistant replies, oldest first: one goes after each complete reply.
+    var waiting: [QueuedMessagesView.Row] = []
+    /// The reply is being written down: nothing can stop it any more.
+    var isFinishing = false
     /// The thread is being opened (its conversation and the reviewer's data).
     var isOpening = false
     /// It is read (opened, or read again) and its registration's pass —
     /// which may bring the author's answer — is not done: Send waits.
     var isReading = false
+    /// The review's workbench was deleted or merged away: this screen gets no chat any more.
+    var isWorkbenchGone = false
     /// Opening the thread failed; **Retry** opens it again.
     var loadError: String?
     /// Bumped each time the screen itself rewrote the thread's draft (Stop
@@ -63,6 +71,12 @@ struct SpecReviewThreadContent {
             }
         }.count
         return entries.isEmpty ? persistedMessageCount : loaded
+    }
+
+    /// Whether a thread that is not open has its line, the way to open it: with messages, and on a dropped item (no
+    /// **Discuss** button there) with words that were not sent. `draft` is the thread's own.
+    func showsFoldedLine(draft: String) -> Bool {
+        messageCount > 0 || (isOrphaned && (hasUnsentWords || !draft.isEmpty))
     }
 }
 
@@ -83,6 +97,9 @@ struct SpecReviewThreads {
     var hide: (_ key: String) -> Void = { _ in }
     var retry: (_ key: String) -> Void = { _ in }
     var stop: (_ key: String) -> Void = { _ in }
+    /// Edit and Remove on a waiting message.
+    var editWaiting: (_ key: String, _ id: UUID) -> Void = { _, _ in }
+    var removeWaiting: (_ key: String, _ id: UUID) -> Void = { _, _ in }
     /// The thread is drawn / no longer drawn: its chat stays in the app's
     /// center while it is on screen.
     var shown: (_ key: String) -> Void = { _ in }
@@ -135,11 +152,13 @@ struct SpecReviewCardThreadSection: View {
                         onDraftChange: { threads.setDraft(key, $0) },
                         onRetry: { threads.retry(key) },
                         onStop: { threads.stop(key) },
+                        onEditWaiting: { threads.editWaiting(key, $0) },
+                        onRemoveWaiting: { threads.removeWaiting(key, $0) },
                         onReopen: { threads.open(key) }
                     )
                     .onAppear { threads.shown(key) }
                     .onDisappear { threads.hidden(key) }
-                } else if content.messageCount > 0 {
+                } else if content.showsFoldedLine(draft: threads.draft(key)) {
                     SpecReviewThreadFoldedLine(count: content.messageCount) { visibility = .shown }
                 }
             }
@@ -182,14 +201,15 @@ struct SpecReviewPartDiscussHeader<Heading: View>: View {
     }
 }
 
-/// A folded thread: "thread · N", one click opens it.
+/// A folded thread: "thread · N", one click opens it. With no message it
+/// holds only words that were not sent.
 struct SpecReviewThreadFoldedLine: View {
     let count: Int
     let onOpen: () -> Void
 
     var body: some View {
         Button(action: onOpen) {
-            Label("thread · \(count)", systemImage: "bubble.left.and.bubble.right")
+            Label(count == .zero ? "thread · not sent" : "thread · \(count)", systemImage: "bubble.left.and.bubble.right")
                 .font(.caption.monospacedDigit())
         }
         .buttonStyle(.kitQuiet)
@@ -219,6 +239,8 @@ struct SpecReviewThreadView: View {
     var onDraftChange: (String) -> Void = { _ in }
     var onRetry: () -> Void = {}
     var onStop: () -> Void = {}
+    var onEditWaiting: (UUID) -> Void = { _ in }
+    var onRemoveWaiting: (UUID) -> Void = { _ in }
     /// Opens a thread whose opening failed again.
     var onReopen: () -> Void = {}
     @State private var draft = ""
@@ -227,7 +249,13 @@ struct SpecReviewThreadView: View {
     @State private var refused = false
 
     /// Said when a Send was not taken; the words stay in the field.
-    static let refusedLine = "Not sent: the discussion is reloading. Send again in a moment."
+    static func refusedLine(isWorkbenchGone: Bool) -> String {
+        isWorkbenchGone
+            ? "Not sent: this review moved or was deleted. Close it and open it again."
+            : "Not sent: the discussion is reloading. Send again in a moment."
+    }
+    /// Over the words an orphaned thread never sent: it has no field to show them in.
+    static let unsentLabel = "Not sent"
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
@@ -265,29 +293,34 @@ struct SpecReviewThreadView: View {
                 }
             }
             if content.isQueued {
-                Text("Queued: other chats are replying. It starts when one finishes.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                // A thread with a field says it there, with Cancel.
+                if content.isOrphaned {
+                    Text("Queued: other chats are replying. It starts when one finishes.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             } else if content.isReplying {
                 HStack(spacing: Spacing.compact) {
                     ProgressView().controlSize(.mini)
                     Text("The assistant is replying…").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if !content.isOrphaned {
-                ChatComposerField(
-                    text: composerText,
-                    isStreaming: content.isReplying || content.isQueued,
-                    // While it reads again the owner keeps typing; Send waits.
-                    config: ChatComposerFieldConfig(placeholder: placeholder, autoFocus: autoFocus,
-                                                    sendBlocked: content.isReading, chipsKey: chipsKey),
-                    onSend: send,
-                    onStop: onStop
+            if !content.waiting.isEmpty {
+                QueuedMessagesView(
+                    messages: content.waiting,
+                    caption: ChatComposerModel.queuedCaption,
+                    onEdit: onEditWaiting,
+                    onRemove: onRemoveWaiting
                 )
-                .macComposerStyle()
-                .disabled(content.loadError != nil)
+            }
+            if content.isOrphaned, !initialDraft.isEmpty {
+                SpecReviewQuote(label: Self.unsentLabel, quote: initialDraft, quoted: false)
+            }
+            if !content.isOrphaned {
+                composer(composerText)
                 if refused {
-                    Text(Self.refusedLine).font(.caption).foregroundStyle(.secondary)
+                    Text(Self.refusedLine(isWorkbenchGone: content.isWorkbenchGone))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -297,14 +330,37 @@ struct SpecReviewThreadView: View {
         .showsActionCards(of: content.actionFeed)
         // The unsent words outlive this view: kept by the screen.
         .onAppear { if draft.isEmpty { draft = initialDraft } }
-        // The screen rewrote the draft (Stop put a withdrawn message back):
-        // the open composer shows it. The draft has two writers — the
-        // owner's keystrokes (each one reaches the screen through
-        // `onDraftChange`) and the screen's restore, which puts the
-        // withdrawn text ahead of the screen's copy of what was typed — so
-        // the restored draft already holds every typed word, and replacing
-        // the field with it loses none.
+        // Something else rewrote the draft: Stop put a withdrawn message
+        // back, ahead of the screen's copy of what was typed, or the owner
+        // typed or sent in another window. Each keystroke here reaches that
+        // copy through `onDraftChange`, so replacing the field with it loses
+        // no word; this field's own typing never comes back this way.
         .onChange(of: content.draftRestore) { draft = initialDraft }
+    }
+
+    func composer(_ text: Binding<String>) -> some View {
+        ChatComposerBar(
+            status: content.isQueued ? .queued : nil,
+            onCancelQueued: onStop,
+            // Esc needs the focus in the field: with text in it, this is the Stop to click.
+            onStop: content.isReplying && !content.isQueued && !content.isFinishing ? onStop : nil,
+            // Nothing to type for while the thread could not open; what runs or waits can still be stopped.
+            inputDisabled: content.loadError != nil,
+            input: ChatComposerField(
+                text: text,
+                isStreaming: streams,
+                // While it reads again the owner keeps typing; Send waits.
+                config: ChatComposerFieldConfig(placeholder: placeholder, autoFocus: autoFocus,
+                                                sendBlocked: content.isReading,
+                                                sendWhileStreaming: true, chipsKey: chipsKey),
+                onSend: send,
+                // Nothing stops a reply that is being written down.
+                onStop: content.isFinishing ? nil : onStop,
+                // A filled field has Send, not Stop: Esc stops then. With nothing to stop it stays the drawer's.
+                onEscape: streams ? onStop : nil
+            )
+        )
+        .macComposerStyle()
     }
 
     @ViewBuilder
@@ -353,13 +409,16 @@ struct SpecReviewThreadView: View {
         })
     }
 
+    /// Something runs or waits: Stop has work to do.
+    private var streams: Bool { content.isReplying || content.isQueued || !content.waiting.isEmpty }
+
     private func send() { submit(draft) }
 
     /// Sends `text`; once the thread took it the field and the screen's copy
     /// are cleared at once, so a page swap never brings a sent message back.
     func submit(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !content.isReplying, !content.isQueued else { return }
+        guard !text.isEmpty else { return }
         refused = !onSend(text)
         if !refused {
             draft = ""

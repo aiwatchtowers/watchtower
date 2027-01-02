@@ -510,6 +510,59 @@ final class TargetAssistantViewModelTests: XCTestCase {
         XCTAssertEqual(center.count, 1, "the remaining tab keeps its engine")
     }
 
+    /// A container as after a relaunch: the second tab was never opened, and its unsent text is a row.
+    private func makeRelaunchedContainer(
+        _ manager: DatabaseManager
+    ) async throws -> (TargetAssistantViewModel, FakeChatTower, DatabaseDraftMirror, EmbeddedChatKey) {
+        let target = try makeTarget(manager), contextID = String(target.id)
+        let unopened = try await manager.dbPool.write { db -> Int64 in
+            let id = try ChatConversationQueries.create(db, title: "b", contextType: "target", contextID: contextID).id
+            _ = try ChatConversationQueries.create(db, title: "a", contextType: "target", contextID: contextID)
+            try db.execute(sql: "UPDATE chat_conversations SET updated_at = 1 WHERE id = ?", arguments: [id])
+            return id
+        }
+        let key = EmbeddedChatKey(contextType: "target", contextID: contextID, conversationID: unopened)
+        try await manager.dbPool.write { try QueuedDraftQueries.save($0, key: key.description, text: "unsent", at: Date()) }
+        let (writes, tower) = FakeChatTower.writes(manager.dbPool)
+        let mirror = DatabaseDraftMirror()
+        mirror.reader = manager.dbPool
+        mirror.writes = writes
+        let center = EmbeddedChatCenter(draftMirror: mirror) { spec, gate in
+            makeSurfaceEngine(spec, dbPool: manager.dbPool, ai: MockClaudeService(), gate: gate)
+        }
+        let assistant = TargetAssistantViewModel(
+            target: target, viewModel: TargetsViewModel(dbManager: manager, tower: manager.fakeTower), dbManager: manager,
+            writes: writes, embeddedChats: center)
+        _ = await assistant.readyChat()
+        XCTAssertEqual(assistant.conversations.count, 2)
+        XCTAssertNil(assistant.loadedChat(unopened))
+        return (assistant, tower, mirror, key)
+    }
+
+    func testClosingATabThatWasNeverOpenedClearsItsUnsentText() async throws {
+        let (manager, path) = try makeManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let (assistant, _, mirror, key) = try await makeRelaunchedContainer(manager)
+        await assistant.close(try XCTUnwrap(key.conversationID))
+        await mirror.writesSettled()
+        XCTAssertEqual(assistant.conversations.count, 1)
+        let text = try await manager.dbPool.read { try QueuedDraftQueries.text($0, key: key.description) }
+        XCTAssertNil(text)
+    }
+
+    func testARefusedCloseKeepsTheTabAndItsUnsentText() async throws {
+        let (manager, path) = try makeManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let (assistant, tower, mirror, key) = try await makeRelaunchedContainer(manager)
+        tower.refuse(.chatDelete, with: "busy")
+        await assistant.close(try XCTUnwrap(key.conversationID))
+        await mirror.writesSettled()
+        XCTAssertEqual(assistant.conversations.count, 2)
+        XCTAssertNotNil(assistant.errorMessage)
+        let text = try await manager.dbPool.read { try QueuedDraftQueries.text($0, key: key.description) }
+        XCTAssertEqual(text, "unsent")
+    }
+
     func testDroppingADeletedTargetDropsItsEngines() async throws {
         let (manager, path) = try makeManager()
         defer { TestDatabase.cleanup(path: path) }

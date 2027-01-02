@@ -134,7 +134,7 @@ How each feature works now: its parts, contracts, writers, failures and limits. 
   - [AI chat: files, artifacts and the right panel](chat-redesign-artifacts.md): attachments, the artifact grammar, versions, edits and the panel.
   - [AI chat: select to ask](chat-redesign-selection.md): the "Ask about this" chip, quotes and the native text views that draw an answer.
   - [AI chat: a local model's turns](chat-redesign-local-turns.md): why and where answers made on this Mac stay out of cloud prompts.
-- [Embedded chats](embedded-chat.md): the assistant chats inside other screens: contexts, their tools, drafts, history and the shared chat engine.
+- [Embedded chats](embedded-chat.md): the assistant chats inside other screens: contexts, their tools, drafts, history, sending while a turn runs and the shared chat engine.
 - [Chat: claude.ai tools](chat-claude-ai-tools.md): publishing to claude.ai and using its connectors from the main chat: when it is on, the sandbox, the gate, approval rows, the connector list.
 - [Chats with workbench parity](chat-workbench-parity.md): the shared tool set of in-app chats, their workbench binding, working folder and file sandbox.
   - [Chats with workbench parity: the permission gate](chat-workbench-parity-gate.md): which built-in calls run, ask or are refused: secrets, the card, Allow always, Bash rules and leases.

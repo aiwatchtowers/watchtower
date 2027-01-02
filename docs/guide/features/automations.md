@@ -35,7 +35,7 @@ done_when: automation.created
 4. Talk to the assistant in **Chat**. The draft column beside it fills in: when it runs, what it may do, what it sends, what each run may spend, the sessions it starts, a dry run that writes nothing and, under **Look**, [the card](automations-card-look.md). **Form** and **Script** edit the draft by hand. A draft does not call Quick Connections or start agents; save it and use **Dry Run** on its card to see the rest.
 5. Press **Save and Turn On**, or **Save Turned Off**. Saving confirms exactly what the column lists, so check it first. The buttons stay off while it says "Checking…", when the recipe has errors, or when the column cannot list everything the save would confirm.
 
-A draft you leave is kept at the top of its section until you save it or choose **Discard Draft**. A draft you edited only in **Form** is lost if you relaunch before saving. Once you save a draft, its chat goes on as that automation's chat.
+A draft you leave is kept at the top of its section until you save it or choose **Discard Draft**. A draft you edited only in **Form** is lost if you relaunch before saving. Once saved, its chat and unsent words move to that automation.
 
 ### Run one now
 <!-- learn

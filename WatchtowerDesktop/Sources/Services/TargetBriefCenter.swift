@@ -83,7 +83,7 @@ final class TargetBriefCenter {
     /// precedent).
     var task: Task<Void, Never>?
 
-    /// The watcher's pause between two looks at `isStreaming`. A seam: tests
+    /// The watcher's pause between two looks at the brief's turn. A seam: tests
     /// pass a turn (`Task.yield`) so nothing in them waits on a clock.
     @ObservationIgnored var watchPause: () async -> Void = { try? await Task.sleep(nanoseconds: 50_000_000) }
 
@@ -203,45 +203,32 @@ final class TargetBriefCenter {
         // VM, and the watcher would then mistake the OWNER's run for the
         // brief's — so a busy chat fails the brief visibly instead.
         guard !chatVM.isStreaming else {
-            let returned = Self.returnBrief(next.request.text, to: chatVM)
-            failToStart(next.id, message: "The chat was busy when this brief was due"
-                + (returned ? Self.backInTheBox : " — re-ask here."))
+            failUnsent(next, on: chatVM, message: "The chat was busy when this brief was due")
             return
         }
         setVM(chatVM, for: next.id)
-        guard await send(next.request.text, on: chatVM) else {
-            let returned = Self.returnBrief(next.request.text, to: chatVM)
-            failToStart(next.id, message: (chatVM.errorMessage ?? "The brief could not be sent")
-                + (returned ? Self.backInTheBox : " — re-ask here."))
+        guard let turn = send(next.request.text, on: chatVM) else {
+            failUnsent(next, on: chatVM, message: chatVM.errorMessage)
             return
         }
-        await watch(next.id, chatVM: chatVM)
+        // The turn's rows are written off the main thread (board #670).
+        await chatVM.engine.started()
+        await watch(next, turn: turn, chatVM: chatVM)
     }
 
-    /// Send the brief through the VM's input field and report whether a
-    /// stream actually started (`send()` flips `isStreaming` synchronously;
-    /// still false means the send was a no-op, which must not pass for a
-    /// finished brief). The turn's rows are written off the main thread
-    /// (board #670), so this waits for them: a turn whose rows could not be
-    /// written did not start either.
-    private func send(_ text: String, on chatVM: TargetChatViewModel) async -> Bool {
-        // The live VM may carry an error from an earlier OWNER turn; `finish`
-        // reads `errorMessage` as this brief's outcome, so start it clean.
+    /// Send the brief through the VM's input field and return its turn, nil
+    /// when the send was refused (which must not pass for a finished brief).
+    private func send(_ text: String, on chatVM: TargetChatViewModel) -> TargetChatViewModel.BriefTurn? {
+        // The live VM may carry an error from an earlier OWNER turn; the brief's
+        // own end is read with `errorMessage`, so start it clean.
         chatVM.errorMessage = nil
         // An unsent owner draft sitting in the input is set aside and put
         // back once the send has consumed the brief.
         let draft = chatVM.inputText
         chatVM.inputText = text
-        chatVM.send(pressed: false)
+        let sent = chatVM.sendBrief()
         chatVM.inputText = draft
-        guard chatVM.isStreaming else { return false }
-        await chatVM.engine.started()
-        if chatVM.isStreaming { return true }
-        // The engine gave the brief back ahead of whatever the field holds
-        // now (the draft, and anything typed meanwhile); the caller puts it
-        // after that, once, as for any brief that never went out.
-        chatVM.inputText = Self.withoutReturnedBrief(chatVM.inputText, brief: text)
-        return false
+        return sent
     }
 
     /// `field` without the brief the engine put back at its start (a failed
@@ -266,23 +253,53 @@ final class TargetBriefCenter {
         return true
     }
 
-    /// Poll until `isStreaming` clears, which observes the whole run (stream
-    /// + execute-mode auto-apply), then settle the job and drain.
-    private func watch(_ jobID: BriefJob.ID, chatVM: TargetChatViewModel) async {
-        while chatVM.isStreaming, !Task.isCancelled {
+    /// Poll until the brief's own turn ends, which observes the whole run
+    /// (stream + execute-mode auto-apply), then settle the job and drain. The
+    /// owner's message that waited behind it may already run.
+    private func watch(
+        _ job: (id: BriefJob.ID, request: BriefJob.Request),
+        turn: TargetChatViewModel.BriefTurn,
+        chatVM: TargetChatViewModel
+    ) async {
+        while turn.end == nil, chatVM.isStreaming, !Task.isCancelled {
             await watchPause()
         }
         // A cancelled watcher still settles its job and drains, so it can
         // never strand the queue — but it stops its stream first, or the
         // next brief would start while this one still runs unobserved.
-        if Task.isCancelled {
-            chatVM.cancelStream()
+        if Task.isCancelled, turn.end == nil {
+            // One ending already is past stopping: a Stop would only send the
+            // owner's waiting messages back to the field.
+            if !chatVM.engine.isFinishing { chatVM.cancelStream() }
             // Its end is written off the main thread (board #670): the next
             // brief starts once this one has ended.
             await chatVM.engine.finished()
         }
-        finish(jobID, vm: chatVM)
-        drain()
+        switch turn.end {
+        case .notStarted(let message):
+            // The engine gave the brief back ahead of whatever the field holds
+            // now (the owner's waiting messages, the draft): it goes after that.
+            chatVM.inputText = Self.withoutReturnedBrief(chatVM.inputText, brief: job.request.text)
+            failUnsent(job, on: chatVM, message: message)
+        case .over(let error):
+            finish(job.id, error: error)
+            drain()
+        case nil:
+            finish(job.id, error: nil)
+            drain()
+        }
+    }
+
+    /// A brief that never went out: back in the composer, and failed on its
+    /// target's banner.
+    private func failUnsent(
+        _ job: (id: BriefJob.ID, request: BriefJob.Request),
+        on chatVM: TargetChatViewModel,
+        message: String?
+    ) {
+        let returned = Self.returnBrief(job.request.text, to: chatVM)
+        failToStart(job.id, message: (message ?? "The brief could not be sent")
+            + (returned ? Self.backInTheBox : " — re-ask here."))
     }
 
     /// A job that could not start fails on its own target's banner and frees
@@ -303,13 +320,13 @@ final class TargetBriefCenter {
         return nil
     }
 
-    private func finish(_ jobID: BriefJob.ID, vm: TargetChatViewModel) {
+    private func finish(_ jobID: BriefJob.ID, error: String?) {
         activeBriefID = nil
         // Release the VM: an adopted one stays alive with its view; a detail
         // view opened later rebuilds from the persisted conversation, exactly
         // as it does today.
         setVM(nil, for: jobID)
-        if let message = vm.errorMessage {
+        if let message = error {
             // Not auto-cleared: the failure stays visible on THIS target's
             // banner until it is dismissed — a later brief for another target
             // never clears it.

@@ -41,7 +41,7 @@ Limit: the lock is Watchtower's, not the child's. A codex that outlives a killed
 |---|---|---|---|
 | `automation_draft_cache` | last 5 drafts of an automation editor chat | Go, `draft_automation` | Desktop Draft panel; the Desktop deletes the rows of a saved or discarded draft |
 | `pending_transcripts` | recordings not saved yet: event, title, kept transcript; `{"dismissed":true}` is a dismissal | Desktop `MeetingRecorderCenter` through `PendingTranscriptStore` | Desktop recovery scan, retry |
-| `chat_queued_drafts` | a queued message per chat | Desktop `DatabaseDraftMirror` | the same |
+| `chat_queued_drafts` | one row per embedded chat: the texts of its turn not started and of its waiting messages | Desktop `DatabaseDraftMirror` | the same |
 
 **Old copies are imported once, then deleted.**
 
