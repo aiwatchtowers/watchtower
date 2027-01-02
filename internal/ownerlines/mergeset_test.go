@@ -702,7 +702,11 @@ func TestMergeSet_TiesToTheBranch(t *testing.T) {
 		"the parent's parent worked on":  {func(f *fixture) { f.place(6, 0, 0); f.place(7, 0, 6); f.onBranch(6, taskBranch) }, helper, []int64{6, 7, 8, 9}},
 		"a sub-session of a sub-session": {func(f *fixture) { f.place(11, 0, 9); f.onBranch(7, taskBranch) }, helper, []int64{7, 8, 9, 11}},
 
-		"the parent restarted": {func(f *fixture) { f.onBranch(7, taskBranch); f.restarted(7, 10) }, helper, []int64{7, 8, 9, 10}},
+		"the parent restarted":                {func(f *fixture) { f.onBranch(7, taskBranch); f.restarted(7, 10) }, helper, []int64{7, 8, 9, 10}},
+		"the parent worked on it, taken back": {func(f *fixture) { f.onBranch(7, taskBranch); f.uncover(7) }, helper, []int64{7, 8, 9}},
+		"the parent restarted, taken back":    {func(f *fixture) { f.onBranch(7, taskBranch); f.restarted(7, 10); f.uncover(7); f.uncover(10) }, helper, []int64{7, 8, 9, 10}},
+		"the helper restarted, the parent taken back": {func(f *fixture) { f.onBranch(7, taskBranch); f.restarted(8, 10); f.uncover(7) },
+			Place{SessionID: 10, Branch: taskBranch}, []int64{7, 8, 9, 10}},
 		"the parent restarted twice, with a helper of each": {func(f *fixture) {
 			f.onBranch(7, taskBranch)
 			f.restarted(7, 10)
