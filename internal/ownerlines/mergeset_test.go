@@ -674,6 +674,15 @@ func (f *fixture) restarted(old, id int64) {
 	f.exec(`UPDATE terminal_session_worktrees SET session_id = ? WHERE session_id = ?`, id, old)
 }
 
+// restartedByChat notes that the owner's restart_session started id in the place
+// of old.
+func (f *fixture) restartedByChat(old, id int64) {
+	f.t.Helper()
+	f.place(id, 0, 0)
+	f.exec(`UPDATE terminal_sessions SET (target_id, parent_session_id) = (SELECT target_id, parent_session_id FROM terminal_sessions WHERE id = ?) WHERE id = ?`, old, id)
+	require.NoError(f.t, f.d.HandOverSessionWorktree(old, id))
+}
+
 // Every way a session is tied to the branch of helper 8, whose parent is 7 and
 // whose sibling is 9.
 func TestMergeSet_TiesToTheBranch(t *testing.T) {
@@ -735,13 +744,29 @@ func TestMergeSet_TiesToTheBranch(t *testing.T) {
 			f.uncover(10)
 			f.exec(`UPDATE watchman_arming SET replaced_by_session_id = 10 WHERE ref_id = 7`)
 		}, helper, []int64{7, 8, 9, 10}},
-		// The chat's restart stores no link: the later session stands where the
-		// parent stood.
-		"the parent restarted from the chat": {func(f *fixture) {
+		"the parent restarted from the chat": {func(f *fixture) { f.onBranch(7, taskBranch); f.restartedByChat(7, 10) }, helper, []int64{7, 8, 9, 10}},
+		"restarted from the chat, no one on the branch": {func(f *fixture) { f.place(11, 0, 8); f.restartedByChat(8, 10) },
+			Place{SessionID: 10, Branch: taskBranch}, []int64{8, 10, 11}},
+		"restarted from the chat, the first one deleted": {func(f *fixture) {
+			f.place(11, 0, 8)
+			f.save(8)
+			f.save(11)
+			f.restartedByChat(8, 10)
+			f.deleteSession(8)
+		}, Place{SessionID: 10, Branch: taskBranch}, []int64{8, 10, 11}},
+		"restarted twice from the chat, the one in between deleted": {func(f *fixture) {
+			f.restartedByChat(8, 10)
+			f.save(10)
+			f.restartedByChat(10, 12)
+			f.deleteSession(10)
+		}, Place{SessionID: 12, Branch: taskBranch}, []int64{8, 10, 12}},
+		// The same target and parent do not make a restart.
+		"a later session where the parent stood": {func(f *fixture) {
 			f.place(7, 1, 0)
 			f.place(10, 1, 0)
 			f.onBranch(10, taskBranch)
-		}, helper, []int64{7, 8, 9, 10}},
+			f.uncover(10)
+		}, helper, []int64{8}},
 
 		"the helper restarted": {func(f *fixture) { f.onBranch(8, taskBranch); f.restarted(8, 10) }, helper, []int64{8, 10}},
 		"the helper restarted, by the new one": {func(f *fixture) { f.onBranch(8, taskBranch); f.restarted(8, 10) },

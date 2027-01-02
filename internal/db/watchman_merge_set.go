@@ -131,9 +131,13 @@ func (db *DB) watchmanMergeSet(ctx context.Context, of MergeSetOf) ([]int64, err
 // restartChains is, for each session that was restarted or is a restart, all the
 // sessions of its chain, itself too. What is known of one of them holds for all: a
 // restart takes the rows of the worktree along (handOverWorktreeTx), while the
-// sub-sessions keep the stopped session as their parent.
+// sub-sessions keep the stopped session as their parent. Every restart is linked
+// by restarted_from (linkRestartTx), a deleted session's by its saved row; the
+// other two links tell Watchman's restarts from before that column.
 func (db *DB) restartChains(ctx context.Context) (map[int64][]int64, error) {
-	replaced, err := ownerPairs(ctx, db, `SELECT session_id, replaces_session_id FROM watchman_starts WHERE session_id <> 0 AND replaces_session_id <> 0
+	replaced, err := ownerPairs(ctx, db, `SELECT id, restarted_from FROM terminal_sessions WHERE restarted_from <> 0
+		UNION SELECT session_id, restarted_from FROM watchman_owner_sessions WHERE restarted_from <> 0
+		UNION SELECT session_id, replaces_session_id FROM watchman_starts WHERE session_id <> 0 AND replaces_session_id <> 0
 		UNION SELECT replaced_by_session_id, ref_id FROM watchman_arming WHERE scope = 'session' AND replaced_by_session_id <> 0`)
 	if err != nil {
 		return nil, err
@@ -162,10 +166,8 @@ func chainOf(chains map[int64][]int64, id int64) []int64 {
 
 // mergeSetAbove lists the sessions above id, at any height, whose work on the
 // branch of workers id's lands with. A chain of restarts is one session. It
-// counts when any of it worked on the branch; when the row of any of it is gone,
-// and the row's branches with it; and when a later session that worked on the
-// branch stands where it stood, on the same target under the same parent: the
-// chat's restart_session takes the rows along too and stores no link.
+// counts when any of it worked on the branch, or when the row of any of it is
+// gone, and the row's branches with it.
 func mergeSetAbove(id int64, places map[int64]mergeSetPlace, chains map[int64][]int64, workers map[int64]bool) (out []int64) {
 	above := func(of int64) (parents []int64) {
 		for _, one := range chainOf(chains, of) {
@@ -175,24 +177,7 @@ func mergeSetAbove(id int64, places map[int64]mergeSetPlace, chains map[int64][]
 		}
 		return parents
 	}
-	sameParent := func(a, b int64) bool {
-		x, y := above(a), above(b)
-		return len(x) == 0 && len(y) == 0 || slices.ContainsFunc(x, func(p int64) bool {
-			return slices.ContainsFunc(y, func(q int64) bool { return slices.Contains(chainOf(chains, p), q) })
-		})
-	}
-	counts := func(one int64) bool {
-		p := places[one]
-		if workers[one] || !p.live {
-			return true
-		}
-		for w := range workers {
-			if later := places[w]; w > one && p.target != 0 && later.target == p.target && sameParent(w, one) {
-				return true
-			}
-		}
-		return false
-	}
+	counts := func(one int64) bool { return workers[one] || !places[one].live }
 	seen := map[int64]bool{}
 	for _, one := range chainOf(chains, id) {
 		seen[one] = true
