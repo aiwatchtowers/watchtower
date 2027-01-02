@@ -436,9 +436,9 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 // refused for the moment, whatever step of it hangs. The process then ends with
 // that step. A call refused by then gets until watchmanGuardCardLimit to write
 // what goes with the refusal: an agent told that the merge waits for the owner
-// must not be the only one who knows. Past that limit there is no card, only a
-// line on stderr. It is for every call that main_ref stops, as only the steps
-// tell a merge from a push.
+// must not be the only one who knows. Past that limit there may be no card,
+// and a line on stderr says so. It is for every call that main_ref stops, as
+// only the steps tell a merge from a push.
 func (s guardStop) answerMerge() {
 	type end struct{ panicked any }
 	ended := make(chan end, 1)
@@ -466,7 +466,7 @@ func (s guardStop) answerMerge() {
 		if endsBy(watchmanGuardCardLimit) {
 			return
 		}
-		s.run.warn("the owner's card for this merge was not written in time") // before denyOver, which ends the warnings
+		s.run.warn("the work on the owner's card for this merge did not end in time; there may be no card") // before denyOver, which ends the warnings
 	}
 	s.run.denyOver(guardCannotCheck)
 }

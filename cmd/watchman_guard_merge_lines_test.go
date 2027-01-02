@@ -370,7 +370,7 @@ func TestGuardMerge_TheCardOutlivesTheAnswersLimit(t *testing.T) {
 			assert.Equal(t, watchmanGuardReason(watchman.LimitMainRef), guardDenial(t, out))
 			assert.Less(t, time.Since(start), tc.limit+2*time.Second)
 			assert.Len(t, guardItems(t), tc.cards)
-			assert.Equal(t, 1-tc.cards, strings.Count(log, "the owner's card for this merge was not written in time"), log)
+			assert.Equal(t, 1-tc.cards, strings.Count(log, "the work on the owner's card for this merge did not end in time; there may be no card"), log)
 		})
 	}
 }
