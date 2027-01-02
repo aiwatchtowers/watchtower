@@ -3,9 +3,11 @@ package ownerlines
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
+	"watchtower/internal/agentfiles"
 	"watchtower/internal/db"
 )
 
@@ -13,9 +15,9 @@ import (
 // failed read. A caller with less time sets its own.
 const setLimit = time.Minute
 
-// errUncovered comes with ErrUnread for a session Watchman stopped covering
-// while it was read.
-var errUncovered = errors.New("the session was taken back during the read")
+// ErrNotCovered is for a caller to whom a read with Read.NotCovered is a failure:
+// Watchman does not have the session, so it was not read.
+var ErrNotCovered = errors.New("the session is not handed over")
 
 // Place is a branch and the session whose work on it is reviewed or merged.
 type Place struct {
@@ -27,12 +29,56 @@ type Place struct {
 	// FolderRoot is the checkout of the branch's review rounds: approvals count
 	// by it and Branch.
 	FolderRoot, Branch string
+	// PR is the pull request that merges Branch, for SinceMergeMoment.
+	PR db.GuardPR
+}
+
+// LostError is the sessions whose lines nobody can read, as SetRead has them:
+// the merge needs the owner's own approval.
+type LostError struct{ Gone, NotHanded []string }
+
+func (e *LostError) Error() string {
+	return fmt.Sprintf("%d sessions lost a conversation, %d are not handed over", len(e.Gone), len(e.NotHanded))
+}
+
+// SinceMergeMoment reports whether the owner wrote, in a session of p's set or
+// of that of session runner, which runs the merge of p.PR, since the last of: the
+// session's hand-over, the last approval of the branch that read the session,
+// the last merge of the branch that landed, his last yes to a merge of it. It
+// reads as Unread does, within ctx. An ErrUnread says nothing; with a LostError
+// wrote is still right for the sessions that were read.
+func (r *Reader) SinceMergeMoment(ctx context.Context, p Place, runner int64) (wrote bool, err error) {
+	settled, err := r.db.MergeSettledAt(ctx, p.WorkbenchID, p.PR)
+	if err != nil {
+		return false, unread(runner, err)
+	}
+	if p.SessionID == 0 {
+		p.SessionID = runner
+	}
+	read, err := r.unreadBy(ctx, p, runner)
+	if err != nil {
+		return false, err
+	}
+	// A line in the second of a moment came after it.
+	settled = settled.Truncate(time.Second)
+	wrote = slices.ContainsFunc(read.Lines, func(l SetLine) bool { return !l.At.Before(settled) })
+	if len(read.Gone)+len(read.NotHanded) > 0 {
+		return wrote, &LostError{Gone: read.Gone, NotHanded: read.NotHanded}
+	}
+	return wrote, nil
 }
 
 // MergeSet lists the sessions whose owner's lines count before p's branch is
 // merged (db.WatchmanMergeSet), by id.
 func (r *Reader) MergeSet(ctx context.Context, p Place) ([]int64, error) {
-	return db.WatchmanMergeSet(ctx, r.db, db.MergeSetOf{WorkbenchID: p.WorkbenchID, SessionID: p.SessionID, UmbrellaTargets: p.UmbrellaTargets, Branch: p.Branch}) //nolint:wrapcheck // names the read
+	return r.mergeSet(ctx, p, 0)
+}
+
+// mergeSet is MergeSet with session runner (0 = none), which runs the merge: it
+// need not be p's, and what stands around it lands too.
+func (r *Reader) mergeSet(ctx context.Context, p Place, runner int64) ([]int64, error) {
+	return db.WatchmanMergeSet(ctx, r.db, db.MergeSetOf{WorkbenchID: p.WorkbenchID, SessionID: p.SessionID, RunnerID: runner, //nolint:wrapcheck // names the read
+		UmbrellaTargets: p.UmbrellaTargets, Branch: p.Branch})
 }
 
 // SetLine is an owner's line with the session he wrote it in.
@@ -74,11 +120,16 @@ var errNotOneMoment = errors.New("the sessions could not be read at one moment")
 // read that took longer than oneMoment is made again, from where the last one
 // ended, and one that never gets under it is a failed read.
 func (r *Reader) Unread(ctx context.Context, p Place) (SetRead, error) {
+	return r.unreadBy(ctx, p, p.SessionID)
+}
+
+// unreadBy is Unread of p's set and of that of session runner (mergeSet).
+func (r *Reader) unreadBy(ctx context.Context, p Place, runner int64) (SetRead, error) {
 	ctx, cancel := context.WithTimeout(ctx, setLimit)
 	defer cancel()
 	for range setTries {
 		start := r.now()
-		read, err := r.readSet(ctx, p)
+		read, err := r.readSet(ctx, p, runner)
 		if err != nil {
 			return SetRead{}, err
 		}
@@ -89,11 +140,16 @@ func (r *Reader) Unread(ctx context.Context, p Place) (SetRead, error) {
 	return SetRead{}, unread(p.SessionID, errNotOneMoment)
 }
 
-// readSet is one try of Unread.
-func (r *Reader) readSet(ctx context.Context, p Place) (SetRead, error) {
-	ids, err := r.MergeSet(ctx, p)
+// readSet is one try of unreadBy. What is the same for all its sessions, the live
+// ones and a folder's worktrees, is asked once.
+func (r *Reader) readSet(ctx context.Context, p Place, runner int64) (SetRead, error) {
+	ctx = agentfiles.WithOneWorktreeList(withOneLiveAnswer(ctx))
+	ids, err := r.mergeSet(ctx, p, runner)
 	if err != nil {
 		return SetRead{}, unread(p.SessionID, err)
+	}
+	if runner != p.SessionID && !slices.Contains(ids, runner) {
+		ids = append(ids, runner)
 	}
 	approved, owner, err := r.db.OwnerApprovals(ctx, p.WorkbenchID, p.FolderRoot, p.Branch)
 	if err != nil {
@@ -186,10 +242,8 @@ func (s setPass) session(ctx context.Context, id int64, approved time.Time) (rea
 	if err != nil && !errors.Is(err, ErrGone) {
 		return Read{}, false, err
 	}
-	// A read of a covered session saves it. Without that it was taken back
-	// meanwhile, and "no lines" says nothing.
-	if saved, _, err = s.db.OwnerSessionSaved(id); err != nil || saved == nil {
-		return Read{}, false, unread(id, errors.Join(err, errUncovered))
+	if read.NotCovered { // taken back meanwhile: that it has no new line says nothing
+		return Read{}, false, unread(id, ErrNotCovered)
 	}
 	return read, false, nil
 }
@@ -204,7 +258,7 @@ func (s setPass) session(ctx context.Context, id int64, approved time.Time) (rea
 // it, so each round's review names the session again.
 func (s setPass) unhanded(ctx context.Context, session *db.OwnerSessionNow, saved *db.OwnerSession) bool {
 	now := *session
-	now.Working = now.Working && s.mayRun(ctx, now.SessionID)
+	now.Working = now.Working && s.mayRun(ctx, now.SessionID, now.StateAt)
 	switch {
 	case !now.Ran, savedToEnd(&now, saved):
 		return false

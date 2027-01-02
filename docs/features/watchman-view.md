@@ -1,8 +1,25 @@
 # Watchman — the session's Watchman view on the Mac
 
-A session handed over with a goal shows `WatchmanSessionView` in place of its terminal (`SessionWatchmanView`): the side panel with the goal and its tasks, and the goal's chat. A session with no goal keeps the plain `WatchmanLegacyPane`.
+One session of a goal, the umbrella, shows `WatchmanSessionView` in place of its terminal (`SessionWatchmanView`): the side panel with the goal and its tasks, and the goal's chat. The goal's other sessions keep their own terminal and Workchat, and the owner can write there ([watchman-owner-lines.md](watchman-owner-lines.md)). So does a session handed over with no goal; the plain `WatchmanLegacyPane` is only what a view left open shows when there is no goal to read.
 
-Overview: [watchman.md](watchman.md). Guide: [watchman-view.md](../guide/features/watchman-view.md). The chat: [watchman-chat.md](watchman-chat.md). Specs: `docs/superpowers/specs/2026-12-09-watchman-mode-design.md`, `2026-12-25-watchman-fewer-handoffs-design.md` part 2, `2026-12-29-watchman-manager-design.md` part 5.
+Overview: [watchman.md](watchman.md). Guide: [watchman-view.md](../guide/features/watchman-view.md). The chat: [watchman-chat.md](watchman-chat.md). Specs: `docs/superpowers/specs/2026-12-09-watchman-mode-design.md`, `2026-12-25-watchman-fewer-handoffs-design.md` part 2, `2026-12-29-watchman-manager-design.md` part 5, `2026-12-31-watchman-sub-sessions-view-design.md` parts 1 to 3.
+
+## Which session shows the view
+
+- **The order**, among one workbench's live covered sessions that show the same goal: one with its own arming row, then one bound to the goal's target, then one with no parent, then the lowest id. It is computed on every read and never stored.
+- **Twins**: Go `db.WatchmanUmbrellas` (the phone's record) and Swift `WatchmanUmbrellaQueries` (the Mac) share the cases in `internal/db/testdata/watchman_umbrella_cases.json`.
+- **Two questions.** "Watchman has it" is `WatchmanArmedState.isArmed`. "It shows the view" is `showsWatchmanView`. A covered session that is not the umbrella keeps its terminal, strip and ask drawer, and is still guarded.
+- **When the umbrella changes** (the old one finishes, a better one is handed over) an open view moves to the new one with all it holds: Progress, a drill-in, folds, a correction being written (`movedViews`, `WorkspaceLayout.reconcile`, `WatchmanOpenViews.follow`). A split that would show the view twice closes to one pane. After a finish the next session by the order takes the view; a session taken back stays in its own mode.
+- A notice of a task and the menu bar's count go by goal: the notice opens the umbrella, and the count has one per goal.
+- **Waits for the owner** (`db.WatchmanSessionsWaiting`, the same fixture): an item left to the owner that is still open, a merge that is the owner's and has not landed, or an open ask or permission prompt that Watchman is not deciding.
+
+### The line in the other sessions
+
+`WithWatchmanLink` on the strip says `With Watchman · “<title>”` and opens the umbrella (`openUmbrella` reads the list again first; one that is gone says "That session no longer exists.").
+
+- It stands in place of the **Watchman** button. Its context menu has **Instruction…** and **Journal**. A session with an arming row of its own keeps a short **Watchman** button, whose menu starts with the line and ends with **Take back**.
+- **Take back** of a session without its own row is where the hand-over is: on the umbrella's **Watchman** button or on the target's panel.
+- It replaces **↖ from** when that names the same session. In a split it is the shield alone. On a narrow strip **↖ from** is cut first, then the line; the buttons never are.
 
 ## Model
 
@@ -36,6 +53,8 @@ The report card offers **Finish session** (the Mac's cleanup screen), **New goal
 
 ## Limits
 
+- The oldest session at work can be the umbrella. Its own conversation is then behind the view, and the owner writes to it through the goal's chat.
+- A change of the umbrella while the app is closed is not followed at the next start: the old one opens in its own mode.
 - The "Serves" line and commit hashes are not stored, so they are not shown.
 - "Couldn't judge · retry" has no button; the daemon retries.
 - A split of a session's terminal and Workchat becomes one Watchman view when Watchman takes the session. Once the layout changes meanwhile, Take back brings back one pane, not the split.

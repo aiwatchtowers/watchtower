@@ -164,9 +164,12 @@ type state struct {
 	peers     PeerTracker    // send_to_session / start_session calls and their results
 	sidechain bool           // reading a subagent file: its records are the feed
 	start     int64          // where the record that is handled starts
-	drained   bool           // a line was dequeued and the agent has not written since
-	hasTask   bool
-	handback  string
+	// drained: this read saw a line dequeued, and the agent has not written
+	// since. Not guessed for a read from a cursor: a line he put back and typed
+	// again later would pass for the queued one.
+	drained  bool
+	hasTask  bool
+	handback string
 }
 
 // Parse reads complete lines from r (positioned at startOffset) and returns
@@ -184,9 +187,8 @@ func parse(r io.Reader, startOffset int64, conv string, limit int) (*Result, err
 func newState(conv string, startOffset int64, sidechain bool) *state {
 	res := &Result{Offset: startOffset, Unknown: map[string]int{}}
 	return &state{
-		drained: startOffset > 0, // not known, so a line may be one from the queue
-		res:     res,
-		conv:    conv, byMsg: map[string]int{}, markers: map[string]int{}, peers: NewPeerTracker(res, conv), sidechain: sidechain,
+		res:  res,
+		conv: conv, byMsg: map[string]int{}, markers: map[string]int{}, peers: NewPeerTracker(res, conv), sidechain: sidechain,
 	}
 }
 

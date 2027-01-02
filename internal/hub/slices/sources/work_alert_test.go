@@ -1273,6 +1273,54 @@ func TestWorkAlert_CheckinOpensTheMovedHandedOverSession(t *testing.T) {
 	}
 }
 
+// A goal's alert opens the goal's umbrella, which shows its report, and not a
+// sub-session that was active later. A reached goal has nobody handed over any
+// more; its sessions are then told apart by the same order.
+func TestWorkAlert_AGoalOpensItsUmbrella(t *testing.T) {
+	for name, c := range map[string]struct {
+		reached, armed bool
+		set            func(r *alertRig, umbrella, sub int64)
+		want           string
+	}{
+		"a report":               {false, true, nil, "umbrella"},
+		"reached":                {true, false, nil, "umbrella"},
+		"a report, taken back":   {false, false, nil, "sub"},
+		"the umbrella is hidden": {false, true, func(r *alertRig, umbrella, _ int64) { r.hidden[umbrella] = true }, "sub"},
+		"the umbrella is over": {true, false, func(r *alertRig, umbrella, _ int64) {
+			execID(r.t, r.d, `UPDATE terminal_sessions SET finished_at = '2026-12-01T00:00:00Z' WHERE id = ?`, umbrella)
+		}, "sub"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newAlertRig(t)
+			wb := r.workbench("acme")
+			goal, umbrella := r.goal(wb, r.clock())
+			task := execID(t, r.d, `INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id)
+				VALUES ('c', 'custom', 'project', '2026-12-01', '2026-12-01', 'chat', ?, ?)`, wb, goal)
+			sub := r.session(wb)
+			execID(t, r.d, `UPDATE terminal_sessions SET target_id = ?, last_active_at = '2000-01-01T00:00:00Z' WHERE id = ?`, goal, umbrella)
+			execID(t, r.d, `UPDATE terminal_sessions SET target_id = ?, parent_session_id = ?, last_active_at = '2099-01-01T00:00:00Z' WHERE id = ?`, task, umbrella, sub)
+			if !c.reached {
+				execID(t, r.d, `UPDATE watchman_goals SET reached_at = NULL`)
+				r.checkin(goal, r.clock(), "All on track")
+			}
+			if c.armed {
+				if err := r.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: goal, ArmedAt: r.clock().Add(-time.Hour), ArmedBy: "desktop"}); err != nil {
+					t.Fatal(err)
+				}
+			} else if !c.reached { // both still show the goal's target
+				execID(t, r.d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, goal, sub)
+			}
+			if c.set != nil {
+				c.set(r, umbrella, sub)
+			}
+			want := map[string]int64{"umbrella": umbrella, "sub": sub}[c.want]
+			if got := r.alerts(); len(got) != 1 || got[0].SessionID == nil || *got[0].SessionID != want {
+				t.Fatalf("alerts %+v, want one that opens the %s, session %d", got, c.want, want)
+			}
+		})
+	}
+}
+
 // ---- the notification rules (notifyrules.Resolve, phone_mode) ----
 
 // fakeNotifyRule is a NotifyRule the test moves: phone answers each kind

@@ -194,6 +194,34 @@ func TestMergeReview_ReadsEverySession(t *testing.T) {
 	})
 }
 
+// The reviewed session is a helper on its parent's branch: what he wrote in the
+// parent and in another helper goes to the review too.
+func TestMergeReview_ReadsTheParentOfAHelper(t *testing.T) {
+	t.Run("the parent", func(t *testing.T) { reviewOfAHelper(t, false) })
+	t.Run("restarted", func(t *testing.T) { reviewOfAHelper(t, true) })
+}
+
+func reviewOfAHelper(t *testing.T, restarted bool) {
+	t.Helper()
+	newSetEnv(t, func(t *testing.T, e *setEnv) {
+		e.exec(`UPDATE targets SET branch = '' WHERE id = ?`, e.target)
+		lead := e.addSession("claude", e.target, 0)
+		e.exec(`UPDATE terminal_sessions SET parent_session_id = ? WHERE id IN (?, ?)`, lead, e.session, e.docs)
+		e.exec(`INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, '/tmp/acme', 'task/export', '2026-12-31T09:00:00.000Z')`, lead)
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: lead, ArmedAt: time.Now(), ArmedBy: "cli"}))
+		time.Sleep(time.Second)
+		e.converse(lead, "lead-1")
+		e.writes(lead, "do not merge yet")
+		e.writes(e.docs, "mention the export")
+		e.exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), lead)
+		if restarted {
+			e.restart(lead)
+		}
+		e.review()
+		assert.Equal(t, []string{"do not merge yet", sessionfeed.DoubtMark + "mention the export"}, e.ownerTexts(0))
+	})
+}
+
 func TestMergeReview_AWordToWaitLeavesItToTheOwner(t *testing.T) {
 	newSetEnv(t, func(t *testing.T, e *setEnv) {
 		e.writes(e.docs, "do not merge yet")
@@ -409,6 +437,79 @@ func TestMergeReview_ALineBeforeTheApproval(t *testing.T) {
 			assert.Zero(t, e.mergeItems())
 		})
 	})
+}
+
+// A line that comes while Watchman decides to ask for changes keeps them from
+// the agent, and so does a read that fails by then.
+func TestMergeReview_ALineBeforeTheChanges(t *testing.T) {
+	quiet := func(e *setEnv) {
+		e.t.Helper()
+		assert.Empty(e.t, e.lines())
+		for _, r := range e.rounds() {
+			assert.Equal(e.t, "open", r.Status)
+		}
+	}
+	t.Run("a line", func(t *testing.T) {
+		newSetEnv(t, func(t *testing.T, e *setEnv) {
+			var wrote time.Time
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				if wrote.IsZero() {
+					wrote = time.Now()
+					e.writes(e.docs, "wait")
+				}
+				return reviewDecision(ReviewChanges), nil
+			}
+			id := e.review()
+			e.wantQueued(id, 0, "", wrote.Add(time.Minute))
+			quiet(e)
+			time.Sleep(time.Minute)
+			require.Equal(t, 1, e.run())
+			assert.Equal(t, []string{"wait"}, e.ownerTexts(1))
+			wantOutcome(t, e.item(id), OutcomeChanges)
+		})
+	})
+	t.Run("unread by then", func(t *testing.T) {
+		newSetEnv(t, func(t *testing.T, e *setEnv) {
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				e.turned(e.docs)
+				e.l.before = func(string, int) error { return errors.New("disk") }
+				return reviewDecision(ReviewChanges), nil
+			}
+			id := e.review()
+			e.wantQueued(id, 1, reasonOwnerUnread, time.Now().Add(30*time.Second))
+			quiet(e)
+		})
+	})
+}
+
+// A queued line that the agent takes during the decision loses its doubt mark
+// and is no new line.
+func TestMergeReview_AQueuedLineTakenMeanwhile(t *testing.T) {
+	for _, choice := range []string{ReviewApprove, ReviewChanges} {
+		t.Run(choice, func(t *testing.T) {
+			newSetEnv(t, func(t *testing.T, e *setEnv) {
+				conv, at := e.convs[e.docs], time.Now()
+				now := func(id, text string) {
+					e.l.mu.Lock()
+					e.l.entries[conv] = []sessionfeed.Entry{{ID: id, Kind: sessionfeed.KindOwner, At: at, Text: text}}
+					e.l.mu.Unlock()
+					e.turned(e.docs)
+				}
+				now("Q12", sessionfeed.DoubtMark+"mention the export")
+				e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+					now("u1", "mention the export")
+					return reviewDecision(choice), nil
+				}
+				id := e.review()
+				want := OutcomeApproved
+				if choice == ReviewChanges {
+					want = OutcomeChanges
+				}
+				assert.Equal(t, []string{sessionfeed.DoubtMark + "mention the export"}, e.ownerTexts(0))
+				wantOutcome(t, e.item(id), want)
+			})
+		})
+	}
 }
 
 // A helper's approval, which queues no merge, notes what it read too.

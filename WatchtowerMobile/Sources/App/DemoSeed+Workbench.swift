@@ -301,7 +301,7 @@ extension DemoSeed {
                     criterion(5, "The guide explains the file", "open", "")
                 ]
             ],
-            "merging": ["value": "umbrella", "source": "project"],
+            "merging": ["value": "umbrella", "source": "project"], "umbrella_session_id": 0,
             "progress": [
                 "met": 2, "total": 5, "merged": 1, "tasks": 4,
                 "items": [
@@ -326,7 +326,7 @@ extension DemoSeed {
                     criterion(10, "The log names each retry", "open", "")
                 ]
             ],
-            "merging": ["value": "umbrella", "source": "project"],
+            "merging": ["value": "umbrella", "source": "project"], "umbrella_session_id": 0,
             "progress": [
                 "met": 1, "total": 3, "merged": 0, "tasks": 2,
                 "items": [
@@ -338,7 +338,7 @@ extension DemoSeed {
             "journal": []
         ]
         let reached: [String: Any] = [
-            "session_id": Int64(13), "target_id": 422, "armed": false,
+            "session_id": Int64(13), "target_id": 422, "armed": false, "umbrella_session_id": 0,
             "goal": [
                 "target_id": 422, "text": "Done targets fold on every lane", "revision": 1, "reached_at": JSON.stamp(ago(7_200)),
                 "criteria": [

@@ -16,9 +16,9 @@ import (
 
 // What the owner wrote in every session a review's approval lets through to a
 // merge (spec 2026-12-31-watchman-sub-sessions-view, Part 4 "The merge"): read
-// whole before the decision, and again right before the Approve, whose
-// transaction saves what was read. The times and attempts of a failed read and
-// of a new line are those of every item (owner_lines.go).
+// whole before the decision, and again right before its answer is written; the
+// Approve's transaction saves what was read. The times and attempts of a failed
+// read and of a new line are those of every item (owner_lines.go).
 
 const (
 	// reviewLinesLimit is how many characters of the owner's lines a review
@@ -184,9 +184,10 @@ func (j *job) ownerSetLines(ctx context.Context, round *db.ReviewRound, place Re
 	return out, true
 }
 
-// ownerSetQuiet is asked right before the Approve: the owner wrote nothing in
-// any session of the work since the decision's read. j.ownerSet is then the new
-// read, for saveOwnerSetTx. Otherwise the item was put back or settled.
+// ownerSetQuiet is asked right before the Approve, or before the changes are
+// sent: the owner wrote nothing in any session of the work since the decision's
+// read. j.ownerSet is then the new read, for saveOwnerSetTx. Otherwise the item
+// was put back or settled.
 func (j *job) ownerSetQuiet(ctx context.Context, round *db.ReviewRound, place ReviewPlace) bool {
 	again, ok := j.readOwnerSet(ctx, round, place)
 	if !ok {
@@ -196,7 +197,7 @@ func (j *job) ownerSetQuiet(ctx context.Context, round *db.ReviewRound, place Re
 	wrote := false
 	for _, l := range again.Lines {
 		if slices.ContainsFunc(j.ownerSet.Lines, func(o ownerlines.SetLine) bool {
-			return o.SessionID == l.SessionID && o.At.Equal(l.At) && o.Text == l.Text
+			return o.SessionID == l.SessionID && ownerlines.Same(o.OwnerLine, l.OwnerLine)
 		}) {
 			continue
 		}

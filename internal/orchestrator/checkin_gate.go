@@ -261,7 +261,12 @@ func checkinSession(tx *sql.Tx, b tools.Binding, sessionID int64) (db.WatchmanGo
 			return s, nil
 		}
 	}
-	return db.WatchmanGoalSession{}, &tools.ValidationError{Msg: fmt.Sprintf("session #%d is not handed to Watchman; report it", sessionID)}
+	return db.WatchmanGoalSession{}, errNotHanded(sessionID)
+}
+
+// errNotHanded refuses an act on a session Watchman does not have.
+func errNotHanded(sessionID int64) error {
+	return refusedf("session #%d is not handed to Watchman; report it", sessionID)
 }
 
 // closeScope is close_session's goal scope: goalScope, and a check-in may also
@@ -301,14 +306,34 @@ func stillActs(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) 
 	return stillIn(ctx, d, b, sessionID, goalScope)
 }
 
+// stillStops is stillActs as the last check before tool stops the session's
+// agent, or starts another in the place of one that does not run: and the owner
+// wrote nothing since the gate. Not for a check after that: a refusal there
+// would leave the session stopped and nothing started.
+func stillStops(ctx context.Context, d *db.DB, b tools.Binding, tool string, sessionID int64) error {
+	if err := stillActs(ctx, d, b, sessionID); err != nil {
+		return err
+	}
+	return ownerStillQuiet(ctx, b, tool, sessionID)
+}
+
+// ownerStillQuiet asks a check-in's SessionGate again. Another turn's binding
+// passes.
+func ownerStillQuiet(ctx context.Context, b tools.Binding, tool string, sessionID int64) error {
+	if !b.Unattended || b.SessionGate == nil {
+		return nil
+	}
+	return b.SessionGate(ctx, tool, sessionID)
+}
+
 // stillCloses is stillActs for close_session, by its own scope (closeScope), and
 // then what the owner wrote: the close's own save may be the first to read a
 // line that came after the gate.
 func stillCloses(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
-	if err := stillIn(ctx, d, b, sessionID, closeScope(ctx)); err != nil || !b.Unattended || b.SessionGate == nil {
+	if err := stillIn(ctx, d, b, sessionID, closeScope(ctx)); err != nil {
 		return err
 	}
-	return b.SessionGate(ctx, "close_session", sessionID)
+	return ownerStillQuiet(ctx, b, "close_session", sessionID)
 }
 
 func stillIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64, scope goalScopeFunc) error {

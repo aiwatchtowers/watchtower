@@ -976,8 +976,8 @@ func keyGoalRerunTx(tx *sql.Tx, conv int64, turnID string, owner int64, access d
 
 // keyCheckinTurnTx records a Watchman check-in turn's key (#3048 §6) under
 // its trigger row. The slot's reruns share the trigger's turn id: they renew
-// the key the first run recorded, with the time and the unread sessions of
-// their own prompt.
+// the key the first run recorded: its grants become the line counts of each
+// session that their own prompt shows, its time the one of their own read.
 func keyCheckinTurnTx(tx *sql.Tx, conv int64, turnID string, trigger int64, access db.OrchestratorTurnAccess,
 	at time.Time) error {
 	_, found, err := db.OrchestratorTurn(tx, conv, turnID)

@@ -2914,7 +2914,7 @@ CREATE TABLE IF NOT EXISTS "terminal_sessions" (
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
     launch_gen INTEGER NOT NULL DEFAULT 0,
-    claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, hook_plugin_at TEXT, held_prompt TEXT, agent_open_tools TEXT, target_inherited INTEGER NOT NULL DEFAULT 0, start_prompt_sha256 TEXT,
+    claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, hook_plugin_at TEXT, held_prompt TEXT, agent_open_tools TEXT, target_inherited INTEGER NOT NULL DEFAULT 0, start_prompt_sha256 TEXT, restarted_from INTEGER,
     CHECK (title != '' AND folder_path != '')
 );
 CREATE TABLE IF NOT EXISTS "slack_live_status" (
@@ -3121,8 +3121,9 @@ CREATE TABLE IF NOT EXISTS watchman_owner_sessions (
     title             TEXT NOT NULL DEFAULT '',
     target_id         INTEGER NOT NULL DEFAULT 0,   -- 0 = none
     parent_session_id INTEGER NOT NULL DEFAULT 0,   -- 0 = none
+    restarted_from    INTEGER NOT NULL DEFAULT 0,   -- terminal_sessions.restarted_from, kept once the session is deleted; 0 = none
     goal_targets      TEXT NOT NULL DEFAULT '[]',   -- JSON array: the targets of the goals over the session, nearest first
-    conversations     TEXT NOT NULL DEFAULT '{}',   -- JSON: conversation id -> {"cursor", "read_at", "complete", "gone_at"}
+    conversations     TEXT NOT NULL DEFAULT '{}',   -- JSON: conversation id -> {"cursor", "read_at", "complete", "current", "gone_at", "another", "begun"}; all but "complete" are left out when empty or false
     since             TEXT NOT NULL,                -- the earliest hand-over its lines were read with
     read_to           TEXT NOT NULL DEFAULT '',     -- the newest entry read, of any kind; '' = nothing read yet
     first_saved_at    TEXT NOT NULL,

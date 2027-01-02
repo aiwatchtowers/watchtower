@@ -197,6 +197,9 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(model.sessionID, 43)
     }
 
+    /// Stands for the chat a view has open; the model holds it weakly.
+    private let chat = NSObject()
+
     private func model(
         _ reads: Reads,
         _ recorder: Recorder,
@@ -678,7 +681,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         let (model, _, recorder) = try await ready()
         let stale = item(7)
         var follows = 0
-        model.follow = { follows += 1 }
+        model.follow(chat, by: UUID()) { follows += 1 }
         recorder.duringOK = { [weak model] in
             // Once: a broken guard fails below instead of calling itself.
             recorder.duringOK = nil
@@ -697,6 +700,44 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(recorder.corrected, [])
     }
 
+    /// Two windows on one session share the model: each view has its own follow, and one that goes takes only its own.
+    func testEachViewFollowsItsOwnChat() async throws {
+        let (model, reads, recorder) = try await ready()
+        let (one, two) = (UUID(), UUID())
+        let other = NSObject()
+        var looked: [String] = []
+        func looks() async -> [String] {
+            looked = []
+            await model.ok(item(9, feedback: "ok")) // no look: nothing to OK
+            recorder.okLine = "Refused"
+            await model.ok(item(7))
+            return looked.sorted()
+        }
+        model.follow(chat, by: one) { looked.append("one") }
+        model.follow(chat, by: two) { looked.append("two") }
+        let shared = await looks()
+        XCTAssertEqual(shared.count, 1, "one chat in two views is looked at once: \(shared)")
+
+        model.follow(other, by: two) { looked.append("two") }
+        let both = await looks()
+        XCTAssertEqual(both, ["one", "two"])
+
+        model.unfollow(by: one)
+        let left = await looks()
+        XCTAssertEqual(left, ["two"])
+
+        // The goal's view moves to another session: the view that comes opens its chat before the one that goes closes.
+        let next = UUID()
+        model.move(to: 43, deps: deps(reads, recorder))
+        model.follow(other, by: next) { looked.append("next") }
+        model.unfollow(by: two)
+        let moved = await looks()
+        XCTAssertEqual(moved, ["next"])
+        model.unfollow(by: next)
+        XCTAssertFalse(model.isFollowed)
+        withExtendedLifetime(other) {}
+    }
+
     /// A decision judged elsewhere: the chat rereads before Progress, which runs the CLI.
     func testAMovedPanelRereadsTheChatBeforeProgress() async throws {
         let reads = Reads([.success(snapshot()), .success(snapshot(items: [item(7, feedback: "ok")]))])
@@ -708,7 +749,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             if count > 1 { throw CancellationError() }
         }
         var progressReadsAtFollow: [Int] = []
-        model.follow = { progressReadsAtFollow.append(recorder.progressReads) }
+        model.follow(chat, by: UUID()) { progressReadsAtFollow.append(recorder.progressReads) }
         await model.watch()
         XCTAssertEqual(progressReadsAtFollow, [1], "after the first Progress only")
         XCTAssertEqual(recorder.progressReads, 2)
@@ -719,7 +760,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         recorder.okLine = WatchmanJournalCopy.judgedElsewhere
         let before = reads.count
         var follows = 0
-        model.follow = { follows += 1 }
+        model.follow(chat, by: UUID()) { follows += 1 }
         await model.ok(item(7))
         XCTAssertEqual(follows, 1, "the chat's copy may be the stale one")
         XCTAssertEqual(model.feedbackLines[7], WatchmanJournalCopy.judgedElsewhere)

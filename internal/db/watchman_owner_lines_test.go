@@ -40,9 +40,12 @@ func saveOwner(t *testing.T, d *DB, s OwnerSession, from map[string]OwnerConvers
 	require.True(t, saved)
 }
 
-// plantOwner saves one line and one approval's read for s.
+// plantOwner saves one line and one approval's read for s, Watchman's approval.
 func plantOwner(t *testing.T, d *DB, s OwnerSession) {
 	t.Helper()
+	_, err := d.Exec(`INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, question, state, outcome, round_id, created_at)
+		VALUES (1, 'review_code', 'session', ?, '', 'done', 'approved', ?, '2026-12-31T10:00:00Z')`, s.SessionID, 100+s.SessionID)
+	require.NoError(t, err)
 	saveOwner(t, d, s, nil, ownerLine("e1", "do not merge yet", ownerLinesNow))
 	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
 		return SaveOwnerReadsTx(tx, 100+s.SessionID, 1, "/tmp/acme", "feature/a", map[int64]time.Time{s.SessionID: ownerLinesNow})
@@ -92,8 +95,25 @@ func TestMigration00290_WatchmanOwnerLines(t *testing.T) {
 	}
 	applyNextMigration(t, raw)
 	assert.Equal(t, 3, tables())
+	// Down with rows in every table and both columns set: a session keeps its row.
+	for _, q := range []string{
+		`INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`,
+		`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, start_prompt_sha256, restarted_from) VALUES (7, 1, 'claude', 'Inbox cleanup', '/tmp/acme', 'ab12', 5)`,
+		`INSERT INTO watchman_owner_sessions (session_id, workbench_id, since, first_saved_at) VALUES (7, 1, '2026-12-31T09:00:00.000000000Z', '2026-12-31T09:00:00.000000000Z')`,
+		`INSERT INTO watchman_owner_lines (session_id, conv, entry_id, at, text) VALUES (7, 'c1', 'u1', '2026-12-31T09:00:00.000000000Z', 'do not merge yet')`,
+		`INSERT INTO watchman_owner_reads (round_id, workbench_id, folder_root, branch, session_id, read_to) VALUES (3, 1, '/tmp/acme', 'task/export', 7, '2026-12-31T09:00:00.000000000Z')`,
+	} {
+		_, err := raw.Exec(q)
+		require.NoError(t, err, q)
+	}
 	require.NoError(t, gooseDown(raw, "migrations"))
 	assert.Zero(t, tables())
+	var title string
+	require.NoError(t, raw.QueryRow(`SELECT title FROM terminal_sessions WHERE id = 7`).Scan(&title))
+	assert.Equal(t, "Inbox cleanup", title)
+	var columns int
+	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('terminal_sessions') WHERE name IN ('start_prompt_sha256', 'restarted_from')`).Scan(&columns))
+	assert.Zero(t, columns)
 }
 
 func TestSaveOwnerLines_RoundTrip(t *testing.T) {
@@ -485,6 +505,7 @@ func TestOwnerLines_LinksOutliveTheParentAndTheTarget(t *testing.T) {
 // without its text; the others go as usual.
 func TestPruneOwnerLines_UnreadableRow(t *testing.T) {
 	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
 	plantOwner(t, d, ownerSession(7, 0, "c1:1"))
 	plantOwner(t, d, ownerSession(8, 0, "c1:1"))
 	_, err := d.Exec(`UPDATE watchman_owner_sessions SET goal_targets = 'broken' WHERE session_id = 7`)
@@ -537,6 +558,56 @@ func TestPruneOwnerLines_ChangedBeforeTheDelete(t *testing.T) {
 			assert.Equal(t, kept, ownerRows(t, d, 7))
 		})
 	}
+}
+
+// A session of no workbench is an ordinary row and keeps nothing.
+func TestPruneOwnerLines_ASessionOfNoWorkbench(t *testing.T) {
+	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	_, err := d.Exec(`INSERT INTO terminal_sessions (id, kind, title, folder_path) VALUES (30, 'shell', 'Terminal', '/tmp')`)
+	require.NoError(t, err)
+	plantOwner(t, d, ownerSession(8, 0, "c1:1"))
+	assert.EqualValues(t, 1, pruneOwner(t, d, ownerLinesNow))
+	assert.Equal(t, dropped, ownerRows(t, d, 8))
+}
+
+// The owner's own approval covers every session of the branch, so what it read
+// stays past its own session while Watchman has any session of the workbench.
+func TestPruneOwnerLines_TheOwnersApprovalStays(t *testing.T) {
+	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	wmTestWorkbench(t, d, 2)
+	wmSession(t, d, 7, 1, "claude", nil, false)
+	wmSession(t, d, 8, 1, "claude", nil, false)
+	ownerArm(t, d, "session", 7)
+	plantOwner(t, d, ownerSession(8, 0, "c1:1"))
+	at := ownerLinesNow.Add(time.Minute)
+	approve := func(round, wb, session int64) {
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+			return SaveOwnerReadsTx(tx, round, wb, "/tmp/acme", "feature/a", map[int64]time.Time{session: at})
+		}))
+	}
+	approve(1, 1, 8)
+	approve(2, 2, 20) // another workbench, where Watchman has nothing
+	approved := func() time.Time {
+		t.Helper()
+		_, owner, err := d.OwnerApprovals(context.Background(), 1, "/tmp/acme", "feature/a")
+		require.NoError(t, err)
+		return owner
+	}
+
+	assert.EqualValues(t, 2, pruneOwner(t, d, ownerLinesNow))
+	assert.Equal(t, [3]int{0, 0, 1}, ownerRows(t, d, 8), "the owner's read only")
+	assert.True(t, approved().Equal(at), approved())
+	assert.Equal(t, dropped, ownerRows(t, d, 20))
+
+	n, err := d.pruneOwnerLines(context.Background(), ownerLinesNow, func() { t.Error("a transaction for nothing") })
+	require.NoError(t, err)
+	assert.Zero(t, n)
+
+	ownerDisarm(t, d, "session", 7)
+	assert.EqualValues(t, 1, pruneOwner(t, d, ownerLinesNow))
+	assert.True(t, approved().IsZero())
 }
 
 // A session handed over with no goal keeps its rows while Watchman has it.

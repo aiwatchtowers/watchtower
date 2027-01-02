@@ -101,9 +101,10 @@ type watchmanSessionPayload struct {
 	// does not apply to it either.
 	ArmedSessionID int64 `json:"armed_session_id,omitempty"`
 	// UmbrellaSessionID is the session that shows the Watchman view of the
-	// goal this one shows too (db.WatchmanUmbrellas); absent on that session
-	// itself, without a goal and when not handed over.
-	UmbrellaSessionID int64 `json:"umbrella_session_id,omitempty"`
+	// goal this one shows too (db.WatchmanUmbrellas); 0 on that session
+	// itself, without a goal and when not handed over. The key is always
+	// there: a record without it comes from a Mac that knows no umbrellas.
+	UmbrellaSessionID int64 `json:"umbrella_session_id"`
 	// WaitsForOwner: Watchman has the session and something in it waits for
 	// the owner (db.WatchmanSessionsWaiting).
 	WaitsForOwner bool `json:"waits_for_owner,omitempty"`

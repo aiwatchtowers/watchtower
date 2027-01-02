@@ -11,8 +11,9 @@ CREATE TABLE watchman_owner_sessions (
     title             TEXT NOT NULL DEFAULT '',
     target_id         INTEGER NOT NULL DEFAULT 0,   -- 0 = none
     parent_session_id INTEGER NOT NULL DEFAULT 0,   -- 0 = none
+    restarted_from    INTEGER NOT NULL DEFAULT 0,   -- terminal_sessions.restarted_from, kept once the session is deleted; 0 = none
     goal_targets      TEXT NOT NULL DEFAULT '[]',   -- JSON array: the targets of the goals over the session, nearest first
-    conversations     TEXT NOT NULL DEFAULT '{}',   -- JSON: conversation id -> {"cursor", "read_at", "complete", "gone_at"}
+    conversations     TEXT NOT NULL DEFAULT '{}',   -- JSON: conversation id -> {"cursor", "read_at", "complete", "current", "gone_at", "another", "begun"}; all but "complete" are left out when empty or false
     since             TEXT NOT NULL,                -- the earliest hand-over its lines were read with
     read_to           TEXT NOT NULL DEFAULT '',     -- the newest entry read, of any kind; '' = nothing read yet
     first_saved_at    TEXT NOT NULL,
@@ -47,7 +48,14 @@ CREATE TABLE watchman_owner_reads (
 -- none, or nobody recorded it (every session started before this column).
 ALTER TABLE terminal_sessions ADD COLUMN start_prompt_sha256 TEXT;
 
+-- restarted_from: the session this one was started in the place of, by any
+-- restart. No foreign key: the number stays when that session is deleted (ids
+-- are never used again), and still leads to what is saved of it. NULL = none, or
+-- restarted before this column.
+ALTER TABLE terminal_sessions ADD COLUMN restarted_from INTEGER;
+
 -- +goose Down
+ALTER TABLE terminal_sessions DROP COLUMN restarted_from;
 ALTER TABLE terminal_sessions DROP COLUMN start_prompt_sha256;
 DROP TABLE watchman_owner_reads;
 DROP TABLE watchman_owner_lines;

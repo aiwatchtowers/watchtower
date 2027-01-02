@@ -26,7 +26,8 @@ import (
 // owner's decision from the chat), 00286 (watchman_goals' merge_cap), 00287
 // (terminal_sessions' target_inherited), 00288 (the link and the Undo copy of
 // replaced sessions), 00289 (the taken messages of a Watchman chat) and 00290
-// (the saved owner's lines, terminal_sessions' start_prompt_sha256) above them.
+// (the saved owner's lines, terminal_sessions' start_prompt_sha256 and
+// restarted_from) above them.
 func downHarnessRebuilds(t *testing.T, d *sql.DB) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "db", "migrations")

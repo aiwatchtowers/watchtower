@@ -96,8 +96,15 @@ final class WatchmanSessionViewModel {
     private(set) var opened: WatchmanItem?
 
     /// Looks at the goal's chat again (the daemon's notes, the phone's turns): after a change of the goal, and every
-    /// `followEvery` ticks. Set by the view once the chat is open.
-    @ObservationIgnored var follow: (@MainActor () async -> Void)?
+    /// `followEvery` ticks. Each view over the model (two windows on one session share it) has its own, by its token.
+    private struct Follow {
+        weak var chat: AnyObject?
+        let look: @MainActor () async -> Void
+    }
+
+    @ObservationIgnored private var follows: [UUID: Follow] = [:]
+    /// Some view over the model has its chat open.
+    var isFollowed: Bool { !follows.isEmpty }
     nonisolated static let followEvery = 5
 
     @ObservationIgnored private var deps: Deps
@@ -120,6 +127,21 @@ final class WatchmanSessionViewModel {
         sessionID = session
         self.deps = deps
         reads += 1
+    }
+
+    /// The view `view` has `chat` open; `look` looks at it again. It takes the place of the view's earlier one.
+    func follow(_ chat: AnyObject, by view: UUID, look: @escaping @MainActor () async -> Void) {
+        follows[view] = Follow(chat: chat, look: look)
+    }
+
+    /// The view closed its chat; the other views' stay.
+    func unfollow(by view: UUID) { follows[view] = nil }
+
+    /// One look at each open chat, once however many views show it.
+    private func lookAtChats() async {
+        var seen: Set<ObjectIdentifier> = []
+        let open = follows.values.compactMap { follow in follow.chat.map { (chat: $0, look: follow.look) } }
+        for follow in open where seen.insert(ObjectIdentifier(follow.chat)).inserted { await follow.look() }
     }
 
     var calendar: Calendar { deps.calendar }
@@ -167,7 +189,7 @@ final class WatchmanSessionViewModel {
             ticks += 1
             let moved = snapshot != before
             // The chat first: Progress runs the CLI, and a decision judged meanwhile would keep its buttons until then.
-            if moved || ticks.isMultiple(of: Self.followEvery) { await follow?() }
+            if moved || ticks.isMultiple(of: Self.followEvery) { await lookAtChats() }
             if moved || ticks.isMultiple(of: Self.progressEvery) { await readProgress() }
         }
     }
@@ -396,7 +418,7 @@ final class WatchmanSessionViewModel {
             okPressed.remove(item.id)
         }
         // The chat has its own copy of the decision, and `watch` sees no move after the reread above.
-        await follow?()
+        await lookAtChats()
     }
 
     func correct(_ item: WatchmanItem) {

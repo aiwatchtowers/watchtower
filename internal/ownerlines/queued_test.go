@@ -111,3 +111,24 @@ func TestSession_QueuedLineTakenInAnUnknownForm(t *testing.T) {
 	_, saved := f.saved()
 	assert.Equal(t, marked("do not merge"), saved)
 }
+
+// A line he put back and sent later is a second line of that later time: an
+// approval between the two did not read it.
+func TestUnread_ALinePutBackAndSentLater(t *testing.T) {
+	f := newFixture(t, "claude")
+	p := Place{SessionID: sessionID, WorkbenchID: 1, FolderRoot: folderRoot, Branch: taskBranch}
+	f.open(convA)
+	f.state("working")
+	f.append(convA, queueRec(t, "enqueue", "hold on", f.tick()))
+	require.Equal(t, marked("hold on"), f.lines())
+	f.append(convA, queueRec(t, "popAll", "hold on", f.tick()))
+	f.state("waiting")
+	first := f.unread(p)
+	require.Equal(t, marked("hold on"), setTexts(first))
+	f.approves(1, p, false, first.ReadTo)
+	require.Empty(t, setTexts(f.unread(p)))
+
+	f.turn(convA, "hold on")
+	assert.Equal(t, []string{"hold on"}, setTexts(f.unread(p)))
+	assert.Equal(t, append(marked("hold on"), "hold on"), f.lines())
+}

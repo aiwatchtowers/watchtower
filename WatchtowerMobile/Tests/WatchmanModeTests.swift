@@ -731,13 +731,14 @@ final class WatchmanModeTests: XCTestCase {
             goal: goal.map { .init(targetID: $0, text: Self.goal, revision: 1, criteria: []) })
     }
 
-    private static func json(_ id: Int64, umbrella: Int64) -> [String: Any] {
+    /// `umbrella` nil: a tower from before umbrellas, which has no such key.
+    private static func json(_ id: Int64, umbrella: Int64?) -> [String: Any] {
         var json: [String: Any] = [
             "session_id": id, "target_id": goalTarget, "armed": true,
             "goal": ["target_id": goalTarget, "text": goal, "revision": 1, "criteria": [[String: Any]]()],
             "progress": ["met": 0, "total": 0, "merged": 1, "tasks": 3, "items": [[String: Any]](), "timeline": [[String: Any]]()]
         ]
-        if umbrella != 0 { json["umbrella_session_id"] = umbrella }
+        json["umbrella_session_id"] = umbrella
         return json
     }
 
@@ -976,6 +977,41 @@ final class WatchmanModeTests: XCTestCase {
             let found = SessionScreenContent.followedSession(own: it.own, opened: 24, seen: it.seen, records: it.records)
             XCTAssertEqual(found, it.follows, it.name)
         }
+    }
+
+    /// A tower from before umbrellas: every covered session of a goal shows the goal itself, so none of them is the one
+    /// to follow. The opened session, now on another goal, keeps its own screen and its own actions.
+    func testAnOlderTowersSessionIsNeverFollowed() async throws {
+        let old = { (id: Int64, goal: Int64) in
+            try mirror(WatchmanSession.self, Self.json(id, umbrella: nil).merging([
+                "target_id": goal, "merging": ["value": "all", "source": "project"],
+                "goal": ["target_id": goal, "text": "Goal \(goal)", "revision": 1, "criteria": [[String: Any]]()]
+            ]) { $1 })
+        }
+        let seen = GoalOnScreen(opened: 24, goal: Self.goalTarget, session: 24)
+        let follows = { own, records in
+            SessionScreenContent.followedSession(own: own, opened: 24, seen: seen, records: records)
+        }
+        XCTAssertNil(follows(try old(24, 77), [try old(10, Self.goalTarget)]), "an older tower")
+        XCTAssertNil(follows(Self.record(24, umbrella: 30, goal: 77), [try old(10, Self.goalTarget)]), "half republished: the other one is old")
+        XCTAssertNil(follows(try old(24, 77), [Self.record(10)]), "half republished: its own is old")
+        XCTAssertEqual(follows(Self.record(24, umbrella: 30, goal: 77), [Self.record(10)]), 10, "a tower that knows umbrellas")
+
+        let demo = try await demo(opened: 24, umbrella: 24)
+        try await DuoLayoutTests.turn(demo.host, "the overview of 24") { demo.showsOverview(of: 24) }
+        let env = demo.root.env
+        try await demo.publish(try [(Int64(24), Int64(77)), (10, Self.goalTarget)].map { id, goal in
+            let json = Self.json(id, umbrella: nil).merging([
+                "goal": ["target_id": goal, "text": "Goal \(goal)", "revision": 1, "criteria": [[String: Any]]()]
+            ]) { $1 }
+            return try DemoSeed.record(kind: .watchmanSession, id: id, json: json, modifiedAt: Date())
+        })
+        try await pollBounded({ env.watchmanSessions.model(sessionID: 24).record?.goal?.targetID == 77 }, "24 on another goal")
+        try await DuoLayoutTests.turn(demo.host, "24's own goal") { demo.labels.contains { $0.contains("Goal 77") } }
+        let follow = GoalFollow(
+            env: env, opened: env.watchmanSessions.model(sessionID: 24), replica: env.workbenchReplica, key: Self.goalKey)
+        XCTAssertEqual(follow.shown.sessionID, 24, "Take back and the sheets are the opened session's")
+        XCTAssertTrue(demo.showsOverview(of: 24), "\(demo.labels)")
     }
 
     /// The umbrella replaced while its overview is open, with Progress over it: the same goal through the new umbrella,

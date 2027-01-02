@@ -27,8 +27,9 @@ type CheckinOwner struct {
 	Since time.Time
 	// Wrote reports whether the session holds an owner's line that the turn's
 	// prompt does not show, read at the moment of the call. An error = not
-	// known now, or not when the prompt was composed; an ownerlines.ErrGone comes with the answer for the conversations
-	// that are left.
+	// known now, or not when the prompt was composed; an ownerlines.ErrNotCovered
+	// = the session was taken back; an ownerlines.ErrGone comes with the answer
+	// for the conversations that are left.
 	Wrote func(ctx context.Context, sessionID int64, since time.Time) (bool, error)
 }
 
@@ -65,6 +66,9 @@ func (o CheckinOwner) allowsOn(ctx context.Context, d *db.DB, tool string, sessi
 		return errOwnerUnread
 	}
 	wrote, err := o.Wrote(ctx, session, o.Since)
+	if errors.Is(err, ownerlines.ErrNotCovered) { // taken back: in checkinSession's words
+		return errNotHanded(session)
+	}
 	if errors.Is(err, ownerlines.ErrGone) && tool == "close_session" {
 		// A transcript that is gone already does not hold the close of a
 		// finished session: the lines that are left decide.
@@ -83,8 +87,10 @@ func (o CheckinOwner) allowsOn(ctx context.Context, d *db.DB, tool string, sessi
 	return nil
 }
 
+// sessionFinished fails for a session being deleted: a check-in may not act on
+// one (closeScope), so nothing is said of it here.
 func sessionFinished(ctx context.Context, d *db.DB, session int64) (finished bool, err error) {
-	err = d.QueryRowContext(ctx, `SELECT finished_at IS NOT NULL FROM terminal_sessions WHERE id = ?`, session).Scan(&finished)
+	err = d.QueryRowContext(ctx, `SELECT finished_at IS NOT NULL FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, session).Scan(&finished)
 	if err != nil {
 		return false, fmt.Errorf("reading whether session #%d finished: %w", session, err)
 	}

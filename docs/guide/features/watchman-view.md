@@ -1,9 +1,9 @@
 # The session's Watchman view
-What you see in place of the terminal while a session with a goal is handed to Watchman: a chat with Watchman, the goal's side panel, and Progress. Handing over is on [Watchman](watchman.md); what it does by itself is on [Watchman finishes the target](watchman-finish.md).
+What you see in place of the terminal of a goal's main session while Watchman has it: a chat with Watchman, the goal's side panel, and Progress. Handing over: [Watchman](watchman.md).
 
 ## Why use it
 <!-- learn: none -->
-Instead of a terminal you are not meant to type in, the view shows what the goal needs: what is met, what Watchman decided, how the tasks move, and a place to talk to it.
+The view shows what the goal needs: what is met, what Watchman decided, how the tasks move, and a place to talk to it.
 
 ## How it works
 <!-- learn: none -->
@@ -49,7 +49,7 @@ level: power
 kind: feature
 since: 0.37.2
 -->
-A session's sub-sessions in the same workbench go to Watchman with it, theirs too: it answers their questions, reviews and permission prompts by the same rules. It does not merge, start or restart them, unless you hand one over itself or its target is handed over. They come back only with the parent. A finished parent is taken back on the Mac, in its **Watchman** button's menu, or on its target's panel.
+A session's sub-sessions in the same workbench go to Watchman with it, theirs too: it answers their questions, reviews and permission prompts by the same rules. It does not merge, start or restart them, unless you hand one over itself or its target is handed over. You can [open one and write in it](watchman-sub-sessions.md). They come back only with the parent. Take a finished parent back on the Mac, in its **Watchman** menu or on its target's panel.
 
 ### Decisions in the chat
 <!-- learn
@@ -105,7 +105,7 @@ A long tool call, such as a test run, counts as work. When one call runs for 2 h
 When every criterion is met, Watchman stops, gives the session back and posts a report in the chat: the criteria, the tasks merged, its decisions, and what is left for you (such as merging the umbrella into main). **Finish session** cleans the session up, **New goal…** hands it over again, **Progress ›** shows the way there. The strip reads "Goal reached". The view and its report stay after a restart.
 
 ### On the iPhone
-A session handed over with a goal opens a Watchman chat on the phone, and Watchman can be started there too: see [iPhone: Watchman](iphone-watchman.md).
+A goal's main session has a Watchman chat on the phone, and Watchman can be started there too: see [iPhone: Watchman](iphone-watchman.md).
 
 ## Using it
 <!-- learn: none -->
@@ -121,7 +121,8 @@ A session handed over with a goal opens a Watchman chat on the phone, and Watchm
 - "Attached files expired — attach them again": a file you attached was removed before you sent it (files left unsent for a week are cleared); your text is still in the field.
 - "images need a provider that reads them" (or "PDFs need …") under your message: the AI provider in use cannot read that file; remove the file, or switch the provider in Settings.
 - "A Watchman decision no longer shown here" on the phone: your tower refused a judgement after its decision left the chat, or after **Take back**; it stays over the session until **Dismiss**.
-- A session handed over without a goal keeps the plain look: what it was handed over through, and its links.
+- No view here: another session of the goal has it; click **With Watchman**.
+- A session handed over without a goal has no Watchman view: it keeps its terminal and Workchat.
 
 ## Related
 <!-- learn: none -->
