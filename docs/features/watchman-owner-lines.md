@@ -128,6 +128,7 @@ What is not noticed:
 - A pull request whose branch has another name than the local one: for the agent's own merge only the session that runs it, its sub-sessions and its restarts are looked at. Approvals of the local branch are not found either, so a line they have read still stops the merge, until his **Allow once**.
 - Watchman's pass for a pull request whose branch is not recorded in it: the same sessions only. GitHub names the branch whenever a pass is given, so this is not expected.
 - A line written during the last look before the agent's own merge, about 1.5 s.
+- A line written after the owner's own approval whose turn the agent's state hook did not report: it is seen at the next save, up to a minute later. A merge in that minute goes on.
 - An answer that was already being decided at a Take back is still given (WATCHMAN-04), and a line written after the Take back does not hold it.
 - A restart from the chat made before the update that brings this is not followed.
 - Starting the next task and closing one follow the board, not the lines.
