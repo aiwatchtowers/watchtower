@@ -132,15 +132,28 @@ private struct TabSheetHost: ViewModifier {
             .onChange(of: cardGone, initial: true) { _, gone in
                 if gone { env.navigation.dismissSheet(in: tab) }
             }
-            // The Automations segment's Run confirmation, here and not on the segment: a fold builds the segment
-            // again, which closed its dialog and cleared the confirmation through the binding (#1538).
-            .confirmationDialog(
-                runConfirmation.map { AutomationRunText.confirmTitle($0.automation.name) } ?? "",
-                isPresented: runConfirmationShown, titleVisibility: .visible, presenting: runConfirmation
-            ) { asked in
-                Button(AutomationRunText.run) { asked.run.submit(asked.automation, sheet: nil) }
-                Button("Cancel", role: .cancel) {}
-            }
+            .background(alignment: .leading) { runConfirmationAnchor }
+    }
+
+    /// The Automations segment's Run confirmation, here and not on the segment: a fold builds the segment again,
+    /// which closed its dialog and cleared the confirmation through the binding (#1538). The system draws the
+    /// dialog as a popover over the view that presents it, so it is presented by a clear view behind the tab, as
+    /// wide as the list column in two columns and as the tab otherwise: the dialog opens over the list it asks
+    /// about, not in the middle of both columns. The view takes another width on a fold and is not built again.
+    @ViewBuilder private var runConfirmationAnchor: some View {
+        if tab == .workbench {
+            Color.clear
+                .frame(width: env.navigation.columnMode == .columns ? PhoneMetrics.listColumn : nil)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .confirmationDialog(
+                    runConfirmation.map { AutomationRunText.confirmTitle($0.automation.name) } ?? "",
+                    isPresented: runConfirmationShown, titleVisibility: .visible, presenting: runConfirmation
+                ) { asked in
+                    Button(AutomationRunText.run) { asked.run.submit(asked.automation, sheet: nil) }
+                    Button("Cancel", role: .cancel) {}
+                }
+        }
     }
 
     /// The Run confirmation up on this tab: the run the navigation names (`confirmingRun`, the Workbench tab's
@@ -151,13 +164,15 @@ private struct TabSheetHost: ViewModifier {
     }
 
     /// Closed by the owner (Cancel, a tap outside, Run), the confirmation goes from its run, which may then present
-    /// the re-route it waited for.
+    /// the re-route it waited for. The close is of the run this body read: one that comes late, after that run was
+    /// dropped and another asked, leaves the other's confirmation alone.
     private var runConfirmationShown: Binding<Bool> {
         let navigation = env.navigation
+        let asking = tab == .workbench ? navigation.confirmingRun : nil
         return Binding(
             get: { runConfirmation != nil },
             set: { shown in
-                guard !shown, tab == .workbench, let run = navigation.confirmingRun else { return }
+                guard !shown, let run = asking, navigation.confirmingRun === run else { return }
                 run.flow.confirming = nil
                 run.closed()
             }

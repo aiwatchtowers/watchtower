@@ -264,7 +264,8 @@ final class AppNavigation {
         case .stack: true
         case .overlay: !listOverlay.contains(.workbench)
         }
-        if covered { automationRuns[route.id]?.flow.confirming = nil }
+        // Written only when one is up: the host watches the run's flow.
+        if covered, let run = automationRuns[route.id], run.flow.confirming != nil { run.flow.confirming = nil }
     }
 
     /// Drops every Automations run, and a start form one of them has open: the hub's session was replaced under the

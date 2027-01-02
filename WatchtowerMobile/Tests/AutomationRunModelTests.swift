@@ -26,12 +26,14 @@ final class AutomationRunModelTests: XCTestCase {
     private static let stampID: Int64 = 81
     private static let noteJSON: [String: Any] = ["key": "note", "label": "Note", "type": "text"]
 
-    /// `asksFirst`: "Stamp" asks before it runs. `holdsStamp` false: the workbench with the recipe deleted.
+    /// `asksFirst`: "Stamp" asks before it runs. `holdsStamp` false: the workbench with that recipe deleted and
+    /// another one left, so it keeps its Automations segment (a workbench without automations shows none).
     private static func forms(inputs: [[String: Any]], asksFirst: Bool = false, holdsStamp: Bool = true) throws -> CloudRecord {
         let stamp: [String: Any] = [
             "id": stampID, "name": "Stamp", "kind": "button", "asks_first": asksFirst, "state": "runnable", "inputs": inputs
         ]
-        let json = DemoSeed.JSON.workbench(formsID, ["name": "Forms", "automations": holdsStamp ? [stamp] : []])
+        let other: [String: Any] = ["id": stampID + 1, "name": "Seal", "kind": "button", "asks_first": false, "state": "runnable"]
+        let json = DemoSeed.JSON.workbench(formsID, ["name": "Forms", "automations": holdsStamp ? [stamp] : [other]])
         return try DemoSeed.record(kind: .workbench, id: formsID, json: json, modifiedAt: Date())
     }
 
@@ -251,30 +253,58 @@ final class AutomationRunModelTests: XCTestCase {
     static func press(_ title: String, in host: HostedStack, line: UInt = #line) throws {
         let alert = try XCTUnwrap(confirmation(in: host), "a confirmation is presented", line: line)
         let action = try XCTUnwrap(alert.actions.first { $0.title == title }, "its \(title) button", line: line)
+        // A missing key would raise in `value(forKey:)` and take the test process down.
+        guard action.responds(to: NSSelectorFromString("handler")) else {
+            return XCTFail("UIAlertAction no longer holds its handler under this key", line: line)
+        }
         typealias Handler = @convention(block) (UIAlertAction) -> Void
         let block = try XCTUnwrap(action.value(forKey: "handler"), "the button's handler", line: line)
         let handler = unsafeBitCast(block as AnyObject, to: Handler.self)
         alert.dismiss(animated: false) { handler(action) }
     }
 
-    /// Turns the run loop for `seconds`, checking `holds` on every turn: for what must not happen later (a second
-    /// run, a dialog that comes back), which no condition can be waited on.
-    static func hold(_ host: HostedStack, for seconds: TimeInterval = 0.5, line: UInt = #line, _ holds: () -> Bool) async {
+    /// The fewest rounds `hold` turns, each of `HostedStack.pump`'s turns: a loaded runner still looks many times.
+    private static let holdRounds = 20
+
+    /// Turns the run loop for `seconds` and at least `holdRounds` rounds, checking `holds` before every turn; fails
+    /// with `message` (read at that moment) and returns false at the first turn it does not. For what must not
+    /// happen later (a second run, a dialog a rebuild closes), which has no condition to wait on.
+    @discardableResult
+    static func hold(
+        _ host: HostedStack,
+        for seconds: TimeInterval = 0.5,
+        _ message: @autoclosure () -> String = "it did not hold",
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ holds: () -> Bool
+    ) async -> Bool {
         let until = Date().addingTimeInterval(seconds)
-        while Date() < until {
-            _ = host.pump { false }
+        var rounds = 0
+        while Date() < until || rounds < holdRounds {
+            if host.pump(until: { !holds() }) {
+                XCTFail(message(), file: file, line: line)
+                return false
+            }
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
             await Task.yield()
-            guard holds() else { return XCTFail("it did not hold", line: line) }
+            rounds += 1
         }
+        return true
     }
 
     /// A tap that asks first presents the confirmation on the tab's host; its Run closes it and sends one run, and
-    /// neither the close nor a fold after it sends another or asks again.
+    /// neither the close nor a fold after it (the whole tab, whose columns the fold builds again) sends another or
+    /// asks again.
     func testTheHostsConfirmationRunSendsOneRun() async throws {
         let root = try await WorkbenchHostedDemo.root(self)
-        let (host, run) = confirmationHost(root)
+        let host = HostedStack(RootTabView(), env: root.env, linking: root.linking, size: DuoLayoutTests.phone)
         defer { host.close() }
+        let navigation = root.env.navigation
+        navigation.tab = .workbench
+        navigation.workbenchSegments[DemoSeed.acmeID] = .automations
+        navigation.workbenchPath = [DuoLayoutTests.acme]
+        try await DuoLayoutTests.turn(host, "the Automations segment shows") { navigation.automationRuns[DemoSeed.acmeID] != nil }
+        let run = try XCTUnwrap(navigation.automationRuns[DemoSeed.acmeID])
         let release = try release(root.env)
         var most = 0
         let sent = { () -> Int in
@@ -283,7 +313,7 @@ final class AutomationRunModelTests: XCTestCase {
         }
 
         run.tap(release)
-        XCTAssertTrue(root.env.navigation.confirmingRun === run, "the host is told which run asks")
+        XCTAssertTrue(navigation.confirmingRun === run, "the host is told which run asks")
         try await DuoLayoutTests.turn(host, "the confirmation on the host") { Self.confirmationShown(release, host) }
         XCTAssertEqual(Self.confirmation(in: host)?.actions.map(\.title), [AutomationRunText.run, "Cancel"])
         await Self.hold(host) { sent() == 0 && Self.confirmationShown(release, host) }
@@ -294,9 +324,41 @@ final class AutomationRunModelTests: XCTestCase {
             sent() == 1 && run.flow.confirming == nil && Self.confirmation(in: host) == nil
         }
         host.resize(to: DuoLayoutTests.inner)
+        try await DuoLayoutTests.turn(host, "two columns") {
+            navigation.columnMode == .columns && DuoLayoutTests.detailStack(host) != nil
+        }
+        XCTAssertTrue(navigation.automationRuns[DemoSeed.acmeID] === run, "the same run after the fold")
         await Self.hold(host) { sent() == 1 && run.flow.confirming == nil && Self.confirmation(in: host) == nil }
         XCTAssertEqual(sent(), 1, "one run, and no second one")
         XCTAssertNil(run.flow.message)
+    }
+
+    /// The dialog's Run on a recipe that gained a start form meanwhile: the dialog closes, then the form opens on
+    /// the same host, saying why, and nothing is sent. The dialog and the sheet are the one host's, so the sheet
+    /// must really present after the dialog's dismissal, not only be set.
+    func testARerouteFromTheHostsConfirmationOpensTheForm() async throws {
+        let (root, publish) = try await WorkbenchHostedDemo.publishing(self, extra: [try Self.forms(inputs: [], asksFirst: true)])
+        let (host, run) = confirmationHost(root, workbench: Self.formsID)
+        defer { host.close() }
+        let stamp = try formStamp(root.env)
+
+        run.tap(stamp)
+        try await DuoLayoutTests.turn(host, "the confirmation on the host") { Self.confirmationShown(stamp, host) }
+        try await publish([try Self.forms(inputs: [Self.noteJSON], asksFirst: true)])
+        try await poll({ (try? self.formStamp(root.env).inputs.count) == 1 }, "the replica holds the form")
+
+        try Self.press(AutomationRunText.run, in: host)
+        try await DuoLayoutTests.turn(host, "the form is presented in the dialog's place") {
+            guard let form = self.shownForm(root.env)?.0, form === run.flow.form else { return false }
+            let presented = DuoFoldStateTests.presented(host)
+            return presented.count == 1 && !(presented[0] is UIAlertController)
+        }
+        XCTAssertEqual(shownForm(root.env)?.0.fields.map(\.key), ["note"])
+        XCTAssertEqual(shownForm(root.env)?.0.notice, StartFormText.changed)
+        XCTAssertNil(run.flow.confirming)
+        XCTAssertNil(run.flow.pendingReroute)
+        await Self.hold(host) { self.sentRuns(root.env) == 0 && DuoFoldStateTests.presented(host).count == 1 }
+        XCTAssertEqual(sentRuns(root.env), 0)
     }
 
     /// Cancel closes the confirmation and sends nothing; the next tap asks again.
@@ -359,7 +421,9 @@ final class AutomationRunModelTests: XCTestCase {
         run.tap(stamp)
         try await DuoLayoutTests.turn(host, "the confirmation on the host") { Self.confirmationShown(stamp, host) }
         try await publish([try Self.forms(inputs: [], holdsStamp: false)])
-        try await poll({ root.env.workbenchReplica.snapshot.workbench(Self.formsID)?.automations?.isEmpty != false }, "the recipe left the replica")
+        let held = { root.env.workbenchReplica.snapshot.workbench(Self.formsID)?.automations ?? [] }
+        try await poll({ !held().contains { $0.id == Self.stampID } }, "the recipe left the replica")
+        XCTAssertEqual(held().count, 1, "the segment stays")
         await Self.hold(host) { self.sentRuns(root.env) == 0 }
         XCTAssertEqual(sentRuns(root.env), 0, "a deletion runs nothing")
 
