@@ -44,7 +44,7 @@ action: nav:projects
 
 ## When it's empty or wrong
 
-- **"(not installed)" next to Codex.** Watchtower cannot find the `codex` command. **Settings → System → Workbench** shows a path field for it when Codex is the default.
+- **"(not installed)" next to Codex.** Watchtower cannot find the `codex` command. **Settings → System → Workbench** shows a path field for it when Codex is the default. If it is also your AI provider or reserve, the field is under **Settings → System → AI**.
 - **"Codex: not set up".** Click **Set up Codex**.
 - **A Codex session shows no state.** The hooks may not be trusted yet. Try **Repair install** (it is available only when something is broken), then start a new session.
 - **A Codex session stays Working after you press Esc.** A Watchtower update added a Codex hook that is not trusted yet. Click **Repair install**, then start a new session.

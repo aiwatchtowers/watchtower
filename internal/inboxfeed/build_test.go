@@ -59,8 +59,8 @@ func TestCardAutomationCarriesInputs(t *testing.T) {
 }
 
 // TestInboxFeedCases runs every case of the shared fixture: Build equals its
-// expect (built_at blank). InboxFeedParityTests runs the Swift builders
-// over the same cases. -update rewrites the expects.
+// expect (built_at blank). Desktop tests draw the same cases
+// (FeedCaseTransport). -update rewrites the expects.
 func TestInboxFeedCases(t *testing.T) {
 	cases := loadCases(t)
 	if *update {

@@ -127,7 +127,7 @@ func (g aohGoogleGrant) Store(ctx context.Context, env oauth.Env) (string, int64
 // aohOAuthHost is the AOH's sign-in host the runner ticks: every provider
 // this build signs in on the AOH, the Quick Connection signer and the ICS
 // adder. Slack, Jira, Linear and Outlook are not wired yet (see
-// docs/features/always-on-hub.md, "Sign-in on the AOH").
+// docs/features/always-on-hub-accounts.md, "Sign-in on the AOH").
 func aohOAuthHost(cfg *config.Config, database *db.DB, hubDir string, zone oauth.Zone) *oauth.Host {
 	return &oauth.Host{
 		Env:       oauth.Env{DB: database, WorkspaceDir: cfg.WorkspaceDir(), HubDir: hubDir},

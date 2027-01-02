@@ -143,7 +143,7 @@ func formatCurrentTime(now time.Time) string {
 
 // turnTimeLine opens every owner turn's text on the wire (never the stored
 // message): a session spawned or resumed days ago otherwise only knows the
-// time in its system prompt, which `--resume` never re-sends (CHAT-04).
+// time its system prompt was written (CHAT-04).
 func turnTimeLine(now time.Time) string {
 	return "[Current time: " + formatCurrentTime(now) + "]\n\n"
 }

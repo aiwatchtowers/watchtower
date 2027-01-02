@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tests for .claude/skills/module-review/run.py (work list, status, validation,
 # coverage). The cases live in module_review_test.py; each builds its own
-# temporary git repository and map, so neither the private module map nor the
+# temporary git repository and map, so neither docs/modules.md nor the
 # network is needed. Needs python3, git and go.
 set -euo pipefail
 

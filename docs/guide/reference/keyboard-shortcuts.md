@@ -262,6 +262,9 @@ On the active card.
 
 ## Also
 
+- **⌥Space**, from anywhere in macOS, opens the automation launcher; **Settings → General** changes the key. See [Automations: start form and key launcher](../features/automations-start-form.md#the-leader-key-and-key-sequences).
+- **⌘P** prints the document or HTML artifact open in the chat's side panel.
+- On a workbench's **Clean Up** page, **⌘A** is **Select All That Can Go** and **Esc** is **Clear**, unless you type in its Search field.
 - In the sessions panel, **Tab** / **⇧Tab** move the keyboard on to the next or previous part of the window.
 
 ## Related

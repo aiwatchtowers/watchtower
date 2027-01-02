@@ -240,7 +240,7 @@ rule above). Residual window: the
 card (`automation_outputs`, `JournalOwner`) ships without the lease while an
 end written after the last lease renewal is voided; the new holder's sweep
 then ends a run row it already has, and a card whose run never shipped is
-skipped as an orphan (see `docs/features/always-on-hub.md`).
+skipped as an orphan (see `docs/features/always-on-hub-effects.md`).
 
 **Why locked:** A run that dies halfway must be safe to rerun; a half-written
 cursor in `state` would silently skip or repeat work.
@@ -479,7 +479,7 @@ cancel interrupts cannot be caught by the script's `catch`. A script stuck in
 a native builtin past `AbandonGrace` (2 s) after an interrupt is abandoned:
 its run ends, and its automation is disabled ("runaway script — check and
 re-enable"). Deep or huge data cannot end the daemon process through the
-builtins the sandbox caps (the Hardening list in `docs/features/automations.md`:
+builtins the sandbox caps ("Hardening" in `docs/features/automations-sandbox.md`:
 nesting deeper than 1000 in `JSON.parse`, `JSON.stringify` and `flat`, a bound
 name past 10 000 characters, and one capped call past 16 Mi characters or
 elements): each throws a
@@ -637,7 +637,7 @@ caller.
 An automation pressed on the Stream Deck goes through the same quick run: after
 the receiver's checks (AGENT-07) the app runs `automations run <id> --json` and
 writes no run itself.
-Built-ins (C2, plan 2026-10-22 Task 7, owner-approved in ask #502):
+Built-ins (C2, owner-approved in ask #502):
 `automations run <id>` on a built-in only queues a `manual` row and asks the
 daemon for a sync (`signalSyncNow`); the daemon's slot executor runs it at the
 built-in's slot (`at_next_sync`). The second exception: `briefing generate`

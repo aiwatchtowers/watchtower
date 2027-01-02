@@ -74,7 +74,7 @@ public extension TowerText {
     static let legacyBriefTitle = "Morning brief · today"
     static func withNews(_ n: Int) -> String { "\(n) with news" }
     static func toJudge(_ n: Int) -> String { "\(n) to judge" }
-    // The Mac's folder list rows (`InboxFolderEntries.row`).
+    // The Mac's folder list rows.
     static func macWaiting(_ n: Int) -> String { "\(n) waiting" }
     /// "updated 6 min ago", "updated just now".
     static func macUpdated(_ at: Date, now: Date) -> String { "updated \(InboxTime.ago(at, now: now))" }

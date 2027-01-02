@@ -8,7 +8,7 @@ After a meeting you want one answer: what is waiting for me? Home puts that besi
 
 ## How it works
 
-Home only reads what the app produced, about every 30 seconds, and the Inbox each minute. Two columns at 3 : 2 share their edges: **Waiting for you** over **Workbench** on the left, **Day** beside both on the right. Below sit **Not set up** across the width, **Learn Watchtower** left, **Watchman** over **Numbers** right, then a line of links. Below 900 points they stack.
+Home only reads what the app produced, about every 30 seconds, and the Inbox each minute. Two columns at 3 : 2: **Waiting for you** over **Workbench** on the left, **Day** beside both on the right. Below sit **Not set up** across the width, **Learn Watchtower** left, **Watchman** over **Numbers** right, then a line of links. Below 900 points they stack.
 
 ### Switches you choose
 <!-- learn: none -->
@@ -189,4 +189,4 @@ A tab stays empty? See [A tab is empty](../troubleshooting/tab-is-empty.md).
 
 [Workbench](workbench/README.md), [Catch Up](catch-up.md), [Briefings](briefings.md), [Day Plan](day-plan.md), [The menu on the left](menu.md).
 
-For developers: [docs/features/first-run.md](../../features/first-run.md)
+For developers: [docs/features/first-run-home.md](../../features/first-run-home.md)

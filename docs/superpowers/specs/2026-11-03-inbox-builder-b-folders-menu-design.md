@@ -1,6 +1,6 @@
 # Inbox builder B — folders and the Inbox menu (design)
 
-**Umbrella:** [2026-11-02-inbox-builder-design.md](2026-11-02-inbox-builder-design.md) (board #1400). **Sibling:** sub-project A, blocks and the Look step (`2026-11-03-inbox-builder-a-blocks-look-design.md`), specced in parallel — see **Contract with sub-project A**. **Plan:** [2026-11-03-inbox-builder-b-folders-menu.md](../plans/2026-11-03-inbox-builder-b-folders-menu.md).
+**Umbrella:** [2026-11-02-inbox-builder-design.md](2026-11-02-inbox-builder-design.md) (board #1400). **Sibling:** sub-project A, blocks and the Look step (`2026-11-03-inbox-builder-a-blocks-look-design.md`), specced in parallel — see **Contract with sub-project A**. **Plan:** `2026-11-03-inbox-builder-b-folders-menu.md` (in git history).
 
 **Mockups** (HTML, sample data only; the native DesignShotCatalog shots are the plan's Task 1 and replace them as the reference once the owner has looked at them):
 

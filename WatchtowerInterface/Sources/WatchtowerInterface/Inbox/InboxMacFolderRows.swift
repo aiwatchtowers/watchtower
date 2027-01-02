@@ -1,7 +1,7 @@
 import Foundation
 
 /// One row of a Mac folder list (the Desktop's `InboxFolderListRow`): the
-/// texts the Mac draws today, ported exactly from `InboxFolderEntries.row`.
+/// texts the Mac draws.
 /// A Thread briefs card becomes one `result` row per brief, as the Mac
 /// lists them.
 public struct InboxMacFolderRow: Equatable, Sendable {

@@ -1,7 +1,7 @@
 import Foundation
 import WatchtowerChatText
 
-/// What "Hand to Claude Code" (⌥⌘↩, spec 2026-10-02 §9.5) types into a
+/// What "Hand to Session" (⌥⌘↩, spec 2026-10-02 §9.5) types into a
 /// workbench session or starts a new one with: the fixed first line, where
 /// the question was asked, each owner question with its completed answer,
 /// and the `path:line` references the answers cite. Built from the stored

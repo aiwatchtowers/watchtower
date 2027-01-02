@@ -615,7 +615,7 @@ func readBriefs(ctx context.Context, tx *sql.Tx, now time.Time) ([]db.AgentActio
 }
 
 // legacyCards are the root's legacy entries, each stamped with its own
-// time (InboxFolderEntries.legacy): the Morning brief's root card with its
+// time: the Morning brief's root card with its
 // History (today's, today's placeholder, or the newest day while unread)
 // and the day the client has open, Track my threads while a
 // track exists (stopped ones included), Idea finder while an idea exists
@@ -685,7 +685,7 @@ func legacyCard(id string, folder int64, title, source, preview string, at time.
 		Actions: []api.CardAction{}, RefFacts: []api.RefFacts{}, Legacy: &section}
 }
 
-// dayCard is a Morning brief day (InboxFolderEntries.row's legacyDay):
+// dayCard is a Morning brief day:
 // "Morning brief", "today" on today's, "Your day · Wed 22 Oct"; its plan
 // items and attention list; history is its History page (the root card's
 // only) and more whether an older page exists; its DayTitle is briefDay's
@@ -922,7 +922,7 @@ func messagesCard(l legacy, folder int64, st refState) api.Card {
 }
 
 // threadBriefCard is one brief the `:brief:` reaction made in the last 24
-// hours (InboxFolderEntries.row's brief): titled by its reason ("Thread
+// hours: titled by its reason ("Thread
 // brief" without one), a result — never unread, never counted — at its
 // applied time, with the brief as its one legacy item.
 func threadBriefCard(b db.AgentAction, folder int64) api.Card {

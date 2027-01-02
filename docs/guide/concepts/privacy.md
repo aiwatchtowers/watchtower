@@ -146,7 +146,7 @@ With **Ollama / Local** as the provider and a server on your own machine, the te
 
 Slack is read-only. The assistant sends or edits something only after you approve it, unless you gave a confirmed automation an automatic grant for that action. A Quick Connection (an outside tool server you add) receives what the assistant sends it when you use it in chat, and what a confirmed automation sends it through `mcp()` on its schedule.
 
-Other network traffic: calls to each source's own service (Watchtower never opens a link found in your messages or pages), a version check against GitHub every 6 hours, a read of your Claude plan limits from Anthropic using Claude Code's sign-in, and a read of your Codex limits through the Codex tool's own sign-in.
+Other network traffic: calls to each source's own service (Watchtower never opens a link found in your messages or pages), a version check against GitHub every 6 hours, and a read of your Claude, Codex and Antigravity plan limits through each tool and its own sign-in.
 
 ## Keep raw text on this Mac
 <!-- learn: none -->

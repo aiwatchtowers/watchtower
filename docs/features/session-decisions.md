@@ -1,115 +1,96 @@
 # Session decisions journal
 
-Board #2640; spec `docs/superpowers/specs/2026-12-04-session-decisions-design.md` (owner approved in ask #2123). A workbench session reports the calls it makes on the owner's behalf with the `record_decision` tool. The journal is agent-reported, not exhaustive: a decision appears only if the agent calls the tool, and `finish_session` only nudges when a session recorded none. The owner reads those calls live and at the session's end, filters them by who decided, and opens a **Discuss** chat on any one of them. Contracts: SDEC-01 (who decided is derived by Go) and SDEC-02 (append-only) in `docs/inventory/workbench.md`.
+A workbench session reports the calls it makes on the owner's behalf with the `record_decision` tool. The owner reads them live and at the session's end, filters them by who decided, and can open a **Discuss** chat on any one. The journal is what agents report, not a complete log.
+
+- User view: [session report](../guide/features/workbench/session-report.md). Specs: [session decisions](../superpowers/specs/2026-12-04-session-decisions-design.md); the Watchman chat's writer: [Watchman the manager](../superpowers/specs/2026-12-29-watchman-manager-design.md) §5.7.
+- Contracts: **SDEC-01** (who decided is derived by Go) and **SDEC-02** (append-only) in [workbench](../inventory/workbench.md).
 
 ## Data
 
-Migration `00219_session_decisions.sql`, table `session_decisions` (mirrored in `schema.sql`, `TestAllTablesExist`, the schema golden and `TestDesktopTestSchema`):
+Table `session_decisions`, Go side `internal/db/session_decisions.go`.
 
-- `workbench_id` → `projects` ON DELETE CASCADE; `session_id`, `target_id`, `ask_id` ON DELETE SET NULL (the journal outlives the session, the target and the ask; a row whose session is gone reads "session removed").
-- `decided_by` CHECK IN (`owner`, `watchman`, `agent`); `decision` (1-200 runes, one line), `why` and `if_wrong` (at most 300 each), `owner_quote` (at most 300), `created_at`.
-- UNIQUE `(session_id, decision)`; indexes `(workbench_id, created_at DESC)` and `(session_id, created_at)`.
-- The folder merge re-keys `workbench_id` (a plain `opMove` entry of `mergeTables`); it never drops or dedupes.
+- `workbench_id` cascades. `session_id`, `target_id` and `ask_id` become NULL when their row goes, so the journal outlives them; the Desktop then shows "session removed".
+- `decided_by` is `owner`, `watchman` or `agent`. `decision` has 1 to 200 runes on one line; `why`, `if_wrong` and `owner_quote` at most 300 each.
+- UNIQUE `(session_id, decision)`.
+- There is no update and no delete. The folder merge only re-keys `workbench_id`.
 
-Go side: `internal/db/session_decisions.go` (`InsertSessionDecision`, `FindSessionDecision`, `GetSessionDecision`, `CountSessionDecisions`, `RecordOwnerChatDecision`). There is no update and no delete (SDEC-02); rows leave only with their workbench (cascade), and a deleted session keeps its decisions.
+## Writer 1: `record_decision`
 
-## The writer: `record_decision`
+`internal/tools/workbench_decisions.go`, on the `project` surface, applied at once with one `agent_actions` row.
 
-`internal/tools/workbench_decisions.go`. Surface `project`, `AccessWrite`, applied at once, one `agent_actions` row like every write tool. Arguments: `decision`, `why`, `if_wrong`, `ask_id`, `owner_quote`, `target_id`, `reason`. There is no `decided_by`: a call naming it is refused.
+- The call must come from a session of this workbench. Naming `decided_by` is refused.
+- Texts are trimmed and whitespace runs become one space. A text over its cap is refused, never cut.
+- The target is `target_id` (checked against the workbench), else the session's bound target, else none.
+- **Who decided** is derived once, at write:
+  - `ask_id`: the ask must be filed by this session and answered. Open, withdrawn and dismissed asks are refused. It gives `watchman` when the twin wrote the answer (`db.WatchmanWroteAskAnswer`), else `owner`.
+  - `owner_quote`: found in the owner's messages (below) gives `owner`; not found is refused.
+  - Neither gives `agent`; both together are refused.
+- **A repeat** of the same `(session, decision)` writes nothing and returns the stored row with `duplicate: true`. Its evidence is not checked again, because a transcript may be gone by then.
 
-- **Session.** The call must come from a session of this workbench ("record_decision works only inside a workbench session").
-- **Texts.** Trimmed, whitespace runs (newlines too) collapsed to one space; an over-cap text is refused with its cap, never truncated.
-- **Target.** `target_id` if given (checked against the workbench), else the session's bound target, which may be none.
-- **Who decided** (derived once at write, SDEC-01):
-  - `ask_id`: the ask must be of this workbench (not an automation's) and filed by this very session, and answered. An open ask is refused ("record it after the answer"); so are a withdrawn one and a dismissed one (it settled nothing). `db.WatchmanWroteAskAnswer` true, meaning the twin wrote the answer (a question answered, a review approved or sent back, a park or hand-back text), gives `watchman`; any other answer gives `owner`.
-  - `owner_quote`: verified against the owner's messages, see below. Found gives `owner`.
-  - Neither gives `agent`. Both together are refused (one source per decision).
-- **Duplicate.** A second `(session, decision)` writes nothing and returns the stored row with `duplicate: true` and the stored `decided_by`, without checking its evidence again (a transcript may be gone by then). A retry racing its first attempt hits the UNIQUE key the same way.
-- **Result.** `{id, decided_by, duplicate}`.
+### How a quote is matched
 
-### The owner quote
+`sessionOwnerTurns` (`cmd/workbench_session_feed.go`) reads every transcript that the tab had, Claude and Codex, so a resume or `/clear` loses nothing. `internal/sessionfeed/owner_quote.go` matches. SDEC-01 holds the exact rules; the ones to keep in mind:
 
-`cmd/workbench_session_feed.go` (`sessionOwnerTurns`, `launchTurnDropped`) reads every transcript the tab had (the ids in `terminal_session_agent_sessions`, so a resume or `/clear` loses nothing; Claude and Codex alike) and `internal/sessionfeed/owner_quote.go` matches. Rules:
+- **A false refusal is accepted, a false `owner` is not.** When you change a rule, keep that side.
+- Only the owner's entries count, never a subagent's transcript. A record that holds a Watchtower or agent line **anywhere** is no evidence (`typedByOthers` over the `watchtowerMarkers` table), because a delivered line is pasted beside the owner's draft with no line break. The one exception is a record that opens with a Watchman journal correction: the text after its last `My correction: ` counts.
+- A record with any harness block (`<system-reminder`, `<task-notification`, `<teammate-message`) is no evidence (`Entry.harnessContent`). The check reads the raw text before any strip: a quoted body can close a block early and open it again, so no strip can tell the two apart.
+- A quote is a run of whole words of one turn: at least 3 words, or the whole turn. Case is folded. Punctuation is trimmed only from tokens with a letter or digit, so `retries > 3` never matches `retries < 3`.
+- **Launch prompts never count:** the first owner turn of every conversation and any turn equal to one by any of three letters-and-digits fingerprints (`launchKeys`).
+- When the quote is not found, the refusal names a missing transcript.
 
-- Only owner entries count, never agent, Watchtower, brief, peer, event or ask-answer lines, and never a subagent transcript. The lines Watchtower types into a session parse as Watchtower entries by their fixed prefix (`Review round #`, `Spec review of ask #`, `Owner's thread on spec review ask #`, `From a Watchtower code question:`, `Watchman: `, `[Message to `), as do ask answers (`Ask #N answered`) and agent messages (`[Message from`, `[Sub-session`). On this path only (the feed shows them as before), `OwnerTurns` reads each owner entry with its bracketed pastes (`<pasted_content …>`) unwrapped. **A record containing any Watchtower or agent marker anywhere is never owner evidence (false refusals accepted):** a delivered line is pasted at the cursor beside the owner's draft with no line break (PROJ-12), so the check is a substring search over the classifier's own marker table (`watchtowerMarkers`, plus `[Message from #`, `[Sub-session #`, `Ask #N answered `, the brief, notices; `typedByOthers`), a teammate envelope and a `!` command's `<bash-stdout>`/`<bash-stderr>`. The one cut: a record that opens with a Watchman journal correction and holds no other marker keeps only the text after its last `My correction: ` (its question and choice come from an agent's ask); a correction anywhere else drops the record. **A record that carries any harness block (reminder, task notification, teammate message) is never owner evidence; false refusals accepted.** The check runs on the raw record text, before any strip, trim, envelope unwrap or slash-command rewrite, in every dialect (Claude Code, Codex paginated and legacy): any `<system-reminder`, `</system-reminder>`, `<task-notification`, `<teammate-message` or the teammate envelope lead anywhere taints it (`Entry.harnessContent`). No strip can tell the owner's words from a harness block whose quoted body closes it early and reopens it. The feed still shows such a record as before. The launch check below reads the whole text first.
-- A quote matches a run of whole words of one owner turn. It needs at least 3 words, or it must equal that whole turn (a bare "ok" counts only when the message was exactly that).
-- Words are compared with Unicode case folding (`STRASSE` matches `Straße`). Prose punctuation (opening quotes and brackets, closing marks) is trimmed only from tokens that hold a letter or digit. A token with none (`<`, `>`, `=`, `*?`, `Ⓐ`) is kept verbatim, case included, must match and is no word toward the 3, so `retries > 3` never matches `retries < 3`. A token made only of Unicode dashes (category Pd) or an ellipsis is dropped as prose.
-- **Launch prompts never count.** The first owner turn of every conversation, and any turn with the same letters-and-digits fingerprint as one is dropped (three fingerprints, any matching: other runes removed inside words, so `Don't` is `Dont`; turned into spaces, so `A->B` is `A -> B`; or all letters and digits run together, so a replay drifted both ways still matches; words case-folded), whoever wrote it (start sheet, work-on prompt, a parent's sub-session brief, Watchman's next start). Accepted cost: the owner's first message after `/clear`, and any message equal to a launch prompt, cannot be quoted. That is a refusal, never a forged owner.
-- A missing transcript is named in the refusal when the quote is not found elsewhere; a quote found wins over a missing file.
+**What `owner` means here:** the cited evidence came from the owner. It does not prove that he approved this exact text, and an agent with a shell can write a user line into its own transcript. So it is not a security boundary. The row shows its source (the ask link or the quote) for the owner to judge.
 
-**What `owner` means from `record_decision`.** Only that the cited evidence came from the owner: an answered ask of this session, or owner words found in this tab's transcripts. It does not prove the owner approved this exact decision text; a row can cite real owner words about a different choice. The row shows the source so the owner can judge.
+## Writer 2: the Watchman chat
 
-**Residual.** An agent with a shell can write a user line into its own transcript. The `owner` label is therefore evidence against an agent without a shell, not a security boundary. The row shows its source (the ask link or the quote in quotes), so the owner sees what a claim rests on.
+`watchman_decision_record` (`internal/watchmangoal/actions.go`) records a decision that the owner states in a goal's chat. `RecordOwnerChatDecision` writes a row with no session, the goal's target, `decided_by = 'owner'` and the fixed `why` `OwnerChatDecisionWhy`. That `why` marks the row (`OwnerChatDecisionSQL`), because a row of a deleted session has no session either.
 
-## The second writer: the Watchman chat
+- **The owner's words: the whole message or nothing** (`ownerQuote` in `owner_words.go`). The quote is stored only when it equals the owner's whole message that opened this turn and that message has at most 300 runes. Equal is exact after trimming the ends and reading CRLF as LF. What is stored is the store's text, not the model's copy.
+- **Anything else** (a part, a longer message, a paraphrase, an earlier message) records the decision with an empty `owner_quote`. Nothing is cut out of a message, so no rule has to find a negation or a quotation beside the quote. Only an empty `owner_quote` argument is refused.
+- **A card's reply** starts with "Answers:", which is the app's text, so it is never stored whole. Go takes the card's questions off in order, exactly as `ChatQuestionAnswer.format` writes them.
+  - A quote equal to one whole answer is stored: exactly one option's label, or the text after the app's "Other: " when no label of that question holds "Other: ".
+  - Several picked options, options beside typed text, words added to the reply, a question left out, or a line break in a label or question store nothing.
+- **A message with the app's text** (a line of Watchtower's or another agent, a `<pasted_content …>` mark, a skill line, a `REFERENCED:` line, commented passages) stores nothing. A plain-text paste is not detected and counts as the owner's.
+- **Whose turn:** any turn that the owner's message opened, from the phone too. A check-in is refused twice: the tool is in neither list of its writes, and the turn's origin is checked. The owner's rerun of a check-in, a message with files only, and a chat built on Live Slack answers (LIVE-01) are refused. The check runs at the call and again on Approve.
+- The action's card shows the decision only, never the model's quote, which nothing has checked yet.
+- **The same decision** is compared per goal, without case and spacing. The first row's id comes back with `already_recorded: true`, and that row keeps the quote it was written with. The read and the insert are one write transaction, because the UNIQUE key does not cover a row without a session.
+- The goal's progress counts these rows and shows today's as "You: …"; the chat's data block carries the newest 50 as `owner_decisions`.
 
-`watchman_decision_record` (`internal/watchmangoal/actions.go`, spec `2026-12-29-watchman-manager-design.md` §5.7) records a decision the owner states in a goal's Watchman chat. Arguments: `decision` (200 runes), `owner_quote` (not empty), `reason`. `RecordOwnerChatDecision` writes the row: no session, the goal's target, `decided_by = 'owner'`, `why` = `OwnerChatDecisionWhy`. That fixed `why` marks the row, because a row of a deleted session has no session either (`OwnerChatDecisionSQL`).
+## Around it
 
-- **The owner's words: the whole message or nothing** (`ownerQuote`, `owner_words.go`; the owner's ruling of 2026-12-30). `owner_quote` is stored only when the model's quote is equal to the owner's whole message that opened this turn and that message, as it is stored, has at most 300 runes. Equal means exact after the outer whitespace is trimmed on both sides and CRLF is read as LF: no case folding, no whitespace collapsing inside, no other normalisation. What is stored is the message as the store holds it (trimmed), not the model's copy: quotation marks, a list's lead, a "not" and line breaks all stay.
-- **Anything else stores no quote, and the decision is still recorded.** A part of a longer message, a message over 300 runes, a paraphrase, an earlier message: the row is written with an empty `owner_quote`. Nothing is cut out of a message, so nothing has to tell a quotation, a list or a negation beside the quote. Only an empty `owner_quote` argument is refused.
-- **A card's answer.** A message that starts with "Answers:" is the app's text around the owner's answers, so it is never stored whole. Go reads the card from the reply this message answers and takes its questions off in order, exactly as `ChatQuestionAnswer.format` writes them; the reply must be those lines and nothing else, every question answered. The owner may edit the reply, and words added after an answer or between the answers would be lost from what is stored, so such a reply stores nothing; a line break or an arrow inside the agent's question makes no answer either. The app has already turned the line breaks of typed "Other:" text into spaces, so a typed answer is one line. A quote equal to one whole answer is stored: an answer that is exactly one option's label (whatever the label holds, quotation marks and "Other: " included), or else the text after the app's "Other: " when no label of that question holds "Other: ", at most 300 runes. No part of a label and no label inside other text. Several picked options, or options beside typed text, are joined by the app and store nothing. Without a card, or when a label of the card has a line break, nothing is stored.
-- **A message with the app's text stores nothing.** A message that holds a line of Watchtower's or of another agent (`sessionfeed.TypedByOthers`), a `<pasted_content …>` mark, a skill line, a `REFERENCED:` line or the lines the app writes around commented passages is not the owner's words as a whole.
-- **A paste is not detected.** The chat's composer sends a paste as plain text, so a message that is one paste counts as the owner's text. The tool's description tells the model not to record what looks pasted.
-- **Whose turn.** Any turn of the owner's, a fresh phone turn without a grant included. A check-in is refused twice: the tool is in neither list of a check-in's writes, and the turn's origin is checked. The owner's rerun of a check-in has no message of the owner's and is refused as no turn of the owner's; so is a message with no text (files alone), which states no decision. The action's card shows the decision only, never the model's `owner_quote` argument: nothing has checked it when the card is drawn (`inboxfeed.watchmanLines`, `ActionSummaryLines`). The check runs at the call and again on Approve.
-- **Live Slack.** A chat marked as built on Live Slack answers records no decision, because the text is the model's wording (LIVE-01).
-- **Same decision.** Compared per goal, without case and with whitespace runs as one space; the first row's id comes back with `already_recorded: true`, and the row keeps the `owner_quote` it was written with, empty or not. The read and the insert are one write transaction, because the UNIQUE key does not cover a row without a session: of two calls at once the second finds the first one's row.
-- **Failure.** Nothing is shown as recorded: the call's row is `failed` with "the decision was not recorded", and no count moves.
-- **Where it shows.** The goal's progress counts it (`Progress.Decisions`) and shows today's as "You: …"; the chat's data block carries the newest 50 as `owner_decisions`, so the model does not record one again.
-
-## `finish_session`
-
-`reportDecisions` in `internal/tools/workbench_finish.go` adds `decisions: {total, owner, watchman, agent}` for the session. With `total = 0` it adds `decisions_hint` ("No decisions recorded in this session — if you chose anything for the owner, record it with record_decision."). The finish is never blocked; a failed count only drops the keys (logged to stderr).
-
-## The skill
-
-Pack v25: `watchtower-workbench/SKILL.md` has a short **Decisions** rule (record at once, one line; after an answered ask pass `ask_id`; for a terminal agreement pass `owner_quote`; not for routine steps), and `watchtower-flow` says an SDD ledger decision is also recorded this way.
+- `finish_session` adds `decisions: {total, owner, watchman, agent}` (`reportDecisions`), and `decisions_hint` when there are none. It never blocks the finish; a failed count only drops the keys.
+- The `watchtower-workbench` and `watchtower-flow` skills tell the agent when to record.
 
 ## Desktop
 
-`WatchtowerDesktop/Sources/Views/Workbench/Decisions/`: one list, `SessionDecisionsList`, fed by `SessionDecisionsViewModel` (a GRDB observation plus a 5 s reread for writes from other processes), newest first. A row: who chip (**You** / **Watchman** / **Agent**), the decision, a "why:" and an "if wrong:" line, the time, the source, the session (workbench scope) and the target chip, and **Discuss**. Chips: **All**, **With you**, **Watchman**, **Agent itself**, with counts; the workbench scope adds a session picker. Sessions being deleted (PROJ-17) read as "session removed".
-
-Where it shows:
-
-- The Session tab (`WorkbenchSessionReportView`): the line "Decisions: N — agent M" above **On you**, scrolling to the session's section.
-- The target panel (`WorkbenchTargetPanel`): that target's decisions. A group target shows only its own, not its children's.
-- The workbench page: a **Decisions** button on the sessions panel opens `SessionDecisionsScreen`, a page screen like Clean Up and Agent Settings (`WorkbenchCoveredWorkspace`).
-
-**Presence.** While a page screen (Clean Up, Agent Settings, Decisions) covers the workspace, `ownerPresenceScreen()` reports `.other`, so a question from a session goes out as an ask, not as chat text. Recorded in the PROJ-13 inventory changelog.
+- `SessionDecisionsList` with `SessionDecisionsViewModel` (a GRDB observation plus a 5 s reread, for writes from other processes), newest first. Code in `WatchtowerDesktop/Sources/Views/Workbench/Decisions/`.
+- It shows in the Session tab, in the target panel (a group shows only its own decisions, not its children's), and on the workbench's page `SessionDecisionsScreen`.
+- **Presence:** while a page screen covers the workspace, `ownerPresenceScreen()` reports `.other`, so a session's question goes out as an ask, not as chat text (PROJ-13).
 
 ## Discuss
 
-Modelled on the "Not clear?" chat (`ask-explain-chat.md`). `context_type = 'session_decision_discuss'` (`db.SessionDecisionDiscussContextType`), `context_id = "<workbench>:<decision>"`, found or created by `chat.new` `reuse: true`; purpose `decision.discuss` ("Decision discussions", Workbench group); `SessionDecisionDiscussSurface` with `.draftOnly`, strong tier. The assistant reads the decision's session folder (else the workbench's first live folder) when the provider reads folders. The system prompt carries the decision, why, if wrong, who decided, the ask's question and answer, and the target as fenced data; a hidden first turn explains it in plain words. `SessionDecisionDiscussCenter` keeps each decision's chat key and open errors app-wide, so leaving the list never stops a reply. The chat replaces the list in place (Back returns).
+- Built like the "Not clear?" chat ([ask-explain-chat.md](ask-explain-chat.md)): `context_type = 'session_decision_discuss'`, `context_id = "<workbench>:<decision>"`, purpose `decision.discuss`, surface `SessionDecisionDiscussSurface` with `.draftOnly`, strong tier.
+- It reads the decision's session folder, else the workbench's first live folder, when the provider reads folders. The decision, the ask and the target go into the prompt as fenced data.
+- `SessionDecisionDiscussCenter` keeps the chats app-wide, so leaving the list never stops a reply.
+- Deleting the workbench removes the chats and their queued drafts (`deleteWorkbenchSessionDecisionDiscussChats`, exact `<id>:` prefix); the folder merge re-keys them.
+- The chat stays out of chat history, chat artifacts, chat knowledge and memory. Session decisions never enter the `ideas` registry, knowledge or search.
 
-Deletion and merge: `deleteWorkbenchSessionDecisionDiscussChats` removes the chats and their queued drafts with the workbench (exact `<id>:` prefix); the merge re-keys them. The chat is kept out of chat history, chat artifacts, chat knowledge, memory and `savesKnowledge`. Session decisions never enter the `ideas` registry, knowledge or search.
+## Failures
 
-## Failure modes
+- **Host dies mid-call:** one insert, so the row exists or not. A retry is safe through the UNIQUE key.
+- **Merge against insert:** an insert after the merge finds the source workbench gone; the tool errors and the agent retries in the merged workbench.
+- **Unreadable transcript:** a call with `owner_quote` is refused with the reason. The agent records without it or with the ask.
+- **The Watchman tool fails:** its action row is `failed`, nothing is shown as recorded and no count moves.
 
-- Host dies mid-call: one autocommit INSERT, so the row exists or not; a retry is safe through the UNIQUE key.
-- Merge vs insert: both are write transactions; an insert after the merge finds the source workbench gone, the tool errors and the agent retries in the merged workbench.
-- A deleted session, ask or target only nulls its link; `decided_by` keeps the truth.
-- Unreadable transcript at write: a call with `owner_quote` is refused with the reason; the agent records without it or with the ask.
+## Limits
+
+- The owner's first message after `/clear`, and any message equal to a launch prompt, cannot be quoted. Slash-command turns count as owner turns.
+- An answer that only parks an ask reads as `watchman`. So does an owner's answer whose note starts with Watchman's park text.
+- A replay of a deleted conversation's launch prompt is not known as a launch: the fingerprints come from the transcripts that still exist.
+- The transcripts are parsed up to 3 times per quoted call.
+- Discuss replies are mined for coach instructions (`ListOwnerChatTurnsSince`).
+- `chat.new` does not check that the decision belongs to the workbench.
+- The Mac's list shows a Watchman chat's decision as one whose session is gone. Mac only; no "reverse" action.
 
 ## Guards
 
-SDEC-01 and SDEC-02 (`docs/inventory/workbench.md`); the tool-registry lists in `cmd/actions_registry_test.go` and `internal/mcp/workbench_test.go`; the pack v25 tests in `internal/devpack`; `TestMergeCoversEveryWorkbenchKeyedTable`; the Discuss exclusion guards listed in `ask-explain-chat.md`; `SwiftDeletingRowsGuardTests` (PROJ-17); the schema golden and `TestDesktopTestSchema`. Mockups: `docs/design/mockups/session-decisions/`.
-
-## Limits (v1)
-
-- Discuss replies are mined for coach instructions, as the owner turns of "Not clear?" chats are (`ListOwnerChatTurnsSince`).
-- `chat.new` does not check that the decision belongs to the workbench, the same as for ask explain chats.
-- The list polls every 5 s while on screen, besides the observation.
-- A group target's panel shows only the group's own decisions.
-- No "reverse" action (sending a verdict back to the session, or making a target), and no phone: Mac only.
-- The owner label is not a security boundary against an agent with a shell (see the residual above).
-- The owner's first message after `/clear` cannot be quoted.
-- Slash-command turns count as owner turns.
-- The transcripts are parsed up to 3 times per quoted call.
-- A park-only answer reads as `watchman`. So does an owner answer to a question ask whose note starts with Watchman's park text (the park check reads `$.note` for every non-review, non-folder ask).
-- An A→B→A launch replay is dropped only while B's transcript exists: once Claude Code deletes it, B's launch prompt replayed into the resumed A is not known as a launch (that needs a launch fingerprint stored apart from the transcripts).
-- The journal is agent-reported: no decision appears unless the agent records it.
-- A Watchman chat's decision in other words is a second row: only case and spacing are ignored.
-- A Watchman chat's decision keeps the owner's words only when the model quotes the owner's whole message, of at most 300 runes, or one whole card answer. A decision the owner states inside a longer message, in a message over 300 runes, or by picking several options of a card is recorded with no owner's words: the "You: …" row shows the model's wording alone. The model's quote must match to the character, so a quote with a changed letter case or a missing full stop keeps nothing.
-- Nothing is cut out of a stored message. A whole message is stored with what it quotes (text in quotation marks, a fence, a `>` block), and a message that is one paste counts as the owner's text: a paste is not detected.
-- A negation needs no rule now: the whole message is stored, "not" included, or nothing is. The "You: …" row still shows the decision in the model's words, and the tool's description says a refusal is no decision to do it.
-- A decision recorded first without the owner's words keeps none: a later call with the same decision and a matching quote returns the first row.
-- The Mac's list shows a Watchman chat's decision as one whose session is gone.
+SDEC-01 and SDEC-02 list their tests. Also `cmd/actions_registry_test.go` and `internal/mcp/workbench_test.go` (the tool lists), `TestMergeCoversEveryWorkbenchKeyedTable`, and `SwiftDeletingRowsGuardTests` (PROJ-17: sessions being deleted read as removed).

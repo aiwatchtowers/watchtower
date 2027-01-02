@@ -1,7 +1,7 @@
 # Secretary Memory Phase 3 — Semantic Tier: Design Spec
 
 > Date: 2026-07-15, revised 2026-07-16 after the work-machine E2E. Branch: `feature/memory-phase3` (stacked on `feature/secretary-memory`, PR #36 draft).
-> Background: `docs/superpowers/specs/2026-07-15-secretary-memory-design.md` (phases 0–2, implemented), `docs/specs/memory-e2e-report.md` (live validation that set this spec's numbers), `docs/specs/memory-design-notes.md` (concept), `docs/inventory/memory.md` (MEM-01..05 + known limitations). Status: **final draft** — E2E numbers folded in; one hard precondition below.
+> Background: `docs/superpowers/specs/2026-07-15-secretary-memory-design.md` (phases 0–2, implemented), `docs/superpowers/specs/memory-e2e-report.md` (live validation that set this spec's numbers), `docs/superpowers/specs/memory-design-notes.md` (concept), `docs/inventory/memory.md` (MEM-01..05 + known limitations). Status: **final draft** — E2E numbers folded in; one hard precondition below.
 
 ## Precondition (E2E blocker)
 

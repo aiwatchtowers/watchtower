@@ -162,7 +162,7 @@ jobs:
               - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,internal/chatengine/testdata/**,internal/hub/slices/sources/testdata/**,internal/inboxfeed/testdata/**,Makefile,scripts/mobile-*,.github/workflows/ci.yml}'
             # The guide's tests also resolve its links to the developer docs.
             guide:
-              - '{docs/guide/**,docs/features/**,docs/mcp-server.md,scripts/tests/test-ci-path-filters.sh}'
+              - '{docs/guide/**,docs/features/**,scripts/tests/test-ci-path-filters.sh}'
             deck:
               - '{streamdeck/**,internal/tower/api/testdata/MacLoadState.json,internal/db/schema.sql,WatchtowerKit/Tests/Fixtures/permissions/allow_block_cases.json,Makefile,.github/workflows/ci.yml}'
 
@@ -216,6 +216,9 @@ jobs:
               - 'WatchtowerMobile/**'
               - 'WatchtowerChat/**'
               - 'WatchtowerChatText/**'
+              # only a tab's name in a Swift test; the path-filter scan cannot
+              # tell it from a read
+              - 'docs/README.md'
               # the phone's selector scan reads every source the phone compiles
               - 'WatchtowerInterface/**'
               - 'Makefile'
@@ -347,6 +350,28 @@ jobs:
       # otherwise: a page's new link must still be in the `guide` filter.
       - name: Path filter guard
         run: bash scripts/tests/test-ci-path-filters.sh
+
+  # Dead links, repo paths and doc citations, the feature index and the
+  # docs/README.md table (internal/docscheck). On every change, with no path
+  # filter: a document breaks when the code it names moves, and code when the
+  # document it cites goes. Nothing in it needs cgo. No Go cache: this fast
+  # job would save a nearly empty one under the key the heavy Go jobs share.
+  docs-check:
+    name: Docs Check
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.9"
+          cache: false
+
+      - name: Docs check
+        run: make docs-check
 
   # The Stream Deck plugin: plain Node, no dependencies to install.
   deck-plugin:
@@ -1178,8 +1203,9 @@ jobs:
     # simulator never finishes booting ("Waiting on System App"). On a pull
     # request only when the gate's mobile filter matches.
     runs-on: macos-26
-    # A cold SPM resolve plus the simulator boot; the suite itself is minutes.
-    timeout-minutes: 45
+    # Less than the Build and Test limits together (25 + 30): a run where
+    # both go to their limit is stopped here. Raised with Build's limit.
+    timeout-minutes: 50
     env:
       # Must exist on the runner image: macos-26's iOS 26.4 runtime (Xcode
       # 26.4.1) lists iPhone 17 Pro (actions/runner-images,
@@ -1195,6 +1221,22 @@ jobs:
         with:
           xcode-version: "26.4.1"
 
+      # The clones and checkouts of the pinned packages, and SQLCipher's
+      # released xcframework, that Build otherwise fetches each time (31-122 s
+      # over 16 runs). Sources only: the build products and module caches
+      # live in DerivedData's other folders and are never cached. One entry per
+      # Package.resolved and no restore-keys, so a changed pin starts from
+      # nothing instead of from another pin's checkouts. "mobile-spm" keeps
+      # the key out of "<os>-spm-", whose entries prune-spm-cache deletes, and
+      # so out of "<os>-spm-v2-", which Swift Test restores. A bad entry is
+      # dropped by raising v1. scripts/tests/test-mobile-ci-single-compile.sh.
+      - name: Restore mobile packages
+        id: mobile-packages
+        uses: actions/cache/restore@v4
+        with:
+          path: WatchtowerMobile/DerivedData/SourcePackages
+          key: ${{ runner.os }}-mobile-spm-v1-${{ hashFiles('WatchtowerMobile/WatchtowerMobile.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
       # One compile for both steps: Build leaves the test products (app,
       # extensions, test bundle) that Test runs without compiling. Signed to run
       # locally with StoreKitTesting.entitlements, which needs no team or
@@ -1202,10 +1244,22 @@ jobs:
       # everything twice (its signing settings differ). Build also starts the
       # simulator; a new device's first boot can outlast the compile (6m52s
       # beside one, 37s idle, measured locally), so Test may begin by waiting
-      # for it, within its own timeout.
+      # for it, within its own timeout. 25 minutes: the hosted machines differ
+      # widely, a Build that passed took 9-17 minutes and one was stopped at 20.
       - name: Build
-        timeout-minutes: 20
+        timeout-minutes: 25
         run: make mobile-build-for-testing SIM="$SIM"
+
+      # Only after a Build that passed, and only when nothing was restored:
+      # an entry never changes, and what Build resolved is what it compiled.
+      # A pull request or a feature branch reads main's entry; it writes its
+      # own, one per branch, only while main has none for its Package.resolved.
+      - name: Save mobile packages
+        if: steps.mobile-packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: WatchtowerMobile/DerivedData/SourcePackages
+          key: ${{ steps.mobile-packages.outputs.cache-primary-key }}
 
       # One stream, the Makefile's default. With 3 clones on this 3-core runner
       # only the first clone ran tests (PR #1397: 1292 of 3836 tests in 25 min,

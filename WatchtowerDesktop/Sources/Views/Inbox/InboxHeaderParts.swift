@@ -1,7 +1,7 @@
 import SwiftUI
 import WatchtowerCore
 
-/// What the "?" card and the root's ⋯ open in the reading pane: the
+/// What the "?" card and the folder menu open in the reading pane: the
 /// reaction cheat sheet, and the two editors the old Learned / Profile
 /// segments held (R7) — Learned Rules (INBOX-05) and Assistant Profile.
 /// Nothing in the Inbox header is a pop-up.

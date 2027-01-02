@@ -25,6 +25,7 @@ internal/chatengine/
 internal/agentloop/
 internal/memory/
 internal/inbox/
+internal/inboxsetup/
 internal/media/
 internal/kb/
 internal/reactioncmd/
@@ -98,7 +99,7 @@ WatchtowerDesktop/Resources/WatchtowerCloudBridge/Info.plist
 ```
 
 Feature notes: `html-artifacts.md`, `unified-chat.md`, `tower-interface.md`,
-`workbench.md`, `go-hub.md`, `developer-surface.md`, `in-app-help.md`.
+`workbench.md` (and its parts `workbench-*.md`), `go-hub.md`, `developer-surface.md`, `in-app-help.md`.
 
 Inventory: CHAT-05, PROJ-12, PROJ-16, PROJ-20, PROJ-21, PROJ-23, DEV-06, AGENT-07.
 

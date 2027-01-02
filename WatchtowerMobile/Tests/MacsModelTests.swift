@@ -225,7 +225,7 @@ final class MacsModelTests: XCTestCase {
         )
     }
 
-    /// A paying phone, and one that never subscribed, is not told its subscription ended (relay-client.md: a charged
+    /// A paying phone, and one that never subscribed, is not told its subscription ended (relay-client-subscription.md: a charged
     /// owner is never told "ended"): a move for a lapse reads the plain name, in the line and in the footnote.
     func testALapseMoveIsToldOnlyToAPhoneWhoseSubscriptionEnded() {
         let (at, now) = morning

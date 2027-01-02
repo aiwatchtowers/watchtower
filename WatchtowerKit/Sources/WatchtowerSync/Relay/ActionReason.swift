@@ -42,7 +42,7 @@ public enum ActionReason: String, Codable, CaseIterable, Sendable {
     /// The Mac or the session's agent cannot do this for the phone (a Codex
     /// session's permission prompt or Interrupt, a recording on a host without
     /// the transcriber); the echo's message says what to do. An older phone
-    /// decodes it to nil and shows that message (plan 2026-11-05 Task G7).
+    /// decodes it to nil and shows that message.
     case notSupported = "not_supported"
     /// A chat turn refused because another turn of the conversation holds the lease (iPhone chat spec §4.5).
     case conversationBusy = "conversation_busy"

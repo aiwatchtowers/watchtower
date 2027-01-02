@@ -176,6 +176,16 @@ type Feed interface {
 	TranscriptDir(e Env) string
 }
 
+// SilentReplier is a harness whose transcript holds a fixed text where the
+// agent ended a turn with nothing to say (a background task woke it up, and
+// its reply was to be empty). The session feed shows no such answer. An
+// empty answer needs no facet: the feed shows none of any harness.
+type SilentReplier interface {
+	// SilentReplies are those texts, each a whole answer without the
+	// whitespace around it; an answer that only contains one is shown.
+	SilentReplies() []string
+}
+
 // LLM is the harness as an LLM transport for the whole app.
 type LLM interface {
 	// ClassifyFailure types a failed call for the fallback and the chat.
