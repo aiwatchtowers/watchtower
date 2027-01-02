@@ -148,7 +148,8 @@ package final class EmbeddedChatEngine {
     /// clear?" chat, ask #1849).
     @ObservationIgnored package var onOwnerStop: ((String) -> Void)?
     /// False: no waiting message may start a turn now, because the surface shows neither the composer nor the queue;
-    /// they come back to the composer instead. Nil: they always may. A press and the feed's Retry never ask.
+    /// they come back to the composer instead. Asked as the message leaves the queue, and again when its turn starts
+    /// after a wait for a slot or a hold. Nil: they always may. A press and the feed's Retry never ask.
     @ObservationIgnored package var sendsWaiting: (() -> Bool)?
     /// Words came back to `draft` (a message that did not go, or Edit on a waiting one): a surface whose field is not
     /// `draft` moves them into its own, in the same step. Not on a quit or a shutdown: the mirror has them then.
@@ -445,7 +446,8 @@ package final class EmbeddedChatEngine {
     /// stored with empty text, as the main chat stores one. `edits`: the owner message the draft replaces (the
     /// composer's edit, `sendDraft` only — a question card's answer is a new message even mid-edit).
     /// `pressed`: false for a turn the app starts by itself (`ownSends`). `appWritten`: the text is the app's, not the
-    /// owner's: it does not come back to the draft if the turn never starts.
+    /// owner's: it does not come back to the draft if the turn never starts. Not for a send that `queues` or takes
+    /// quotes: those paths do not carry it, and the one caller uses neither.
     @discardableResult
     package func send(
         _ text: String,
@@ -1133,10 +1135,21 @@ package final class EmbeddedChatEngine {
             parked = true
             return
         }
+        if refusesNow(request) {
+            cancelQueued()
+            gate.release(request.slot)
+            if !lastTurnFailed { startFollowUps() }
+            return
+        }
         self.pending = nil
         isQueued = false
         queuedText = nil
         begin(request)
+    }
+
+    /// The surface no longer wants a waiting message that left the queue when it did (`sendsWaiting`).
+    private func refusesNow(_ request: TurnRequest) -> Bool {
+        request.waited != nil && !(sendsWaiting?() ?? true)
     }
 
     /// Queues `request` outside the gate until the surface stops holding turns.
@@ -1885,6 +1898,11 @@ package final class EmbeddedChatEngine {
     /// Nothing else does: follow-ups waiting for Retry or the next owner turn keep waiting.
     package func turnsReleased() {
         guard parked, !spec.holdsTurns(), let request = pending else { return }
+        if refusesNow(request) {
+            cancelQueued()
+            if !lastTurnFailed { startFollowUps() }
+            return
+        }
         parked = false
         pending = nil
         isQueued = false

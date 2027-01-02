@@ -20,6 +20,8 @@ final class EmbeddedChatEngineQueueTests: XCTestCase {
     private var outcomes: [String] = []
     /// While true, `postTurn` waits: the reply streamed to its end and the turn is finishing.
     private var holdsPostTurn = false
+    /// While true, the surface holds its turns (`ChatSurfaceSpec.holdsTurns`).
+    private var holdsTurns = false
 
     override func setUpWithError() throws {
         (pool, path) = try TestDatabase.createPool()
@@ -30,6 +32,7 @@ final class EmbeddedChatEngineQueueTests: XCTestCase {
         willSendTexts = []
         outcomes = []
         holdsPostTurn = false
+        holdsTurns = false
     }
 
     override func tearDown() {
@@ -58,6 +61,7 @@ final class EmbeddedChatEngineQueueTests: XCTestCase {
                 willSendTexts.append(text)
                 return allowsSend
             },
+            holdsTurns: { [weak self] in self?.holdsTurns ?? false },
             emptyHint: "", filesNeedText: false, quotes: true, branches: branches)
         let clock = ChatTestClock(now: Date())
         let engine = EmbeddedChatEngine(
@@ -379,6 +383,95 @@ final class EmbeddedChatEngineQueueTests: XCTestCase {
         XCTAssertEqual(engine.waiting, [])
         XCTAssertNil(mirror.restore(for: engine.spec.key))
         XCTAssertNotNil(engine.bannerError)
+    }
+
+    // MARK: - The surface is asked again after a slot wait
+
+    /// The surface changed its mind while the head waited for its slot: nothing goes, and the slot goes on.
+    func testAHeadRefusedAtItsSlotComesBackAndTheNextChatGoes() async {
+        let gate = EmbeddedStreamGate(limit: 1)
+        let engine = await running(gate: gate)
+        var allowed = true
+        var returns = 0
+        engine.sendsWaiting = { allowed }
+        engine.onDraftReturned = { returns += 1 }
+        press("two", in: engine)
+        press("three", in: engine)
+        engine.draft = "typed"
+        let (other, next) = (UUID(), UUID())
+        var nextGoes = false
+        gate.enqueue(other) {}
+        await completeReply(of: engine)
+        XCTAssertTrue(engine.isQueued)
+        gate.enqueue(next) { nextGoes = true }
+
+        allowed = false
+        gate.release(other)
+        XCTAssertFalse(engine.isBusy)
+        XCTAssertEqual(engine.draft, "two\nthree\ntyped")
+        XCTAssertEqual(engine.waiting, [])
+        XCTAssertEqual(returns, 1)
+        XCTAssertTrue(nextGoes)
+        XCTAssertEqual(gate.active, [next])
+        await engine.started()
+        XCTAssertEqual(turns, ["one"])
+    }
+
+    /// The head had taken the follow-ups along: they go without it, as after a refusal at the turn's end.
+    func testFollowUpsOfAHeadRefusedAtItsSlotStillGo() async {
+        let gate = EmbeddedStreamGate(limit: 1)
+        let engine = await running(gate: gate)
+        var allowed = true
+        engine.sendsWaiting = { allowed }
+        press("two", in: engine)
+        engine.sendFollowUp(prompt: "It was approved.")
+        let other = UUID()
+        gate.enqueue(other) {}
+        await completeReply(of: engine)
+        XCTAssertTrue(engine.isQueued)
+
+        allowed = false
+        gate.release(other)
+        await engine.started()
+        XCTAssertEqual(turns, ["one", "It was approved."])
+        XCTAssertEqual(engine.draft, "two")
+        engine.stop()
+        await engine.finished()
+    }
+
+    /// The same for a head that waited out a hold of the surface.
+    func testAHeadRefusedAfterAHoldComesBack() async {
+        let engine = await running()
+        var allowed = true
+        engine.sendsWaiting = { allowed }
+        press("two", in: engine)
+        holdsTurns = true
+        await completeReply(of: engine)
+        XCTAssertTrue(engine.isQueued)
+
+        allowed = false
+        holdsTurns = false
+        engine.turnsReleased()
+        await engine.started()
+        XCTAssertFalse(engine.isBusy)
+        XCTAssertEqual(engine.draft, "two")
+        XCTAssertEqual(turns, ["one"])
+    }
+
+    /// A press never asks, after its slot wait neither.
+    func testAPressedMessageIsNotAskedAtItsSlot() async {
+        let gate = EmbeddedStreamGate(limit: 1)
+        let other = UUID()
+        XCTAssertTrue(gate.tryAcquire(other))
+        let engine = makeEngine(gate: gate)
+        engine.sendsWaiting = { false }
+        press("one", in: engine)
+        XCTAssertTrue(engine.isQueued)
+        gate.release(other)
+        await engine.started()
+        XCTAssertEqual(turns, ["one"])
+        engine.stop()
+        await engine.finished()
     }
 
     func testWillSendRefusalAtTheDrainReturnsTheQueue() async {

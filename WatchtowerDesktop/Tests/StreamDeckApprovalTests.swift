@@ -652,6 +652,17 @@ final class StreamDeckApprovalTests: XCTestCase {
         try await assertApproved(try press(ask, docType: "spec"), "all finished")
     }
 
+    /// The words a closed drawer left in a discussion are kept, and hold no press back: nobody has them on screen.
+    func testADiscussionsKeptWordsDoNotHoldAPressBack() async throws {
+        let ask = try await fileReview("spec", review: Review())
+        do {
+            let closed = try await drawer(ask)
+            closed.setThreadDraft("bs1", Self.words)
+        }
+        XCTAssertEqual(threads.threadDrafts[fixKey("bs1", ask)], Self.words)
+        try await assertApproved(try press(ask, docType: "spec"), "the drawer is closed")
+    }
+
     /// A delivered answer closes the drawer; the words in the composer of another ask are not its to drop.
     func testAnApprovalKeepsAnotherAsksComposerText() async throws {
         let kept = try await fileReview("spec", review: Review())

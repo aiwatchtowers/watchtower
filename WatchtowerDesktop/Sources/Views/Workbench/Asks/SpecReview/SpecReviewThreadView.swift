@@ -148,7 +148,7 @@ struct SpecReviewCardThreadSection: View {
                     )
                     .onAppear { threads.shown(key) }
                     .onDisappear { threads.hidden(key) }
-                } else if content.messageCount > 0 {
+                } else if content.messageCount > 0 || (content.isOrphaned && !threads.draft(key).isEmpty) {
                     SpecReviewThreadFoldedLine(count: content.messageCount) { visibility = .shown }
                 }
             }
@@ -191,14 +191,15 @@ struct SpecReviewPartDiscussHeader<Heading: View>: View {
     }
 }
 
-/// A folded thread: "thread · N", one click opens it.
+/// A folded thread: "thread · N", one click opens it. With no message it
+/// holds only words that were not sent.
 struct SpecReviewThreadFoldedLine: View {
     let count: Int
     let onOpen: () -> Void
 
     var body: some View {
         Button(action: onOpen) {
-            Label("thread · \(count)", systemImage: "bubble.left.and.bubble.right")
+            Label(count == .zero ? "thread · not sent" : "thread · \(count)", systemImage: "bubble.left.and.bubble.right")
                 .font(.caption.monospacedDigit())
         }
         .buttonStyle(.kitQuiet)
@@ -299,21 +300,7 @@ struct SpecReviewThreadView: View {
                 SpecReviewQuote(label: Self.unsentLabel, quote: initialDraft, quoted: false)
             }
             if !content.isOrphaned {
-                ChatComposerField(
-                    text: composerText,
-                    isStreaming: streams,
-                    // While it reads again the owner keeps typing; Send waits.
-                    config: ChatComposerFieldConfig(placeholder: placeholder, autoFocus: autoFocus,
-                                                    sendBlocked: content.isReading,
-                                                    sendWhileStreaming: true, chipsKey: chipsKey),
-                    onSend: send,
-                    // Nothing stops a reply that is being written down.
-                    onStop: content.isFinishing ? nil : onStop,
-                    // A filled field has Send, not Stop: Esc stops then. With nothing to stop it stays the drawer's.
-                    onEscape: streams ? onStop : nil
-                )
-                .macComposerStyle()
-                .disabled(content.loadError != nil)
+                composer(composerText)
                 if refused {
                     Text(Self.refusedLine).font(.caption).foregroundStyle(.secondary)
                 }
@@ -333,6 +320,28 @@ struct SpecReviewThreadView: View {
         // the restored draft already holds every typed word, and replacing
         // the field with it loses none.
         .onChange(of: content.draftRestore) { draft = initialDraft }
+    }
+
+    func composer(_ text: Binding<String>) -> some View {
+        ChatComposerBar(
+            // Esc needs the focus in the field: with text in it, this is the Stop to click.
+            onStop: content.isReplying && !content.isQueued && !content.isFinishing ? onStop : nil,
+            input: ChatComposerField(
+                text: text,
+                isStreaming: streams,
+                // While it reads again the owner keeps typing; Send waits.
+                config: ChatComposerFieldConfig(placeholder: placeholder, autoFocus: autoFocus,
+                                                sendBlocked: content.isReading,
+                                                sendWhileStreaming: true, chipsKey: chipsKey),
+                onSend: send,
+                // Nothing stops a reply that is being written down.
+                onStop: content.isFinishing ? nil : onStop,
+                // A filled field has Send, not Stop: Esc stops then. With nothing to stop it stays the drawer's.
+                onEscape: streams ? onStop : nil
+            )
+        )
+        .macComposerStyle()
+        .disabled(content.loadError != nil)
     }
 
     @ViewBuilder

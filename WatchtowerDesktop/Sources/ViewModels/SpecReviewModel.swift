@@ -106,10 +106,10 @@ final class SpecReviewModel {
     /// The current result's chapters as thread items (`hd:…`, heading), in
     /// order; hashed once when the result's chapters change.
     private(set) var chapterThreads: [(key: String, heading: String)] = []
-    /// The words typed in a thread's composer and not sent, by item key:
-    /// they survive the page that drew the thread (the status page giving
-    /// way to the result). Not observed: the composer holds what it shows.
-    @ObservationIgnored private(set) var threadDrafts: [String: String] = [:]
+    /// Unsent thread words when the screen has no thread center (tests, previews).
+    @ObservationIgnored private var localThreadDrafts: [String: String] = [:]
+    /// The reviews that are over were looked for (`dropEndedDrafts`, once per screen).
+    @ObservationIgnored private var didDropEndedDrafts = false
     /// Numbers each thread reading (`SpecReviewThreadState.preparingID`).
     @ObservationIgnored var preparingCounter = 0
     /// The items whose Fix conclusion is still being drafted — past its
@@ -121,8 +121,32 @@ final class SpecReviewModel {
     /// which holds what it shows — takes it (`SpecReviewThreadContent.draftRestore`).
     private(set) var threadDraftRestores: [String: Int] = [:]
 
+    /// The words in a thread's composer that were not sent, by item key.
+    /// Held by the app's thread center (by thread key) when there is one, so
+    /// they survive the page that drew the thread and the drawer. Screens on
+    /// one thread share its entry: the last change wins, and returned words
+    /// go ahead of it (`takeReturnedWords`).
+    var threadDrafts: [String: String] {
+        guard let threadCenter else { return localThreadDrafts }
+        let prefix = threadContextID("")
+        var out: [String: String] = [:]
+        for (thread, text) in threadCenter.threadDrafts where thread.hasPrefix(prefix) {
+            out[String(thread.dropFirst(prefix.count))] = text
+        }
+        return out
+    }
+
+    private func threadDraft(_ key: String) -> String {
+        (threadCenter.map { $0.threadDrafts[threadContextID(key)] } ?? localThreadDrafts[key]) ?? ""
+    }
+
     func setThreadDraft(_ key: String, _ text: String) {
-        threadDrafts[key] = text.isEmpty ? nil : text
+        let kept = text.isEmpty ? nil : text
+        if let threadCenter {
+            threadCenter.threadDrafts[threadContextID(key)] = kept
+        } else {
+            localThreadDrafts[key] = kept
+        }
         asks.trackDiscussionDrafts(of: self)
     }
     /// What **Add to review** made of a thread's proposed finding, by
@@ -217,7 +241,15 @@ final class SpecReviewModel {
             lastError = "Could not read the spec review: \(error.localizedDescription)"
             return
         }
+        // Words an earlier screen left count as unsent again, now that this
+        // one can show them. A model without the chats (the Stream Deck's)
+        // draws no threads.
+        if chats != nil, !threadDrafts.isEmpty { asks.trackDiscussionDrafts(of: self) }
         await loadThreads()
+        if chats != nil, !didDropEndedDrafts {
+            didDropEndedDrafts = true
+            await threadCenter?.dropEndedDrafts()
+        }
     }
 
     var isReviewerActive: Bool { row?.status == .queued || row?.status == .running }
@@ -836,7 +868,7 @@ extension SpecReviewModel {
             removeWaiting: { [self] key, id in threadEngine(key)?.removeWaiting(id: id) },
             shown: { [self] in threadShown($0) },
             hidden: { [self] in threadHidden($0) },
-            draft: { [self] in threadDrafts[$0] ?? "" },
+            draft: { [self] in threadDraft($0) },
             setDraft: { [self] in setThreadDraft($0, $1) }
         )
     }
@@ -892,17 +924,20 @@ extension SpecReviewModel {
         guard let engine, !engine.draft.isEmpty else { return }
         let returned = engine.draft
         engine.draft = ""
-        let typed = threadDrafts[key] ?? ""
+        let typed = threadDraft(key)
         setThreadDraft(key, typed.isEmpty ? returned : "\(returned)\n\(typed)")
         threadDraftRestores[key, default: 0] += 1
     }
 
     /// A waiting message obeys `sendToThread`'s rules when its turn comes:
-    /// it is not answered against an old result. One that another screen
-    /// left behind goes first, on the context it was written for.
+    /// it is not answered against an old result. Behind a turn of another
+    /// screen it goes on the context it was written for, unless that one was
+    /// read for another result than this screen shows.
     private func maySendWaiting(_ key: String) -> Bool {
         guard let state = threadStates[key] else { return true }
-        if state.waitsForOtherTurn { return true }
+        if state.waitsForOtherTurn {
+            return threadCenter?.isInstalled(thread: threadContextID(key), result: row?.resultFingerprint) ?? true
+        }
         return state.context != nil && !state.isOpening && state.preparing == nil && !isStale(state, key: key) && ownsChat(key)
     }
 
@@ -1298,7 +1333,8 @@ extension SpecReviewModel {
               let conversationID = state.conversationID else { return nil }
         let spec = SpecReviewThreadSurface.spec(context: context, conversationID: conversationID, dbPool: dbPool)
         let chat = chats.engine(for: spec)
-        threadCenter?.noteInstalled(thread: context.contextID, turns: context.turns, chat: chat, in: chats)
+        threadCenter?.noteInstalled(thread: context.contextID, turns: context.turns, result: state.fetchedFor,
+                                    chat: chat, in: chats)
         claimDrawnThread(key)
         guard let threadCenter, !context.isOrphaned() else { return nil }
         // A follow-up turn (an author's answer) never runs on a stale
@@ -1340,14 +1376,15 @@ extension SpecReviewModel {
         }
     }
 
-    /// Reads the threads on dropped items, then the threads' questions and
+    /// Reads the threads on dropped items (with messages or unsent words), then the threads' questions and
     /// message counts for every item on the screen.
     func loadThreads() async {
         let workbenchID = ask.projectID
         let root = rootAskID
+        let drafted = threadDrafts.keys.map(threadContextID)
         do {
             let chain = try await dbPool.read { db in
-                try SpecReviewThreadQueries.chainThreads(db, workbenchID: workbenchID, rootAskID: root)
+                try SpecReviewThreadQueries.chainThreads(db, workbenchID: workbenchID, rootAskID: root, drafted: drafted)
             }
             let current = Set(threadItemKeys).union(orphans.map(\.key))
             let found = chain.filter { !current.contains($0.itemKey) }.map {

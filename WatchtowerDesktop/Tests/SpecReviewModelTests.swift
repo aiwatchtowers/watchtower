@@ -14,7 +14,7 @@ final class SpecReviewModelTests: XCTestCase {
     private var defaults: UserDefaults!
     var runner: FakeCLIRunner!
     var askID: Int64 = 0
-    private var asks: OwnerAsksViewModel!
+    var asks: OwnerAsksViewModel!
     var projectID: Int64 = 0
     /// The AI services' call counts on Observation, for `waitUntil`.
     var aiCounters: [CallCountingAI] = []

@@ -653,6 +653,28 @@ final class ConnectAssistantSessionTests: XCTestCase {
         XCTAssertEqual(engine.draft, "which workspace?")
     }
 
+    /// The message waits for its slot while another window takes the sign-in: its turn would run behind a hidden panel.
+    func testAWaitingMessageGetsNoSlotWhileBusy() async throws {
+        let gate = EmbeddedStreamGate(limit: 1)
+        let session = make(wordsHarness, gate: gate)
+        let turn = await startRun(session)
+        let engine = try queue("which workspace?", on: session)
+        let other = UUID()
+        gate.enqueue(other) {}
+        ai.emit(.text("ok"), .turnComplete("ok"), .done, call: turn)
+        ai.finish(call: turn)
+        let waits = await metWithinTurns { engine.isQueued }
+        XCTAssertTrue(waits)
+
+        try await turnBusy(session)
+        gate.release(other)
+        await engine.started()
+        XCTAssertFalse(engine.isBusy)
+        XCTAssertEqual(engine.draft, "which workspace?")
+        XCTAssertEqual(ai.calls.count, turn + 1)
+        XCTAssertEqual(gate.active, [])
+    }
+
     func testRetryKeepsTheWordsOfTheFailedRun() async throws {
         let session = make(wordsHarness)
         let turn = await startRun(session)

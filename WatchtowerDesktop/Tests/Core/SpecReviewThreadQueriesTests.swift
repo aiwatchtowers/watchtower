@@ -89,6 +89,36 @@ final class SpecReviewThreadQueriesTests: XCTestCase {
         }
     }
 
+    /// A review ends with its last ask: approved or withdrawn. Changes asked for, or an open round, keep it going.
+    func testEndedReviewsReadTheLastAskOfTheChain() throws {
+        try db.write { d in
+            let p = try TestDatabase.insertWorkbench(d)
+            func chain(_ rounds: [(status: String, answer: String)]) throws -> Int64 {
+                var (root, previous): (Int64?, Int64?) = (nil, nil)
+                for round in rounds {
+                    let id = try reviewAsk(d, projectID: p, previous: previous)
+                    try d.execute(sql: "UPDATE owner_asks SET status = ?, answer = ? WHERE id = ?",
+                                  arguments: [round.status, round.answer, id])
+                    root = root ?? id
+                    previous = id
+                }
+                return try XCTUnwrap(root)
+            }
+            let (approved, changes) = (#"{"verdict":"approved"}"#, #"{"verdict":"changes"}"#)
+            let ended = try [
+                chain([("answered", approved)]), chain([("delivered", approved)]), chain([("withdrawn", "")]),
+                chain([("delivered", changes), ("delivered", approved)])
+            ]
+            let going = try [
+                chain([("open", "")]), chain([("answered", changes)]), chain([("delivered", changes), ("open", "")]),
+                chain([("withdrawn", ""), ("open", "")]), chain([("delivered", "{not json")])
+            ]
+            let found = try SpecReviewThreadQueries.endedReviews(d, rootAskIDs: ended + going + [9999])
+            XCTAssertEqual(found, Set(ended + [9999]), "an unknown ask has no review")
+            XCTAssertEqual(try SpecReviewThreadQueries.endedReviews(d, rootAskIDs: []), [])
+        }
+    }
+
     /// A cycle no writer makes still ends, at Go's depth cap.
     func testChainRootStopsAtTheDepthCap() throws {
         try db.write { d in
@@ -241,6 +271,10 @@ final class SpecReviewThreadQueriesTests: XCTestCase {
             let threads = try SpecReviewThreadQueries.chainThreads(d, workbenchID: 1, rootAskID: 7)
             XCTAssertEqual(threads.map(\.itemKey), ["ag:old", "th:gone"])
             XCTAssertEqual(threads.map(\.title), ["Spec review: Old", "Spec review: Gone"])
+
+            let drafted = try SpecReviewThreadQueries.chainThreads(
+                d, workbenchID: 1, rootAskID: 7, drafted: ["1:7:da:empty", "1:70:ag:other", "1:7:ag:old"])
+            XCTAssertEqual(drafted.map(\.itemKey), ["ag:old", "th:gone", "da:empty"], "unsent words count as messages do")
         }
     }
 }

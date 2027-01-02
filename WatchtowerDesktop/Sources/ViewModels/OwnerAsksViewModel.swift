@@ -1098,8 +1098,10 @@ final class OwnerAsksViewModel {
     }
 
     /// A review screen whose discussions may hold unsent text
-    /// (`SpecReviewModel.setThreadDraft`). Held weakly: once the drawer lets
-    /// the screen's model go, its texts are gone and count no more.
+    /// (`SpecReviewModel.setThreadDraft`, or words an earlier screen left,
+    /// at its `load`). Held weakly: once the drawer lets the screen's model
+    /// go, its texts count no more; `SpecReviewThreadCenter` keeps them for
+    /// the next screen.
     func trackDiscussionDrafts(of model: SpecReviewModel) {
         discussionModels.add(model)
     }

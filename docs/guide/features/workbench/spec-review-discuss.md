@@ -91,6 +91,7 @@ Press **Hide** to fold the thread. A folded card shows **thread · N**, and the 
 - **The author's session has ended: the question was not sent.** The agent's session is gone. The assistant answers without it.
 - **"From the previous run: you can read this thread, but it takes no new messages."** A re-run of the reviewer dropped that finding. The thread stays readable, and **Answer** lists it under **From the previous run** even if you never marked the finding.
 - **You send while the assistant still replies.** Your message waits above the field and goes when the reply ends; see [sending while the assistant answers](../ai-chat-composer.md#a-message-sent-while-the-assistant-answers).
+- **You close the review with words in the field.** They are there when you open it again, until you quit Watchtower.
 - **A reply waits.** Embedded assistants run three replies at a time across the app; yours starts when one ends.
 - **On the iPhone** there are no threads and no short version. Open the review on the Mac.
 
