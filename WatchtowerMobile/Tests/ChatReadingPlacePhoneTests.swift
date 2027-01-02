@@ -765,11 +765,13 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
 
         XCTAssertTrue(WorkbenchHostedDemo.activate(label))
         land {}
+        try waitUntilStill(label, in: scroll)
         XCTAssertGreaterThan(try gap(), folded + 100, "the bench: the steps opened")
         XCTAssertEqual(try XCTUnwrap(frame(label, in: scroll)).minY, before.minY, accuracy: 2, "opened")
 
         XCTAssertTrue(WorkbenchHostedDemo.activate(label))
         land {}
+        try waitUntilStill(label, in: scroll)
         XCTAssertEqual(try gap(), folded, accuracy: 2, "the bench: the steps folded")
         XCTAssertEqual(try XCTUnwrap(frame(label, in: scroll)).minY, before.minY, accuracy: 2, "folded")
     }
