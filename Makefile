@@ -141,7 +141,7 @@ cover-packages:
 # ~3.4k package-seconds per shard; the list before this one put ~4.8k on 3/3,
 # which ran into the step's 30 m).
 # To rebalance, read the per-package seconds off a race run's log and reorder
-# (or extend) the list so each shard's heavy sum stays level; a package new
+# (or extend) the list so each shard's whole sum stays level; a package new
 # to the module needs nothing — it lands in a shard by itself.
 RACE_SKIP := Migration|DownUp|SchemaGolden|DesktopTestSchema
 RACE_HEAVY := hub/slices/sources db harness/agy harness/opencode dbencrypt workbenchfolders daemon transporttest watchman automations hub freshstart

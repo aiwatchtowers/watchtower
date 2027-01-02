@@ -915,6 +915,30 @@ final class TargetBriefCenterTests: XCTestCase {
         XCTAssertTrue(try fetchPersistedMessages(manager, targetID: target.id).isEmpty)
     }
 
+    /// A refused brainstorm leaves the field to the owner at once, also while the chat's name is still being written.
+    func testARefusedBrainstormLeavesTheFieldBeforeTheNameIsWritten() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let target = try makeTarget(manager)
+        let service = ScriptedAIService()
+        service.persistStartSessionError = ChatSessionError(turnID: nil, code: .internalError, message: "busy",
+                                                            retryable: true, reason: "conversation_busy")
+        let chat = try XCTUnwrap(makeChatVM(manager, target: target, service: service))
+        let center = makeCenter { _ in chat }
+        let name = HeldPause()
+        center.nameChat = { _, _ in Task { await name.wait() } }
+        chat.inputText = "half-typed draft"
+
+        center.startBrief(target: target, text: "brief text", brainstorm: true)
+        await waitUntil("the refusal") { service.calls.count == 1 && name.isWaiting && !chat.isStreaming }
+        let cleared = await metWithinTurns { chat.inputText == "half-typed draft" }
+        XCTAssertTrue(cleared, "the field holds: \(chat.inputText)")
+
+        name.open()
+        await center.task?.value
+        XCTAssertEqual(chat.inputText, "half-typed draft\n\nbrief text")
+    }
+
     /// A chat whose one message "brief text" failed, handed out for a retry; its turns go through `gate`.
     private func chatWithAFailedBrief(
         _ manager: DatabaseManager, target: Target, service: ScriptedAIService, gate: EmbeddedStreamGate

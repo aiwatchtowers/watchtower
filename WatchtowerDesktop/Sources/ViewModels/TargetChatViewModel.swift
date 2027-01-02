@@ -95,8 +95,8 @@ extension TargetActionKind {
 @Observable
 final class TargetChatViewModel {
     var actionCards: [TargetActionCard] = []
-    /// The outcome the host reads after a run (`TargetBriefCenter`): the
-    /// latest turn's failure, or a deleted task. Cleared by the host.
+    /// The latest turn's failure, or a deleted task. Cleared by the host; a
+    /// brief's own outcome is its `BriefTurn`.
     var errorMessage: String?
 
     /// The task was deleted (elsewhere — the CLI, the agent, another window)
@@ -481,6 +481,7 @@ final class TargetChatViewModel {
     /// message is not written again. The run's own turn once it started (or
     /// waits for a slot), nil when it did not.
     func retryBrainstorm() async -> BriefTurn? {
+        guard !isStreaming else { return nil }
         errorMessage = nil
         engine.retry()
         guard isStreaming else { return nil }

@@ -280,9 +280,8 @@ final class TargetBriefCenter {
         }
         // A queued target's chat is live on screen (the views land the owner
         // there), so by the time the brief is due the owner may have started
-        // their own turn in it. `send()` would silently no-op on a streaming
-        // VM, and the watcher would then mistake the OWNER's run for the
-        // brief's — so a busy chat fails the brief visibly instead.
+        // their own turn in it. A brief never queues behind a turn, so a busy
+        // chat fails it visibly.
         takeOutReturnedCopy(of: next.request.target.id)
         guard !chatVM.isStreaming else {
             failUnsent(next, on: chatVM, message: "The chat was busy when this brief was due")
@@ -290,14 +289,21 @@ final class TargetBriefCenter {
         }
         setVM(chatVM, for: next.id)
         let naming = next.request.brainstorm ? nameChat?(next.request.target, chatVM) : nil
-        let sent = send(next.request.text, on: chatVM)
-        await naming?.value
-        guard let turn = sent else {
+        guard let turn = send(next.request.text, on: chatVM) else {
+            await naming?.value
             failUnsent(next, on: chatVM, message: chatVM.errorMessage)
             return
         }
         // The turn's rows are written off the main thread (board #670).
         await chatVM.engine.started()
+        if case .notStarted(let message) = turn.end {
+            // Before the name's write: meanwhile the field is the owner's again.
+            takeBack(next, from: chatVM)
+            await naming?.value
+            failUnsent(next, on: chatVM, message: message)
+            return
+        }
+        await naming?.value
         await watch(next, turn: turn, chatVM: chatVM)
     }
 
@@ -441,9 +447,7 @@ final class TargetBriefCenter {
         case .notStarted(let message) where isRetry:
             failToStart(job.id, message: message ?? Self.notRetried)
         case .notStarted(let message):
-            // The engine gave the brief back ahead of whatever the field holds
-            // now (the owner's waiting messages, the draft): it goes after that.
-            chatVM.inputText = Self.withoutReturnedBrief(chatVM.inputText, brief: job.request.text)
+            takeBack(job, from: chatVM)
             failUnsent(job, on: chatVM, message: message)
         case .over(let error):
             finish(job.id, error: error)
@@ -452,6 +456,12 @@ final class TargetBriefCenter {
             finish(job.id, error: nil)
             drain()
         }
+    }
+
+    /// The engine gave the brief back ahead of whatever the field holds now
+    /// (the owner's waiting messages, the draft): `failUnsent` puts it after that.
+    private func takeBack(_ job: BriefJob, from chatVM: TargetChatViewModel) {
+        chatVM.inputText = Self.withoutReturnedBrief(chatVM.inputText, brief: job.request.text)
     }
 
     /// A brief that never went out: back in the composer, and failed on its
