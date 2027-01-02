@@ -373,23 +373,6 @@ final class ReviewerCenterTests: XCTestCase {
         XCTAssertNotNil(center.threads[other], "another workbench's thread stays")
     }
 
-    /// `workbench merge` re-keyed the thread: its loaded chat moves to the new key, so it never has two.
-    func testAMergedWorkbenchsThreadKeepsItsChat() async throws {
-        let h = try harness()
-        func context(_ projectID: Int64, folderID: Int64?) -> ReviewerSurface.Context {
-            .init(projectID: projectID, folderID: folderID, branch: "feature/a", branchLabel: "feature/a", roundID: 7,
-                  inWorktree: false, tipTree: nil)
-        }
-        let (center, chat) = try await engine(h, context: context(h.projectID, folderID: nil), ai: ScriptedAIService())
-        let old = chat.spec.key
-        let moved = center.engine(context: context(h.projectID + 1, folderID: 5),
-                                  conversationID: try XCTUnwrap(old.conversationID)) { .empty }
-        XCTAssertTrue(moved === chat)
-        XCTAssertEqual(chat.spec.key.contextID,
-                       ReviewerSurface.contextID(projectID: h.projectID + 1, folderID: 5, branch: "feature/a"))
-        XCTAssertNil(center.embeddedChats.loaded(old))
-    }
-
     func testTwoSessionsOnOneBranchShareTheThread() async throws {
         let h = try harness()
         let center = Self.center(h, ai: ScriptedAIService())

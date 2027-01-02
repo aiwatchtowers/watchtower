@@ -180,6 +180,9 @@ final class SpecReviewThreadCenter {
     /// `engines` or `pendingNotices` instead.
     @ObservationIgnored private var installedChats: [String: WeakChat] = [:]
 
+    /// Workbenches that are gone (their ids are never given again): no chat is made under one.
+    @ObservationIgnored private var removedWorkbenches: Set<Int64> = []
+
     private struct Installed {
         let turns: ObjectIdentifier
         /// The result the context was read for (`SpecReviewRow.resultFingerprint`).
@@ -430,6 +433,22 @@ final class SpecReviewThreadCenter {
     func isInstalled(thread: String, result: Int?) -> Bool {
         installed[thread].map { $0.result == result } ?? true
     }
+
+    /// The workbench was deleted, or merged into another (`workbench merge` re-keyed its threads, their messages and
+    /// their saved words): its chats stop without a word. The words typed in the threads stay for `addScreen`, and the
+    /// poll lets go of its questions, which it no longer finds under the old key.
+    func workbenchRemoved(_ id: Int64) {
+        removedWorkbenches.insert(id)
+        for (thread, held) in installedChats where thread.hasPrefix("\(id):") {
+            installed[thread] = nil
+            engines[thread] = nil
+            installedChats[thread] = nil
+            held.chats?.dropContext(type: SpecReviewThreadKey.contextType, id: thread)
+        }
+    }
+
+    /// Whether `id` is gone: a screen still open on it makes no chat.
+    func isRemoved(workbenchID id: Int64) -> Bool { removedWorkbenches.contains(id) }
 
     // MARK: - Unsent words
 

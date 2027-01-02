@@ -329,6 +329,8 @@ struct SpecReviewThreadView: View {
             onCancelQueued: onStop,
             // Esc needs the focus in the field: with text in it, this is the Stop to click.
             onStop: content.isReplying && !content.isQueued && !content.isFinishing ? onStop : nil,
+            // Nothing to type for while the thread could not open; what runs or waits can still be stopped.
+            inputDisabled: content.loadError != nil,
             input: ChatComposerField(
                 text: text,
                 isStreaming: streams,
@@ -344,7 +346,6 @@ struct SpecReviewThreadView: View {
             )
         )
         .macComposerStyle()
-        .disabled(content.loadError != nil)
     }
 
     @ViewBuilder

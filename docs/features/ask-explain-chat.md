@@ -70,7 +70,7 @@ Views: `AskExplainEntry` (its accessibility label names the item, and no key ope
 - **Merge of workbenches:** `reKeyChats` changes the workbench id in `context_id` and in the draft keys, in the merge's transaction (`TestMergeReKeysTheChats`).
 - **The ask** is never written here. An ask answered or withdrawn while its chat is open leaves the chat as it is.
 
-The queued drafts of code questions and of spec review threads are not deleted or re-keyed with their workbench; only their conversations are.
+A merge re-keys the queued drafts of code questions, spec review threads and reviewer chats too. Deleting a workbench deletes those of spec review threads and reviewer chats (`TestDeleteWorkbenchDropsSpecReviewAndReviewerDrafts`); those of code questions stay, as `TestDeleteWorkbenchDropsAskExplainChats` asserts.
 
 ## Guards
 

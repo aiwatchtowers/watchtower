@@ -869,7 +869,7 @@ extension SpecReviewModel {
             addToReview: { [self] key, finding in Task { await addToReview(finding, thread: key) } },
             open: { [self] in openThread($0) },
             hide: { [self] in hideThread($0) },
-            retry: { [self] in threadEngine($0)?.retry() },
+            retry: { [self] in retryThread($0) },
             stop: { [self] in stopThread($0) },
             editWaiting: { [self] key, id in
                 claimThread(key)
@@ -948,7 +948,12 @@ extension SpecReviewModel {
         if state.waitsForOtherTurn {
             return threadCenter?.isInstalled(thread: threadContextID(key), result: row?.resultFingerprint) ?? true
         }
-        return state.context != nil && !state.isOpening && state.preparing == nil && !isStale(state, key: key) && ownsChat(key)
+        return isReady(state, key: key) && ownsChat(key)
+    }
+
+    /// Opened, with nothing being read, and read with the result on screen: a turn may start from this screen.
+    private func isReady(_ state: SpecReviewThreadState, key: String) -> Bool {
+        state.context != nil && !state.isOpening && state.preparing == nil && !isStale(state, key: key)
     }
 
     /// That view went away (Hide, a closed drawer): the idle sweep may let
@@ -1234,6 +1239,22 @@ extension SpecReviewModel {
         return threadEngine(key)?.send(text, queues: true) ?? false
     }
 
+    /// **Retry** on a failed reply follows `sendToThread`'s rules: no turn on an earlier screen's context. Another
+    /// screen's context in the chat gives way to this one's first.
+    private func retryThread(_ key: String) {
+        guard let state = threadStates[key], isReady(state, key: key) else { return }
+        guard ownsChat(key) else {
+            guard let again = remakeThreadEngine(key) else { return }
+            Task { [weak self] in
+                await again.value
+                if self?.ownsChat(key) == true { self?.retryThread(key) }
+            }
+            return
+        }
+        claimThread(key)
+        threadEngine(key)?.retry()
+    }
+
     @discardableResult
     private func prepareThread(_ key: String) async -> Task<Void, Never>? {
         let askID = ask.id
@@ -1343,6 +1364,14 @@ extension SpecReviewModel {
         return chats.loaded(chatKey)
     }
 
+    /// The chats the app holds for this review's threads, by item key: one this screen has not opened too (hidden when
+    /// an earlier drawer closed). Read only.
+    var loadedThreadChats: [String: EmbeddedChatEngine] {
+        let prefix = threadContextID("")
+        let held = chats?.loaded(type: SpecReviewThreadKey.contextType, idPrefix: prefix) ?? []
+        return Dictionary(held.map { (String($0.spec.key.contextID.dropFirst(prefix.count)), $0) }) { first, _ in first }
+    }
+
     /// Creates (or refreshes) the thread's chat in the app's center, and
     /// hands it to the thread center: a question closed meanwhile gets its
     /// follow-up there. Returns that registration (its first pass sends
@@ -1350,9 +1379,10 @@ extension SpecReviewModel {
     @discardableResult
     private func makeThreadEngine(_ key: String) -> Task<Void, Never>? {
         guard let chats, let state = threadStates[key], let context = state.context,
-              let conversationID = state.conversationID else { return nil }
+              let conversationID = state.conversationID,
+              threadCenter?.isRemoved(workbenchID: context.workbenchID) != true else { return nil }
         let spec = SpecReviewThreadSurface.spec(context: context, conversationID: conversationID, dbPool: dbPool)
-        let chat = chats.adopt(spec) ?? chats.engine(for: spec)
+        let chat = chats.engine(for: spec)
         threadCenter?.noteInstalled(thread: context.contextID, turns: context.turns, result: state.fetchedFor,
                                     chat: chat, in: chats)
         claimDrawnThread(key)
@@ -1463,10 +1493,16 @@ extension SpecReviewModel {
             retryID: retryID
         )
         content.entries = entries.map { entry in
-            guard case let .finding(id, finding) = entry else { return entry }
-            var shown = finding
-            shown.status = proposalStatus(finding, thread: key)
-            return .finding(id: id, shown)
+            switch entry {
+            case let .finding(id, finding):
+                var shown = finding
+                shown.status = proposalStatus(finding, thread: key)
+                return .finding(id: id, shown)
+            case let .failed(id, message, detail, canRetry):
+                return .failed(id: id, message: message, detail: detail, canRetry: canRetry && isReady(state, key: key))
+            default:
+                return entry
+            }
         }
         return content
     }

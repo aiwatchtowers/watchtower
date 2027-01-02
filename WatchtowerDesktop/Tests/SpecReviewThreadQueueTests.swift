@@ -43,7 +43,7 @@ extension SpecReviewModelTests {
     }
 
     /// A chats center whose engines save their unsent texts in `mirror`.
-    private func center(_ ai: ScriptedAIService, mirror: ThreadDraftMirror? = nil, gate: EmbeddedStreamGate? = nil) throws -> EmbeddedChatCenter {
+    private func center(_ ai: ScriptedAIService, mirror: EmbeddedDraftMirror? = nil, gate: EmbeddedStreamGate? = nil) throws -> EmbeddedChatCenter {
         let pool = try XCTUnwrap(pool)
         let counter = CallCountingAI(ai)
         aiCounters.append(counter) // `waitUntil` sees each call
@@ -445,6 +445,50 @@ extension SpecReviewModelTests {
         XCTAssertEqual(model.threadStates[Self.key]?.waitsForOtherTurn, false)
     }
 
+    /// The earlier screen's reply fails while the reopened one could not fetch its data: a Retry would run on the
+    /// earlier context, so it is offered only once this screen's own is in.
+    func testRetryWaitsForThisScreensData() async throws {
+        let ai = ScriptedAIService()
+        let threads = try questions()
+        defer { threads.stop() }
+        let park = FetchPark()
+        defer { park.open() }
+        try fileNextAsk(after: nil)
+        let model = try await reopenedWithItsDataHeld(ai, threads, result: kindsResultJSON(), park: park, fails: true)
+        park.open()
+        let failed = await metWithinTurns { model.threadContent(Self.key).loadError != nil }
+        XCTAssertTrue(failed)
+        await fail(model.threadEngine(Self.key), ai)
+        let calls = ai.calls.count
+        XCTAssertEqual(offersRetry(model), [false], "the failed reply shows, without Retry")
+        try XCTUnwrap(model.threads).retry(Self.key)
+        await turns()
+        XCTAssertEqual(ai.calls.count, calls, "a late press starts nothing")
+
+        runner.shouldThrow = nil
+        model.openThread(Self.key)
+        let opened = await metWithinTurns {
+            model.threadStates[Self.key]?.context != nil && model.threadStates[Self.key]?.preparing == nil
+        }
+        guard opened else { return XCTFail("the thread did not open") }
+        XCTAssertEqual(offersRetry(model), [true])
+        try XCTUnwrap(model.threads).retry(Self.key)
+        let went = await metWithinTurns { ai.calls.count == calls + 1 }
+        XCTAssertTrue(went)
+        complete(ai)
+        await model.threadEngine(Self.key)?.finished()
+    }
+
+    /// Whether Retry is offered, for each failed reply in the thread.
+    private func offersRetry(_ model: SpecReviewModel) -> [Bool] {
+        model.threadContent(Self.key).entries.compactMap {
+            guard case let .failed(_, _, _, canRetry) = $0 else { return nil }
+            return canRetry
+        }
+    }
+
+    private func turns() async { _ = await metWithinTurns(10_000) { false } }
+
     /// A message sent while Fix drafts its conclusion is an ordinary turn: its reply is not taken for a conclusion.
     func testAMessageBehindAConclusionIsNoConclusion() async throws {
         let ai = ScriptedAIService()
@@ -712,31 +756,75 @@ extension SpecReviewModelTests {
         XCTAssertEqual(told(), [3, 2])
     }
 
-    /// `workbench merge` re-keyed the thread's conversation while the app held its chat and its unsent words: both
-    /// move to the new key as the review opens.
-    func testAMergedWorkbenchsThreadKeepsItsChatAndItsWords() async throws {
-        let ai = ScriptedAIService()
-        let threads = try questions()
-        defer { threads.stop() }
-        let earlier = try await drawnModel(ai, threads: threads)
-        earlier.setThreadDraft(Self.key, "typed")
-        let chat = try XCTUnwrap(earlier.threadEngine(Self.key))
-        earlier.threadHidden(Self.key)
+    private static let waitingDrafts = """
+        SELECT surface_key || '=' || text FROM chat_queued_drafts WHERE surface_key LIKE 'spec_review_thread.%' ORDER BY 1
+        """
+
+    /// What `workbench merge` leaves: the asks, the thread's conversation and its saved words under the new workbench,
+    /// the old one gone. Returns the thread's key and the new one's prefix.
+    private func merge(into folder: String) async throws {
         let (from, pool) = (projectID, try XCTUnwrap(pool))
         projectID = try await pool.write { d in
-            let into = try TestDatabase.insertWorkbench(d, folder: NSTemporaryDirectory() + "merged")
+            let into = try TestDatabase.insertWorkbench(d, folder: NSTemporaryDirectory() + folder)
             try d.execute(sql: "UPDATE owner_asks SET project_id = ? WHERE project_id = ?", arguments: [into, from])
             try d.execute(sql: """
                 UPDATE chat_conversations SET context_id = ? || substr(context_id, length(?) + 1) WHERE context_type = ?
                 """, arguments: ["\(into):", "\(from):", SpecReviewThreadKey.contextType])
+            let (old, new) = ("\(SpecReviewThreadKey.contextType).\(from):", "\(SpecReviewThreadKey.contextType).\(into):")
+            try d.execute(sql: "UPDATE chat_queued_drafts SET surface_key = replace(surface_key, ?, ?)", arguments: [old, new])
+            try d.execute(sql: "DELETE FROM projects WHERE id = ?", arguments: [from])
             return into
         }
+    }
+
+    /// The bench vanished under the running app: the reload cuts the thread's reply, and the words Go moved come back
+    /// as a draft once, when the review opens under its new bench. Nothing is saved or answered under the old key.
+    func testAMergedWorkbenchsThreadGivesItsWaitingWordsBackOnce() async throws {
+        let ai = ScriptedAIService()
+        let pool = try XCTUnwrap(pool)
+        let mirror = DatabaseDraftMirror(defaults: try XCTUnwrap(UserDefaults(suiteName: "SpecReviewMerge-\(UUID().uuidString)")))
+        mirror.reader = pool
+        mirror.writes = .fake(pool)
+        threadCenter = try center(ai, mirror: mirror)
+        let appState = AppState()
+        appState.initWorkbenches(dbPool: pool, cliRunner: FakeCLIRunner(stdout: Data("1".utf8)),
+                                 notifier: RecordingWorkbenchNotifier(), sessionNotifier: RecordingSessionNotifier())
+        let benches = try XCTUnwrap(appState.workbenchesViewModel)
+        defer { benches.asks.stop() }
+        let threads = try XCTUnwrap(appState.specReviewThreadCenter)
+        defer { threads.stop() }
+        await benches.reload()
+
+        let earlier = try await drawnModel(ai, threads: threads)
+        earlier.setThreadDraft(Self.key, "typed")
+        try await sendBehind(earlier, ai, ["first", "second"])
+        let chat = try XCTUnwrap(earlier.threadEngine(Self.key))
+        let old = chat.spec.key
+        await mirror.writesSettled()
+        earlier.threadHidden(Self.key)
+
+        try await merge(into: "merged")
+        let moved = try await pool.read { try String.fetchAll($0, sql: Self.waitingDrafts) }
+        await benches.reload()
+        await chat.finished()
+        await mirror.writesSettled()
+        XCTAssertFalse(chat.isBusy, "its reply is cut")
+        XCTAssertNil(threadCenter?.loaded(old))
+        let afterDrop = try await pool.read { try String.fetchAll($0, sql: Self.waitingDrafts) }
+        XCTAssertEqual(moved.count, 1)
+        XCTAssertEqual(afterDrop, moved, "the drop touches nothing under the new key")
+
+        // The old screen, drawn again: it must not make the chat anew under the old key.
+        earlier.threadShown(Self.key)
+        await earlier.threadStates[Self.key]?.preparing?.value
+        XCTAssertNil(threadCenter?.loaded(old), "no chat under the old key")
+        earlier.threadHidden(Self.key)
 
         let model = try await reopened(ai, threads)
         XCTAssertEqual(model.ask.projectID, projectID)
-        XCTAssertTrue(model.threadEngine(Self.key) === chat, "one conversation never has two chats")
-        XCTAssertEqual(model.threadDrafts[Self.key], "typed")
+        XCTAssertEqual(model.threadDrafts[Self.key], "first\nsecond\ntyped")
         XCTAssertEqual(threads.threadDrafts.count, 1, "nothing stays under the old key")
+        XCTAssertEqual(ai.calls.count, 2, "nothing was sent again")
     }
 
     // MARK: - The thread's view
@@ -819,6 +907,26 @@ extension SpecReviewModelTests {
         content.isOrphaned = true
         XCTAssertNoThrow(try view(content).inspect().find(text: line))
         XCTAssertThrowsError(try view(content).inspect().find(button: "Cancel"))
+    }
+
+    /// The fetch failed: nothing can be typed or sent, but a message waiting for its slot can still be withdrawn.
+    func testASlotWaitCanBeCancelledAfterAFailedFetch() throws {
+        var content = SpecReviewThreadContent(isOpen: true)
+        content.isReplying = true
+        content.isQueued = true
+        content.loadError = "no data"
+        var stops = 0
+        let stop = { stops += 1 }
+        let drawn = SpecReviewThreadView(content: content, onSend: { _ in true }, onAddToReview: { _ in }, onHide: {},
+                                         initialDraft: "next", onStop: stop)
+        let composer = try drawn.composer(.constant("next")).inspect()
+        let cancel = try composer.find(button: "Cancel")
+        XCTAssertFalse(cancel.isDisabled())
+        try cancel.tap()
+        XCTAssertEqual(stops, 1)
+        XCTAssertTrue(try composer.find(ChatComposerField.self).isDisabled(), "no typing, no Send")
+        content.loadError = nil
+        XCTAssertFalse(try view(content).composer(.constant("next")).inspect().find(ChatComposerField.self).isDisabled())
     }
 
     func testAThreadShowsItsWaitingMessages() throws {

@@ -24,6 +24,8 @@ public struct ChatComposerBar<Accessory: View>: View {
     /// is not Stop, where the round button is Send once the field has text. While the round button is Stop the small
     /// one only keeps its place, so the composer does not move at the first typed letter.
     var onStop: (() -> Void)?
+    /// The field and the accessory take nothing; the status line's Cancel and Stop still work.
+    var inputDisabled: Bool
     let input: ChatComposerField
     let accessory: Accessory
 
@@ -31,12 +33,14 @@ public struct ChatComposerBar<Accessory: View>: View {
         status: ChatComposerStatus?,
         onCancelQueued: @escaping () -> Void = {},
         onStop: (() -> Void)? = nil,
+        inputDisabled: Bool = false,
         input: ChatComposerField,
         @ViewBuilder accessory: () -> Accessory
     ) {
         self.status = status
         self.onCancelQueued = onCancelQueued
         self.onStop = onStop
+        self.inputDisabled = inputDisabled
         self.input = input
         self.accessory = accessory()
     }
@@ -44,8 +48,11 @@ public struct ChatComposerBar<Accessory: View>: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
             statusLine
-            input
-            accessory
+            Group {
+                input
+                accessory
+            }
+            .disabled(inputDisabled)
         }
     }
 
@@ -106,7 +113,8 @@ public struct ChatComposerBar<Accessory: View>: View {
     @ViewBuilder
     private var stopButton: some View {
         if let onStop {
-            let shows = !input.showsStop
+            // The round Stop is off with the field.
+            let shows = !input.showsStop || inputDisabled
             Button("Stop", action: onStop)
                 .buttonStyle(.borderless)
                 .font(.caption)
@@ -122,8 +130,10 @@ extension ChatComposerBar where Accessory == EmptyView {
         status: ChatComposerStatus? = nil,
         onCancelQueued: @escaping () -> Void = {},
         onStop: (() -> Void)? = nil,
+        inputDisabled: Bool = false,
         input: ChatComposerField
     ) {
-        self.init(status: status, onCancelQueued: onCancelQueued, onStop: onStop, input: input) { EmptyView() }
+        self.init(status: status, onCancelQueued: onCancelQueued, onStop: onStop, inputDisabled: inputDisabled,
+                  input: input) { EmptyView() }
     }
 }

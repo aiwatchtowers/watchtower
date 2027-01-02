@@ -99,8 +99,8 @@ final class ReviewerCenter {
         conversationID: Int64,
         map: @escaping @MainActor () -> ReviewerMapInput
     ) -> EmbeddedChatEngine {
-        let spec = ReviewerSurface.spec(context: context, conversationID: conversationID, reader: reader, map: map)
-        return embeddedChats.adopt(spec) ?? embeddedChats.engine(for: spec)
+        embeddedChats.engine(for: ReviewerSurface.spec(context: context, conversationID: conversationID,
+                                                       reader: reader, map: map))
     }
 
     /// The workbench was deleted (its threads cascade with it, migration

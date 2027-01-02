@@ -1145,17 +1145,20 @@ final class OwnerAsksViewModel {
     }
 
     /// Counts the words in a discussion's field, those that came back to its
-    /// chat while it was hidden, and the messages behind its reply. An item
+    /// chat while it was hidden, and the messages behind its reply, also in
+    /// a discussion this screen has not opened since an earlier one closed. An item
     /// the result no longer has counts nothing: no field shows its words.
     private func unsentDiscussion(askID: Int64) -> (model: SpecReviewModel, key: String)? {
         discussionModels.allObjects
             .filter { $0.ask.id == askID }
             .flatMap { model in
                 let drafts = model.threadDrafts
-                let keys = Set(drafts.keys).union(model.threadStates.keys)
+                let chats = model.loadedThreadChats
+                // The states: a discussion opened later is looked at again.
+                let keys = Set(drafts.keys).union(model.threadStates.keys).union(chats.keys)
                 let unsent = keys.filter { key in
                     guard !model.isOrphanedItem(key) else { return false }
-                    let chat = model.threadEngine(key)
+                    let chat = chats[key]
                     return chat?.waiting.isEmpty == false || [drafts[key], chat?.draft].contains {
                         $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                     }

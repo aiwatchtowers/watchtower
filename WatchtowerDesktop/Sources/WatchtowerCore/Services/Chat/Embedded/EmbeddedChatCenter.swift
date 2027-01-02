@@ -62,12 +62,17 @@ package final class EmbeddedChatCenter {
 
     package func loaded(_ key: EmbeddedChatKey) -> EmbeddedChatEngine? { engines[key] }
 
+    /// The engines held for the contexts of `type` whose id starts with `prefix`, shown or not. Makes none.
+    package func loaded(type: String, idPrefix prefix: String) -> [EmbeddedChatEngine] {
+        engines.filter { $0.key.contextType == type && $0.key.contextID.hasPrefix(prefix) }.map(\.value)
+    }
+
     /// The engine of `spec`'s conversation still held under another context
     /// id of the same type — its context id changed under it (a workbench
     /// merge re-keyed the conversation) — moved to `spec.key`, running turn
     /// and all, so one conversation never has two engines. nil when
-    /// `spec.key` already has one or none is held. Opt-in: a surface whose
-    /// context id names its workbench calls it.
+    /// `spec.key` already has one or none is held. Opt-in: only a surface
+    /// whose context id can change calls it (the "Not clear?" chat).
     package func adopt(_ spec: ChatSurfaceSpec) -> EmbeddedChatEngine? {
         guard engines[spec.key] == nil, let conversationID = spec.key.conversationID,
               let old = engines.keys.first(where: {

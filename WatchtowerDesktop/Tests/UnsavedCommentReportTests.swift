@@ -607,6 +607,30 @@ final class UnsavedCommentReportTests: XCTestCase {
         chat.stop()
     }
 
+    /// The drawer closed with a hidden discussion and opened again: its screen never opened that discussion, but the
+    /// words in its chat still hold the answer back. Asking makes no chat.
+    func testAHiddenDiscussionsWordsCountForTheNextDrawer() async throws {
+        let key = SpecReviewThreadKey.documentKey
+        let chat = try await chatOfAClosedDrawer(key)
+        let model = try await makeModel()
+        XCTAssertNil(model.threadStates[key])
+        XCTAssertFalse(asks.hasUnsavedComment(askID: askID))
+        chat.draft = words
+        XCTAssertTrue(asks.hasUnsavedComment(askID: askID))
+        XCTAssertEqual(asks.unsentDiscussionTitle(askID: askID), model.threadTitle(key))
+        XCTAssertNil(model.threadStates[key])
+        XCTAssertEqual(chats.count, 1)
+    }
+
+    private func chatOfAClosedDrawer(_ key: String) async throws -> EmbeddedChatEngine {
+        let closed = try await makeModel()
+        closed.openThread(key)
+        let ready = await settles { closed.threadEngine(key) != nil && closed.threadStates[key]?.preparing == nil }
+        XCTAssertTrue(ready)
+        closed.hideThread(key)
+        return try XCTUnwrap(closed.threadEngine(key))
+    }
+
     /// The owner has no field to clear the words of a dropped item in: they hold nothing back.
     func testWordsOfADroppedItemDoNotCount() async throws {
         let model = try await makeModel()
