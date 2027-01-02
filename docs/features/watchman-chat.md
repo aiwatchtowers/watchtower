@@ -93,6 +93,6 @@ The chat is a tree, as the work chat is: quote-reply, Edit of an owner message, 
 
 ## Limits
 
-- A message queued on the Mac comes back after an app restart as a plain draft of its text: its files and its edit target are lost.
+- Messages waiting on the Mac (for the turn or for a free slot) come back after an app restart as one plain draft of their text: files and an edit target are lost.
 - An edited message's files stay linked to the original and are sent again with the edit.
 - `watchmangoal.ClearTx` also deletes the goal's chat and drafts and hands the chats to the `ChatsGone` hook; no product path calls it today.

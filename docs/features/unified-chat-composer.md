@@ -21,7 +21,7 @@ The input side of the shared chat UI on the Mac and the iPhone, and the actions 
 
 ## Send while the assistant answers
 
-The engine takes one turn per conversation (`busy` for a second), so the queue is the client's, in `ChatComposerModel`, in memory only.
+The engine takes one turn per conversation (`busy` for a second), so the queue is the client's, in `ChatComposerModel`, in memory only. The Mac's embedded chats have a queue of their own in `EmbeddedChatEngine`, with the same list and button rule but different rules after that (unsent texts are saved, leaving the chat keeps the queue): [embedded-chat.md](embedded-chat.md), "Sending while a turn runs".
 
 - While a turn runs (`ChatConversationModel.isTurnRunning`: the lease, whoever started it), `send()` snapshots the field (text, quotes, attachments, live mentions, skill, routing, the ⌘/ panel's screen context) into `queued` and clears it. An edit does not queue: it waits for the turn (`queuesSend`).
 - With `sendWhileStreaming` the round button is Send with something in the field and Stop only with an empty one. `QueuedMessagesView` lists the queue above the field (three rows show, more scroll), each row with **Edit**, which pulls it back, and remove. The caption is "Queued · sends when the answer ends", or "… when Watchtower is back" while the chat is out of reach.

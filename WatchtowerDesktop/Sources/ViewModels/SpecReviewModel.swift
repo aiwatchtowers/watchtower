@@ -103,28 +103,63 @@ final class SpecReviewModel {
     /// Threads along the review chain whose item a re-run dropped, marked or
     /// not: readable under "From the previous run".
     private(set) var orphanThreads: [SpecReviewOrphanThread] = []
+    /// The items whose thread has saved unsent messages that no chat has taken into its draft yet.
+    private(set) var savedThreadQueues: Set<String> = []
     /// The current result's chapters as thread items (`hd:…`, heading), in
     /// order; hashed once when the result's chapters change.
     private(set) var chapterThreads: [(key: String, heading: String)] = []
-    /// The words typed in a thread's composer and not sent, by item key:
-    /// they survive the page that drew the thread (the status page giving
-    /// way to the result). Not observed: the composer holds what it shows.
-    @ObservationIgnored private(set) var threadDrafts: [String: String] = [:]
+    /// Unsent thread words when the screen has no thread center (tests, previews).
+    @ObservationIgnored private var localThreadDrafts: [String: String] = [:]
+    /// The reviews that are over were looked for (`dropEndedDrafts`, once per screen).
+    @ObservationIgnored private var didDropEndedDrafts = false
     /// Numbers each thread reading (`SpecReviewThreadState.preparingID`).
     @ObservationIgnored var preparingCounter = 0
     /// The items whose Fix conclusion is still being drafted — past its
     /// timeout too, until the cancelled work has stopped.
     private(set) var draftingConclusions: Set<String> = []
 
-    /// Counts, by item key, the times the screen itself rewrote a thread's
-    /// draft (Stop put a withdrawn message back), so an open composer —
+    /// Counts, by item key, the times something other than this screen's
+    /// composer rewrote a thread's draft (Stop put a withdrawn message back,
+    /// the owner typed or sent in another window), so an open composer —
     /// which holds what it shows — takes it (`SpecReviewThreadContent.draftRestore`).
     private(set) var threadDraftRestores: [String: Int] = [:]
 
+    /// The words in a thread's composer that were not sent, by item key.
+    /// Held by the app's thread center (by thread key) when there is one, so
+    /// they survive the page that drew the thread and the drawer. Screens on
+    /// one thread share its entry: the last change wins, and returned words
+    /// go ahead of it (`takeReturnedWords`).
+    var threadDrafts: [String: String] {
+        guard let threadCenter else { return localThreadDrafts }
+        let prefix = threadContextID("")
+        var out: [String: String] = [:]
+        for (thread, text) in threadCenter.threadDrafts where thread.hasPrefix(prefix) {
+            out[String(thread.dropFirst(prefix.count))] = text
+        }
+        return out
+    }
+
+    private func threadDraft(_ key: String) -> String {
+        (threadCenter.map { $0.threadDrafts[threadContextID(key)] } ?? localThreadDrafts[key]) ?? ""
+    }
+
     func setThreadDraft(_ key: String, _ text: String) {
-        threadDrafts[key] = text.isEmpty ? nil : text
+        let kept = text.isEmpty ? nil : text
+        if let threadCenter {
+            threadCenter.setDraft(threadContextID(key), kept, from: self)
+        } else {
+            localThreadDrafts[key] = kept
+        }
         asks.trackDiscussionDrafts(of: self)
     }
+
+    /// Another screen changed the draft of `thread` (a thread key): this screen's open composer follows.
+    func draftChangedElsewhere(thread: String) {
+        let prefix = threadContextID("")
+        guard thread.hasPrefix(prefix) else { return }
+        threadDraftRestores[String(thread.dropFirst(prefix.count)), default: 0] += 1
+    }
+
     /// What **Add to review** made of a thread's proposed finding, by
     /// `proposalKey`: added, or Go's refusal.
     private(set) var proposalStatuses: [String: SpecReviewProposedFinding.Status] = [:]
@@ -207,6 +242,7 @@ final class SpecReviewModel {
             self.marks = marks
             if found != threadFindings { threadFindings = found }
             rootAskID = root
+            if chats != nil { threadCenter?.addScreen(self) }
             if chapterKey == nil || !chapters.contains(where: { $0.key == chapterKey }) {
                 chapterKey = chapters.first?.key
             }
@@ -217,7 +253,15 @@ final class SpecReviewModel {
             lastError = "Could not read the spec review: \(error.localizedDescription)"
             return
         }
+        // Words an earlier screen left, in a field or in a chat, count as
+        // unsent again, now that this one can show them. A model without the
+        // chats (the Stream Deck's) draws no threads.
+        if chats != nil { asks.trackDiscussionDrafts(of: self) }
         await loadThreads()
+        if chats != nil, !didDropEndedDrafts {
+            didDropEndedDrafts = true
+            await threadCenter?.dropEndedDrafts()
+        }
     }
 
     var isReviewerActive: Bool { row?.status == .queued || row?.status == .running }
@@ -827,11 +871,16 @@ extension SpecReviewModel {
             addToReview: { [self] key, finding in Task { await addToReview(finding, thread: key) } },
             open: { [self] in openThread($0) },
             hide: { [self] in hideThread($0) },
-            retry: { [self] in threadEngine($0)?.retry() },
+            retry: { [self] in retryThread($0) },
             stop: { [self] in stopThread($0) },
+            editWaiting: { [self] key, id in
+                claimThread(key)
+                threadEngine(key)?.editWaiting(id: id)
+            },
+            removeWaiting: { [self] key, id in threadEngine(key)?.removeWaiting(id: id) },
             shown: { [self] in threadShown($0) },
             hidden: { [self] in threadHidden($0) },
-            draft: { [self] in threadDrafts[$0] ?? "" },
+            draft: { [self] in threadDraft($0) },
             setDraft: { [self] in setThreadDraft($0, $1) }
         )
     }
@@ -843,27 +892,70 @@ extension SpecReviewModel {
         // Read with another result while it was not drawn: read again.
         refreshIfStale(key)
         threadStates[key, default: SpecReviewThreadState()].shownViews += 1
+        defer { claimDrawnThread(key) }
         guard let chatKey = threadStates[key]?.chatKey else { return }
         // Drawn again after the sweep let it go (a card scrolled back).
         if chats?.loaded(chatKey) == nil { remakeThreadEngine(key) }
         chats?.markShown(chatKey)
     }
 
-    /// **Stop**: the running turn stops, or a queued one is withdrawn. The
-    /// withdrawn message goes back to this screen's composer (the thread's
-    /// draft here, not the chat's) ahead of what the owner typed since, as
-    /// the chat itself would put it; the chat's own draft stays as it was,
-    /// so the text is never held twice.
+    /// **Stop**: the running turn stops, or a queued one is withdrawn. What
+    /// did not go comes back to this screen's composer (`claimThread`).
     func stopThread(_ key: String) {
+        claimThread(key)
+        threadEngine(key)?.stop()
+        takeReturnedWords(key, from: threadEngine(key))
+    }
+
+    /// This screen's composer is the one that takes what the thread's chat
+    /// gives back (a message that did not go), in the same step, and this
+    /// screen says whether a waiting message may still go. The screen that
+    /// drew the thread last, or whose button was pressed last, holds both.
+    private func claimThread(_ key: String) {
         guard let engine = threadEngine(key) else { return }
-        let withdrawn = engine.isQueued ? engine.queuedText : nil
-        let chatDraft = engine.draft
-        engine.stop()
-        guard let withdrawn, !engine.isQueued else { return }
-        engine.draft = chatDraft
-        let typed = threadDrafts[key] ?? ""
-        setThreadDraft(key, typed.isEmpty ? withdrawn : "\(withdrawn)\n\(typed)")
+        engine.onDraftReturned = { [weak self, weak engine] in
+            // Not drawn, the thread has no composer: the words wait in the
+            // chat, which the idle sweep keeps for them.
+            guard let self, threadStates[key]?.shownViews ?? 0 > 0 else { return }
+            takeReturnedWords(key, from: engine)
+        }
+        engine.sendsWaiting = { [weak self] in self?.maySendWaiting(key) ?? true }
+    }
+
+    /// The thread is drawn: its composer also takes the words that came back
+    /// while none was there (a closed drawer, a relaunch).
+    private func claimDrawnThread(_ key: String) {
+        guard let state = threadStates[key], state.shownViews > 0 else { return }
+        claimThread(key)
+        takeReturnedWords(key, from: threadEngine(key))
+    }
+
+    /// Moves the chat's draft ahead of what is typed in the thread's own, so
+    /// the text is held once.
+    private func takeReturnedWords(_ key: String, from engine: EmbeddedChatEngine?) {
+        guard let engine, !engine.draft.isEmpty else { return }
+        let returned = engine.draft
+        engine.draft = ""
+        let typed = threadDraft(key)
+        setThreadDraft(key, typed.isEmpty ? returned : "\(returned)\n\(typed)")
         threadDraftRestores[key, default: 0] += 1
+    }
+
+    /// A waiting message obeys `sendToThread`'s rules when its turn comes:
+    /// it is not answered against an old result. Behind a turn of another
+    /// screen it goes on the context it was written for, unless that one was
+    /// read for another result than this screen shows.
+    private func maySendWaiting(_ key: String) -> Bool {
+        guard let state = threadStates[key] else { return true }
+        if state.waitsForOtherTurn {
+            return threadCenter?.isInstalled(thread: threadContextID(key), result: row?.resultFingerprint) ?? true
+        }
+        return isReady(state, key: key) && ownsChat(key)
+    }
+
+    /// Opened, with nothing being read, and read with the result on screen: a turn may start from this screen.
+    private func isReady(_ state: SpecReviewThreadState, key: String) -> Bool {
+        state.context != nil && !state.isOpening && state.preparing == nil && !isStale(state, key: key)
     }
 
     /// That view went away (Hide, a closed drawer): the idle sweep may let
@@ -1133,9 +1225,10 @@ extension SpecReviewModel {
     /// answer as a follow-up the message must come after — or when it holds
     /// another result than the screen (that reading is started): it must
     /// not be answered against the old text, nor on another screen's context
-    /// (this screen's goes back in first). The composer keeps it.
+    /// (this screen's goes back in first). The composer keeps it. While a
+    /// turn runs it waits behind it.
     func sendToThread(_ key: String, _ text: String) -> Bool {
-        guard let state = threadStates[key], !state.isOpening, state.preparing == nil else { return false }
+        guard let state = threadStates[key], state.context != nil, !state.isOpening, state.preparing == nil else { return false }
         if isStale(state, key: key) {
             refreshIfStale(key)
             return false
@@ -1144,7 +1237,24 @@ extension SpecReviewModel {
             remakeThreadEngine(key)
             return false
         }
-        return threadEngine(key)?.send(text) ?? false
+        claimThread(key)
+        return threadEngine(key)?.send(text, queues: true) ?? false
+    }
+
+    /// **Retry** on a failed reply follows `sendToThread`'s rules: no turn on an earlier screen's context. Another
+    /// screen's context in the chat gives way to this one's first.
+    private func retryThread(_ key: String) {
+        guard let state = threadStates[key], isReady(state, key: key) else { return }
+        guard ownsChat(key) else {
+            guard let again = remakeThreadEngine(key) else { return }
+            Task { [weak self] in
+                await again.value
+                if self?.ownsChat(key) == true { self?.retryThread(key) }
+            }
+            return
+        }
+        claimThread(key)
+        threadEngine(key)?.retry()
     }
 
     @discardableResult
@@ -1167,6 +1277,9 @@ extension SpecReviewModel {
                     workbenchID: workbenchID, rootAskID: rootAskID, itemKey: key, title: threadTitle(key), dbPool: dbPool,
                     writes: chatWrites)
             }
+            // Before the fetch: a turn that ends during it, or after it
+            // failed, asks this screen about the messages behind it.
+            _ = noteOtherTurn(key, conversationID: conversationID)
             let data = orphaned ? "" : try await cli.specReviewThreadContext(askID: askID, itemKey: key)
             await waitForOtherTurn(key, conversationID: conversationID)
             // A load meanwhile brought another result (the last poll, a
@@ -1220,19 +1333,27 @@ extension SpecReviewModel {
     /// that turn's end (its question to the author, filed against its ask)
     /// must run on the context it started with.
     private func waitForOtherTurn(_ key: String, conversationID: Int64?) async {
-        guard let chats, let conversationID else { return }
-        let chatKey = EmbeddedChatKey(contextType: SpecReviewThreadKey.contextType, contextID: threadContextID(key),
-                                      conversationID: conversationID)
-        while chats.loaded(chatKey)?.isBusy == true {
-            threadStates[key]?.waitsForOtherTurn = true
-            threadStates[key]?.otherTurnChat = chatKey
+        while let running = noteOtherTurn(key, conversationID: conversationID) {
             // Held weakly: a chat the center lets go ends the wait.
-            weak var engine = chats.loaded(chatKey)
+            weak var engine = chats?.loaded(running)
             _ = await Self.nextOutcome(of: engine)
             await engine?.finished()
         }
         threadStates[key]?.waitsForOtherTurn = false
         threadStates[key]?.otherTurnChat = nil
+    }
+
+    /// The thread's chat when it runs a turn now: this screen shows it and,
+    /// when drawn, decides about the messages behind it (`maySendWaiting`).
+    private func noteOtherTurn(_ key: String, conversationID: Int64?) -> EmbeddedChatKey? {
+        guard let conversationID else { return nil }
+        let chatKey = EmbeddedChatKey(contextType: SpecReviewThreadKey.contextType, contextID: threadContextID(key),
+                                      conversationID: conversationID)
+        guard chats?.loaded(chatKey)?.isBusy == true else { return nil }
+        threadStates[key]?.waitsForOtherTurn = true
+        threadStates[key]?.otherTurnChat = chatKey
+        claimDrawnThread(key)
+        return chatKey
     }
 
     /// The thread's chat in the app's center, once it was opened; nil
@@ -1245,6 +1366,14 @@ extension SpecReviewModel {
         return chats.loaded(chatKey)
     }
 
+    /// The chats the app holds for this review's threads, by item key: one this screen has not opened too (hidden when
+    /// an earlier drawer closed). Read only.
+    var loadedThreadChats: [String: EmbeddedChatEngine] {
+        let prefix = threadContextID("")
+        let held = chats?.loaded(type: SpecReviewThreadKey.contextType, idPrefix: prefix) ?? []
+        return Dictionary(held.map { (String($0.spec.key.contextID.dropFirst(prefix.count)), $0) }) { first, _ in first }
+    }
+
     /// Creates (or refreshes) the thread's chat in the app's center, and
     /// hands it to the thread center: a question closed meanwhile gets its
     /// follow-up there. Returns that registration (its first pass sends
@@ -1252,10 +1381,14 @@ extension SpecReviewModel {
     @discardableResult
     private func makeThreadEngine(_ key: String) -> Task<Void, Never>? {
         guard let chats, let state = threadStates[key], let context = state.context,
-              let conversationID = state.conversationID else { return nil }
+              let conversationID = state.conversationID,
+              threadCenter?.isRemoved(workbenchID: context.workbenchID) != true else { return nil }
         let spec = SpecReviewThreadSurface.spec(context: context, conversationID: conversationID, dbPool: dbPool)
         let chat = chats.engine(for: spec)
-        threadCenter?.noteInstalled(thread: context.contextID, turns: context.turns, chat: chat, in: chats)
+        savedThreadQueues.remove(key)
+        threadCenter?.noteInstalled(thread: context.contextID, turns: context.turns, result: state.fetchedFor,
+                                    chat: chat, in: chats)
+        claimDrawnThread(key)
         guard let threadCenter, !context.isOrphaned() else { return nil }
         // A follow-up turn (an author's answer) never runs on a stale
         // context: the center gets no chat, the thread reads again, and its
@@ -1296,20 +1429,24 @@ extension SpecReviewModel {
         }
     }
 
-    /// Reads the threads on dropped items, then the threads' questions and
+    /// Reads the threads on dropped items (with messages or unsent words), then the threads' questions and
     /// message counts for every item on the screen.
     func loadThreads() async {
         let workbenchID = ask.projectID
         let root = rootAskID
+        let held = loadedThreadChats.filter { Self.holdsUnsentWords($0.value) }.keys
+        let drafted = Set(threadDrafts.keys).union(held).map(threadContextID)
         do {
             let chain = try await dbPool.read { db in
-                try SpecReviewThreadQueries.chainThreads(db, workbenchID: workbenchID, rootAskID: root)
+                try SpecReviewThreadQueries.chainThreads(db, workbenchID: workbenchID, rootAskID: root, drafted: drafted)
             }
             let current = Set(threadItemKeys).union(orphans.map(\.key))
             let found = chain.filter { !current.contains($0.itemKey) }.map {
                 SpecReviewOrphanThread(key: $0.itemKey, title: SpecReviewOrphanThread.itemTitle($0.title))
             }
             if found != orphanThreads { orphanThreads = found }
+            let saved = Set(chain.filter(\.hasSavedQueue).map(\.itemKey))
+            if saved != savedThreadQueues { savedThreadQueues = saved }
         } catch {
             lastError = "Could not read the discussions: \(error.localizedDescription)"
         }
@@ -1335,12 +1472,24 @@ extension SpecReviewModel {
         refreshStaleThreads()
     }
 
+    /// Words of `key`'s thread that are not in its draft here: a chat the app holds answers for itself (it took the
+    /// saved queue), else the saved queue does.
+    private func hasUnsentWords(_ key: String) -> Bool {
+        loadedThreadChats[key].map(Self.holdsUnsentWords) ?? savedThreadQueues.contains(key)
+    }
+
+    private static func holdsUnsentWords(_ chat: EmbeddedChatEngine) -> Bool {
+        !chat.draft.isEmpty || !chat.waiting.isEmpty
+    }
+
     /// What `key`'s thread shows.
     func threadContent(_ key: String) -> SpecReviewThreadContent {
         var content = SpecReviewThreadContent()
         content.isOrphaned = isOrphanedItem(key)
+        content.hasUnsentWords = content.isOrphaned && hasUnsentWords(key)
         content.persistedMessageCount = threadMessageCounts[key] ?? 0
         content.isOpen = isThreadOpen(key)
+        content.isWorkbenchGone = threadCenter?.isRemoved(workbenchID: ask.projectID) ?? false
         guard let state = threadStates[key] else { return content }
         content.isOpening = state.isOpening
         content.isReading = state.isOpening || state.preparing != nil
@@ -1349,6 +1498,8 @@ extension SpecReviewModel {
         guard let engine = threadEngine(key) else { return content }
         content.isQueued = engine.isQueued
         content.isReplying = engine.isBusy
+        content.isFinishing = engine.isFinishing
+        content.waiting = engine.waiting.map { .init(id: $0.id, preview: $0.preview) }
         content.actionFeed = engine.actionFeed
         let contextID = threadContextID(key)
         let retryID = engine.canRetry && !engine.isBusy
@@ -1360,10 +1511,16 @@ extension SpecReviewModel {
             retryID: retryID
         )
         content.entries = entries.map { entry in
-            guard case let .finding(id, finding) = entry else { return entry }
-            var shown = finding
-            shown.status = proposalStatus(finding, thread: key)
-            return .finding(id: id, shown)
+            switch entry {
+            case let .finding(id, finding):
+                var shown = finding
+                shown.status = proposalStatus(finding, thread: key)
+                return .finding(id: id, shown)
+            case let .failed(id, message, detail, canRetry):
+                return .failed(id: id, message: message, detail: detail, canRetry: canRetry && isReady(state, key: key))
+            default:
+                return entry
+            }
         }
         return content
     }
@@ -1566,8 +1723,10 @@ extension SpecReviewModel {
             turns.concluding = false
             return failed("the thread did not take the turn")
         }
-        let outcome = await Self.nextOutcome(of: engine)
-        turns.concluding = false
+        // Over as the turn ends, not when this task runs again: a waiting
+        // message's turn has started by then, and it is no conclusion.
+        let outcome = await Self.nextOutcome(of: engine) { turns.concluding = false }
+        turns.concluding = false // also when the engine was freed
         // The case name only (FILES-01): its payload may carry the provider's text.
         guard case let .completed(_, result) = outcome else {
             return failed("the turn ended as \(String(describing: outcome).prefix { $0 != "(" })")
@@ -1579,10 +1738,16 @@ extension SpecReviewModel {
     /// The outcome of the engine's next turn to end; `.notStarted` when no
     /// turn will end — a queued turn withdrawn, the engine let go by the
     /// center (`onTurnDropped`), or freed — so the wait never hangs.
-    static func nextOutcome(of engine: EmbeddedChatEngine?) async -> EmbeddedChatEngine.TurnOutcome {
+    /// `ended` runs as that turn ends, in the engine's own step.
+    static func nextOutcome(
+        of engine: EmbeddedChatEngine?, ended: @escaping () -> Void = {}
+    ) async -> EmbeddedChatEngine.TurnOutcome {
         await withCheckedContinuation { continuation in
             let waiter = SpecReviewOutcomeWaiter(continuation)
-            guard let engine else { return waiter.resume(.notStarted(message: SpecReviewOutcomeWaiter.goneMessage)) }
+            guard let engine else {
+                ended()
+                return waiter.resume(.notStarted(message: SpecReviewOutcomeWaiter.goneMessage))
+            }
             let previous = engine.onTurnFinished
             let previousDropped = engine.onTurnDropped
             let restore = { [weak engine] in
@@ -1594,11 +1759,13 @@ extension SpecReviewModel {
             engine.onTurnFinished = { outcome in
                 restore()
                 previous?(outcome)
+                ended()
                 waiter.resume(outcome)
             }
             engine.onTurnDropped = {
                 restore()
                 previousDropped?()
+                ended()
                 waiter.resume(.notStarted(message: SpecReviewOutcomeWaiter.goneMessage))
             }
         }

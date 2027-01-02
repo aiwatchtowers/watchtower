@@ -31,6 +31,7 @@ final class InboxTuningTurnFanOut {
         let fanOut = InboxTuningTurnFanOut(conversationID: conversationID)
         byEngine.setObject(fanOut, forKey: engine)
         engine.onTurnFinished = { [weak fanOut] _ in fanOut?.notify() }
+        engine.onWaitingWhileIdle = { [weak fanOut] in fanOut?.look() }
         return fanOut
     }
 
@@ -44,6 +45,15 @@ final class InboxTuningTurnFanOut {
         for panel in panels {
             guard let chat = panel.chat, chat.isShowing(conversationID) else { continue }
             chat.refreshToolAccess()
+        }
+    }
+
+    /// A message waits on the idle engine: the panel that saw the lock held may be closed, so each open one looks
+    /// (and sends it, or arms its own backstop).
+    private func look() {
+        for panel in panels {
+            guard let chat = panel.chat, chat.isShowing(conversationID) else { continue }
+            chat.followTurns()
         }
     }
 

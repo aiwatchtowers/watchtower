@@ -10,4 +10,10 @@ package enum QueuedDraftQueries {
     package static func text(_ db: Database, key: String) throws -> String? {
         try String.fetchOne(db, sql: "SELECT text FROM chat_queued_drafts WHERE surface_key = ?", arguments: [key])
     }
+
+    /// The surface keys that start with `prefix` and have a queued text.
+    package static func keys(_ db: Database, prefix: String) throws -> [String] {
+        try String.fetchAll(db, sql: "SELECT surface_key FROM chat_queued_drafts WHERE substr(surface_key, 1, length(?)) = ?",
+                            arguments: [prefix, prefix])
+    }
 }

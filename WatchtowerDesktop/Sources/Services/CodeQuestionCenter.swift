@@ -739,7 +739,9 @@ final class CodeQuestionCenter {
     /// The Questions tab's ⌥⌘↩ on the open conversation, and the popover's
     /// after `beforeHanding` closed it.
     func handToClaude(_ question: CodeQuestionRef, beforeHanding: () -> Void = {}) {
-        guard let handoff, engine(for: question)?.isBusy != true,
+        let engine = engine(for: question)
+        // Words still waiting to go are not in the conversation yet.
+        guard let handoff, engine?.allowsHandOff != false,
               !deletingQuestions.contains(question.conversationID) else {
             beep()
             return

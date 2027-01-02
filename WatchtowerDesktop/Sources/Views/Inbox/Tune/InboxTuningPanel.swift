@@ -128,7 +128,7 @@ struct InboxTuningPanel: View {
     @ViewBuilder private var header: some View {
         if isEmpty {
             InboxTuningEmptyState(figures: chat.figures.map(InboxTuningTexts.figures),
-                                  starters: toolsState == .on ? chat.figures.map(InboxTuningTexts.starters) ?? [] : []) {
+                                  starters: toolsState == .on && engine.waiting.isEmpty ? chat.figures.map(InboxTuningTexts.starters) ?? [] : []) {
                 chat.send(starter: $0)
             }
             if toolsState == .off { noToolsCard }

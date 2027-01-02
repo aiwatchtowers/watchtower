@@ -212,6 +212,212 @@ final class AutomationDraftSaveTests: XCTestCase {
         XCTAssertEqual(reply?.status, "complete", "the turn ended by itself, never cut short")
     }
 
+    /// An idle engine may hold messages that wait for a turn run elsewhere: letting go of it would lose them.
+    func testReleaseWaitsForMessagesThatWait() async throws {
+        let ai = ScriptedAIService()
+        let pool = try XCTUnwrap(self.pool)
+        let center = EmbeddedChatCenter { spec, gate in
+            EmbeddedChatEngine(spec: spec, store: DatabaseEmbeddedChatStore(dbPool: pool,
+                                                                            conversationID: spec.key.conversationID ?? 0),
+                               aiService: ai, gate: gate)
+        }
+        let draft = try insertDraft()
+        let key = EmbeddedChatKey(contextType: "automation_draft", contextID: "d1", conversationID: draft)
+        let engine = center.engine(for: ChatSurfaceSpec(
+            key: key, persistence: .database(conversationID: draft), toolAccess: .draftOnly, ownerInstructions: false,
+            systemPrompt: { "S" }, emptyHint: ""))
+        engine.setTurnHeldElsewhere(true)
+        engine.draft = "Draft it"
+        XCTAssertTrue(engine.sendDraft())
+        XCTAssertFalse(engine.isBusy)
+
+        var released = false
+        let release = Task {
+            await center.releaseWhenIdle(key)
+            released = true
+        }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(released, "a waiting message holds the release")
+        XCTAssertTrue(center.loaded(key) === engine)
+
+        engine.setTurnHeldElsewhere(false)
+        await engine.started()
+        ai.emit(.text("Drafted."))
+        ai.finish()
+        await release.value
+        XCTAssertNil(center.loaded(key))
+        XCTAssertEqual(ai.calls.map { $0.persist?.ownerText }, ["Draft it"])
+    }
+
+    // MARK: - Words the draft's chat did not send
+
+    /// A draft chat whose reply runs with "And on Mondays" waiting behind it, and the save that waits for it.
+    private struct SavedMidReply {
+        let ai: ScriptedAIService
+        let mirror: WordsMirror
+        let center: EmbeddedChatCenter
+        let model: AutomationsViewModel
+        let engine: EmbeddedChatEngine
+        let conversationID: Int64
+        let save: Task<Void, Never>
+    }
+
+    private static let waiting = "And on Mondays"
+
+    private func chatSpec(_ type: String, _ contextID: String, _ conversationID: Int64) -> ChatSurfaceSpec {
+        ChatSurfaceSpec(
+            key: EmbeddedChatKey(contextType: type, contextID: contextID, conversationID: conversationID),
+            persistence: .database(conversationID: conversationID), toolAccess: .draftOnly, ownerInstructions: false,
+            systemPrompt: { "S" }, emptyHint: "")
+    }
+
+    private func saveMidReply() async throws -> SavedMidReply {
+        let ai = ScriptedAIService()
+        let mirror = WordsMirror()
+        let pool = try XCTUnwrap(self.pool)
+        let center = EmbeddedChatCenter(draftMirror: mirror) { spec, gate in
+            EmbeddedChatEngine(spec: spec, store: DatabaseEmbeddedChatStore(dbPool: pool,
+                                                                            conversationID: spec.key.conversationID ?? 0),
+                               aiService: ai, gate: gate, draftMirror: mirror)
+        }
+        let draft = try insertDraft()
+        let engine = center.engine(for: chatSpec("automation_draft", "d1", draft))
+        XCTAssertTrue(engine.send("Draft it"))
+        await engine.started()
+        engine.draft = Self.waiting
+        XCTAssertTrue(engine.sendDraft())
+        XCTAssertEqual(engine.waiting.count, 1)
+        let model = makeViewModel()
+        model.embeddedChats = center
+        model.refresh()
+        let save = Task { await model.draftSaved(contextID: "d1", conversationID: draft, automationID: 7) }
+        let left = await waitForCondition { model.draftRows.isEmpty }
+        XCTAssertTrue(left, "the save waits for the reply")
+        return SavedMidReply(ai: ai, mirror: mirror, center: center, model: model, engine: engine,
+                             conversationID: draft, save: save)
+    }
+
+    /// The reply failed after Save: the message that waited is the automation chat's draft, once.
+    func testWaitingWordsReachTheAutomationsChatWhenTheReplyFails() async throws {
+        let saved = try await saveMidReply()
+        saved.ai.finish(throwing: URLError(.networkConnectionLost))
+        await saved.save.value
+
+        let spec = chatSpec("automation", "7", saved.conversationID)
+        XCTAssertEqual(saved.mirror.texts, [spec.key: Self.waiting], "a relaunch would not lose them either")
+        XCTAssertEqual(saved.center.engine(for: spec).draft, Self.waiting)
+        XCTAssertEqual(saved.mirror.texts, [:], "given back once")
+        XCTAssertEqual(saved.ai.calls.count, 1, "nothing was sent")
+        XCTAssertEqual(saved.model.movedChats, [:], "no open chat was replaced")
+    }
+
+    /// The owner stopped the reply, and typed on: a quote that waited leads its words, what was typed follows.
+    func testWaitingWordsReachTheAutomationsChatWhenTheOwnerStops() async throws {
+        let saved = try await saveMidReply()
+        saved.engine.addQuote("every Friday")
+        saved.engine.draft = "or daily"
+        XCTAssertTrue(saved.engine.sendDraft())
+        saved.engine.draft = "typed"
+        saved.engine.stop()
+        await saved.save.value
+
+        let words = saved.center.engine(for: chatSpec("automation", "7", saved.conversationID)).draft
+        XCTAssertTrue(words.contains("> every Friday"), words)
+        XCTAssertTrue(words.hasSuffix("\(Self.waiting)\nor daily\ntyped"), words)
+        XCTAssertEqual(saved.ai.calls.count, 1)
+    }
+
+    func testAWaitingMessageThatWasSentIsNotCarried() async throws {
+        let saved = try await saveMidReply()
+        saved.ai.emit(.text("Drafted."), .turnComplete("Drafted."), .done)
+        saved.ai.finish()
+        let went = await waitForCondition { saved.ai.calls.count == 2 }
+        guard went else { return XCTFail("the waiting message did not go") }
+        saved.ai.emit(.text("Done."), .turnComplete("Done."), .done)
+        saved.ai.finish()
+        await saved.save.value
+
+        XCTAssertEqual(saved.mirror.texts, [:])
+        XCTAssertEqual(saved.center.engine(for: chatSpec("automation", "7", saved.conversationID)).draft, "")
+        XCTAssertEqual(saved.ai.calls.map { $0.persist?.ownerText }, ["Draft it", Self.waiting])
+    }
+
+    /// The automation's own chat has messages and is open: it stays, and the words go ahead of what is typed there.
+    func testWaitingWordsGoAheadOfTheOpenAutomationChatsDraft() async throws {
+        let existing = try await pool.write { db -> Int64 in
+            let id = try ChatConversationQueries.create(db, title: "Automation: Digest", contextType: "automation",
+                                                        contextID: "7").id
+            try TestDatabase.insertChatMessage(db, conversationID: id, role: "user", text: "older line")
+            return id
+        }
+        let saved = try await saveMidReply()
+        let open = saved.center.engine(for: chatSpec("automation", "7", existing))
+        open.draft = "typed"
+        saved.ai.finish(throwing: URLError(.networkConnectionLost))
+        await saved.save.value
+
+        XCTAssertEqual(open.draft, "\(Self.waiting)\ntyped")
+        XCTAssertTrue(saved.center.loaded(open.spec.key) === open)
+        XCTAssertEqual(saved.mirror.texts, [:], "shown once")
+        XCTAssertEqual(saved.model.movedChats, [:])
+    }
+
+    /// An open automation chat with no message yet is deleted by the move: its engine goes, its typed words follow the
+    /// carried ones, and the editor is told to open the chat again.
+    func testWaitingWordsReplaceAnOpenEmptyAutomationChat() async throws {
+        let empty = try await pool.write { db in
+            try ChatConversationQueries.create(db, title: "Automation: Digest", contextType: "automation",
+                                               contextID: "7").id
+        }
+        let saved = try await saveMidReply()
+        let open = saved.center.engine(for: chatSpec("automation", "7", empty))
+        open.draft = "typed"
+        saved.ai.finish(throwing: URLError(.networkConnectionLost))
+        await saved.save.value
+
+        XCTAssertNil(saved.center.loaded(open.spec.key))
+        XCTAssertEqual(saved.model.movedChats, [7: 1])
+        XCTAssertEqual(saved.center.engine(for: chatSpec("automation", "7", saved.conversationID)).draft,
+                       "\(Self.waiting)\ntyped")
+    }
+
+    /// The old composer is emptied and the panel switched in one step: nothing can be typed into it in between.
+    func testThePanelSwitchesAsTheWordsAreTaken() async throws {
+        let pool = try XCTUnwrap(self.pool)
+        let center = EmbeddedChatCenter(draftMirror: WordsMirror()) { spec, gate in
+            EmbeddedChatEngine(spec: spec, store: DatabaseEmbeddedChatStore(dbPool: pool,
+                                                                            conversationID: spec.key.conversationID ?? 0),
+                               aiService: ScriptedAIService(), gate: gate)
+        }
+        let draft = try insertDraft()
+        let engine = center.engine(for: chatSpec("automation_draft", "d1", draft))
+        engine.draft = "typed"
+        let model = makeViewModel()
+        model.embeddedChats = center
+        var switched = false
+        let taken = expectation(description: "the words were taken")
+        withObservationTracking { _ = engine.draft } onChange: {
+            Task { @MainActor in
+                XCTAssertTrue(switched, "the panel still shows the emptied composer")
+                taken.fulfill()
+            }
+        }
+        await model.draftSaved(contextID: "d1", conversationID: draft, automationID: 7) { switched = true }
+        await fulfillment(of: [taken])
+        XCTAssertEqual(engine.draft, "")
+    }
+
+    /// The move was refused: the words stay with their chat.
+    func testWaitingWordsStayWithAChatThatCouldNotMove() async throws {
+        let saved = try await saveMidReply()
+        saved.model.chatWrites = .notReady
+        saved.ai.finish(throwing: URLError(.networkConnectionLost))
+        await saved.save.value
+
+        XCTAssertNotNil(saved.model.lastError)
+        XCTAssertEqual(saved.mirror.texts, [chatSpec("automation_draft", "d1", saved.conversationID).key: Self.waiting])
+    }
+
     /// The chat path: the editor still holds the draft (`openNewDrafts`) and
     /// the automation already has a chat with messages, so nothing moves.
     /// The editor's draft is dropped too, so a re-read never lists it again.
@@ -339,4 +545,12 @@ final class AutomationDraftSaveTests: XCTestCase {
         XCTAssertEqual(editor.settleUnwatched(key), 7)
         XCTAssertNil(editor.saving[key])
     }
+}
+
+@MainActor
+private final class WordsMirror: EmbeddedDraftMirror {
+    private(set) var texts: [EmbeddedChatKey: String] = [:]
+    func save(_ text: String, for key: EmbeddedChatKey) { texts[key] = text }
+    func clear(for key: EmbeddedChatKey) { texts[key] = nil }
+    func restore(for key: EmbeddedChatKey) -> String? { texts[key] }
 }

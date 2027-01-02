@@ -64,13 +64,13 @@ The prompt has one copy, in Go. The Mac panel and the hub start the same child.
 - On a timeout it emits an error event: code `internal`, reason `conversation_busy`, retryable. Under the lock, a turn id that already has rows answers `turn_exists`. Neither writes anything.
 - A composed Retry names the reply it reruns (`--expect-reply`). When a newer turn has followed that reply, the child refuses with `stale_retry` and the Mac drops the Retry quietly.
 - The child ignores SIGPIPE, so a closed stdout still finalizes the turn (`TestQueryCompose_ClosedStdoutStillFinalizes`).
-- **Busy on the Mac.** `EmbeddedChatErrorClassifier` maps `conversation_busy` to a line that says a reply is already running. The text goes back to the composer and nothing is written (CHAT-01).
+- **Busy on the Mac.** `EmbeddedChatErrorClassifier` maps `conversation_busy` to a line that says a reply is already running. The text goes back to the composer and nothing is written (CHAT-01). A waiting message that meets it instead stays first and goes at the next look at the lock ([embedded-chat.md](embedded-chat.md)).
 
 ### The Mac follows the lock
 
 - `InboxTuningChat.followTurns` runs on every `feedRevision` bump, at init and on a conversation switch. `ChatTurnLockProbe` opens the lock file read-only without creating it, tries `LOCK_EX|LOCK_NB` and lets go at once; no file means free. It pairs with Go's `TurnLockPathFor` and `ProbeLockFile`.
 - The turn is judged by its owner, not by `engine.isBusy`: the Mac's own child may still hold the lock as it exits.
-- While another process holds the lock, the newest partial reply says the answer comes from the iPhone and is `pending`: an unfinished question card is not drawn raw and cannot be answered. The Mac offers no Stop and no Retry (`EmbeddedChatEngine.turnHeldElsewhere`).
+- While another process holds the lock, the newest partial reply says the answer comes from the iPhone and is `pending`: an unfinished question card is not drawn raw and cannot be answered. The Mac offers no Stop and no Retry (`EmbeddedChatEngine.turnHeldElsewhere`); a message typed meanwhile waits and goes once the lock is free.
 - When the phone's turn ends in a retryable error and the lock is free, the Mac offers Retry for it.
 - A backstop loop runs only while a foreign turn shows, because a child killed with `kill -9` makes no commit that would wake the observation.
 

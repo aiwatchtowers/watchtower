@@ -14,4 +14,11 @@ package protocol EmbeddedAttachmentTray: AnyObject {
     /// The turn was refused with `attachment_missing`: the files it carried go (a file attached meanwhile stays) and
     /// the tray asks to attach them again.
     func filesExpired(_ sent: [Int64])
+    /// A waiting message took these files: they leave the draft (`sendableIDs`) but stay attached.
+    func setAside(_ ids: [Int64])
+    /// Files set aside come back to the draft in this order, behind `sent` (the files of a turn that has not started)
+    /// and ahead of the draft's own.
+    func takeBack(_ ids: [Int64], behind sent: [Int64])
+    /// The owner dropped the waiting message that holds these files: they are deleted.
+    func discardAside(_ ids: [Int64])
 }

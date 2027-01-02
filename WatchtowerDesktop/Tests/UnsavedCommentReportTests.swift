@@ -576,10 +576,104 @@ final class UnsavedCommentReportTests: XCTestCase {
         model.setThreadDraft(key, "")
         let queued = await settles { model.threadEngine(key)?.isQueued == true }
         XCTAssertTrue(queued)
-        XCTAssertFalse(asks.hasUnsavedComment(askID: askID), "sent")
+        XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "it waits for a slot, not sent yet")
         threads.stop(key)
         XCTAssertEqual(model.threadDrafts[key], words)
         XCTAssertTrue(asks.hasUnsavedComment(askID: askID))
+    }
+
+    /// Words that came back to a hidden discussion, or still wait behind its reply, are in its chat, not in the field.
+    func testADiscussionsWordsInItsChatCount() async throws {
+        let key = SpecReviewThreadKey.documentKey
+        XCTAssertTrue(gate.tryAcquire(UUID()), "another chat holds the only slot")
+        let model = try await makeModel()
+        let threads = try XCTUnwrap(model.threads)
+        threads.open(key)
+        let ready = await settles { model.threadEngine(key) != nil && model.threadStates[key]?.preparing == nil }
+        XCTAssertTrue(ready)
+        let chat = try XCTUnwrap(model.threadEngine(key))
+        XCTAssertFalse(asks.hasUnsavedComment(askID: askID))
+        chat.draft = words
+        XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "a failed reply gave them back")
+        XCTAssertEqual(asks.unsentDiscussionTitle(askID: askID), model.threadTitle(key))
+        chat.draft = " \n"
+        XCTAssertFalse(asks.hasUnsavedComment(askID: askID), "blank")
+
+        XCTAssertTrue(threads.send(key, "one"))
+        XCTAssertTrue(chat.isQueued)
+        XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "it waits for a slot")
+        XCTAssertEqual(asks.unsentDiscussionTitle(askID: askID), model.threadTitle(key))
+        XCTAssertTrue(threads.send(key, "two"))
+        XCTAssertEqual(chat.waiting.count, 1)
+        XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "it waits behind the first")
+        chat.stop()
+    }
+
+    /// The drawer closed with a hidden discussion and opened again: its screen never opened that discussion, but the
+    /// words in its chat still hold the answer back. Asking makes no chat.
+    func testAHiddenDiscussionsWordsCountForTheNextDrawer() async throws {
+        let key = SpecReviewThreadKey.documentKey
+        let chat = try await chatOfAClosedDrawer(key)
+        let model = try await makeModel()
+        XCTAssertNil(model.threadStates[key])
+        XCTAssertFalse(asks.hasUnsavedComment(askID: askID))
+        chat.draft = words
+        XCTAssertTrue(asks.hasUnsavedComment(askID: askID))
+        XCTAssertEqual(asks.unsentDiscussionTitle(askID: askID), model.threadTitle(key))
+        XCTAssertNil(model.threadStates[key])
+        XCTAssertEqual(chats.count, 1)
+    }
+
+    private func chatOfAClosedDrawer(_ key: String) async throws -> EmbeddedChatEngine {
+        let closed = try await makeModel()
+        closed.openThread(key)
+        let ready = await settles { closed.threadEngine(key) != nil && closed.threadStates[key]?.preparing == nil }
+        XCTAssertTrue(ready)
+        closed.hideThread(key)
+        return try XCTUnwrap(closed.threadEngine(key))
+    }
+
+    /// The owner has no field to clear the words of a dropped item in: they hold nothing back.
+    func testWordsOfADroppedItemDoNotCount() async throws {
+        let model = try await makeModel()
+        model.setThreadDraft("bs:9", words)
+        XCTAssertFalse(asks.hasUnsavedComment(askID: askID))
+        XCTAssertNil(asks.unsentDiscussionTitle(askID: askID))
+        model.setThreadDraft("bs:2", words)
+        XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "an item of the author loop")
+        XCTAssertEqual(asks.unsentDiscussionTitle(askID: askID), model.threadTitle("bs:2"))
+    }
+
+    /// Two windows show one discussion: typing in one changes the other's field, and the field typed in keeps its
+    /// cursor.
+    func testASecondWindowsFieldFollowsTheTyping() async throws {
+        let key = SpecReviewThreadKey.documentKey
+        let threads = SpecReviewThreadCenter(
+            dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner(stdout: Data("1".utf8))),
+            delivery: SessionLineDelivery(terminalCenter: nil), pollInterval: .seconds(3600))
+        defer { threads.stop() }
+        var fields: [NSTextView] = []
+        var screens: [Screen] = []
+        defer { screens.forEach { $0.close() } }
+        for _ in 0..<2 {
+            let model = try await makeModel(threads: threads)
+            let screen = host(DiscussionHost(model: model, key: key), model: model)
+            screens.append(screen)
+            try press("Discuss", in: screen.window)
+            fields.append(try await textField(in: screen.window))
+        }
+        type(words, into: fields[0])
+        let followed = await settles { fields[1].string == words }
+        XCTAssertTrue(followed)
+        fields[0].setSelectedRange(NSRange(location: 3, length: 0))
+        fields[0].insertText("!", replacementRange: fields[0].selectedRange())
+        let again = await settles { fields[1].string == "Say! why a day" }
+        XCTAssertTrue(again)
+        XCTAssertEqual(fields[0].string, "Say! why a day")
+        XCTAssertEqual(fields[0].selectedRange(), NSRange(location: 4, length: 0))
+        type("", into: fields[1])
+        let cleared = await settles { fields[0].string.isEmpty }
+        XCTAssertTrue(cleared, "sent or erased there")
     }
 
     /// The Mac says which hidden discussion stopped an answer, by the discussion's own title.
@@ -673,11 +767,11 @@ final class UnsavedCommentReportTests: XCTestCase {
     }
 
     /// A drawer's model on the ask, with the app's embedded chats.
-    private func makeModel() async throws -> SpecReviewModel {
+    private func makeModel(threads: SpecReviewThreadCenter? = nil) async throws -> SpecReviewModel {
         let ask = try XCTUnwrap(asks.openAsks[projectID]?.first { $0.id == askID })
         let runner = FakeCLIRunner(stdout: Data("data".utf8))
         let model = SpecReviewModel(ask: ask, dbPool: pool, cli: WorkbenchCLI(runner: runner), asks: asks, chats: chats,
-                                    chatWrites: .fake(pool)) { _ in try await parkUntilTaskCancelled() }
+                                    chatWrites: .fake(pool), threadCenter: threads) { _ in try await parkUntilTaskCancelled() }
         model.configuredProvider = { .claude }
         await model.load()
         return model

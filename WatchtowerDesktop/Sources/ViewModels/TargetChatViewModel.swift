@@ -132,6 +132,7 @@ final class TargetChatViewModel {
     /// Only real user turns fire it — action follow-ups and system notices do
     /// not. Never fires an AI call by itself; nil by default.
     var onUserMessage: ((String) -> Void)?
+    @ObservationIgnored private var briefTurn: BriefTurn?
 
     /// Cards whose write is under way (an Approve, Approve all, or an
     /// execute-mode auto-apply waiting for the database, board #670): still
@@ -247,6 +248,11 @@ final class TargetChatViewModel {
         center?.markShown(spec.key)
         engine.onTurnFinished = { [weak self] outcome in self?.turnFinished(outcome) }
         refreshBrainstorm()
+        // A turn withdrawn from the gate has no outcome; a shutdown's running turn still gets its own.
+        engine.onTurnDropped = { [weak self] in
+            guard let self, !self.engine.isBusy else { return }
+            endBriefTurn(.over(error: nil))
+        }
         startMessageObservation(conversationID: conversationID)
         actionFeed.start(conversationID: conversationID)
         if toolsAvailable == nil {
@@ -415,9 +421,36 @@ final class TargetChatViewModel {
 
     // MARK: - Commands
 
-    /// Sends the composer's text as an owner turn. `pressed`: false when the app sends it (a brief).
-    func send(pressed: Bool = true) {
-        engine.sendDraft(pressed: pressed)
+    /// Sends the composer's text as an owner turn; during a turn it waits. `queues`: false for a prompt the app wrote
+    /// (a next-step button): refused during a turn, it stays in the field.
+    func send(queues: Bool = true) {
+        engine.sendDraft(queues: queues)
+    }
+
+    /// Sends the composer's text as a brief: the app's own turn, never queued. Nil when it was refused. The engine is
+    /// idle then, so the next turn that ends is this one.
+    func sendBrief() -> BriefTurn? {
+        guard engine.sendDraft(pressed: false, queues: false) else { return nil }
+        let turn = BriefTurn()
+        briefTurn = turn
+        return turn
+    }
+
+    /// How a brief's own turn ended: the owner's queued message may start in the same pass, so `isStreaming` and
+    /// `errorMessage` do not tell.
+    @MainActor
+    final class BriefTurn {
+        enum End: Equatable {
+            case over(error: String?)
+            case notStarted(message: String?)
+        }
+
+        fileprivate(set) var end: End?
+    }
+
+    private func endBriefTurn(_ end: BriefTurn.End) {
+        briefTurn?.end = end
+        briefTurn = nil
     }
 
     /// D14: this chat holds only the brainstorm `text` — one owner message,
@@ -445,13 +478,17 @@ final class TargetChatViewModel {
     }
 
     /// Retries the failed latest turn, as the chat's Retry does: the owner's
-    /// message is not written again. True once the run has started.
-    func retryBrainstorm() async -> Bool {
+    /// message is not written again. The run's own turn once it started (or
+    /// waits for a slot), nil when it did not.
+    func retryBrainstorm() async -> BriefTurn? {
         errorMessage = nil
         engine.retry()
-        guard isStreaming else { return false }
+        guard isStreaming else { return nil }
+        let turn = BriefTurn()
+        briefTurn = turn
         await engine.started()
-        return isStreaming
+        if case .notStarted = turn.end { return nil }
+        return turn
     }
 
     // MARK: - Brainstorm
@@ -632,6 +669,11 @@ final class TargetChatViewModel {
         }
         actionFeed.refresh()
         reloadTarget()
+        if case .notStarted = outcome {
+            endBriefTurn(.notStarted(message: errorMessage))
+        } else {
+            endBriefTurn(.over(error: errorMessage))
+        }
         releaseHeldFollowUps()
         viewModel.load()
         onTargetActivity?()
