@@ -52,9 +52,9 @@ package enum SpecReviewThreadQueries {
     }
 
     /// Which of these reviews (by their first ask) are over: the last ask of
-    /// the chain is withdrawn or approved, or the ask is gone. An open ask,
-    /// or an answer that is not an approval (changes asked for: a next round
-    /// may follow), keeps a review going.
+    /// the chain is approved, or the ask is gone. An open ask, an answer that
+    /// is not an approval (changes asked for: a next round may follow) and a
+    /// withdrawn ask (the agent is told to file it again) keep a review going.
     package static func endedReviews(_ db: Database, rootAskIDs: [Int64]) throws -> Set<Int64> {
         guard !rootAskIDs.isEmpty else { return [] }
         let going = try Int64.fetchSet(db, sql: """
@@ -69,8 +69,8 @@ package enum SpecReviewThreadQueries {
                 FROM chain c JOIN owner_asks a ON a.id = c.id GROUP BY c.root
             )
             SELECT r.root FROM review r JOIN owner_asks a ON a.id = r.last
-            WHERE r.is_open OR (a.status != 'withdrawn' AND
-                CASE WHEN json_valid(a.answer) THEN COALESCE(json_extract(a.answer, '$.verdict'), '') ELSE '' END != 'approved')
+            WHERE r.is_open OR
+                CASE WHEN json_valid(a.answer) THEN COALESCE(json_extract(a.answer, '$.verdict'), '') ELSE '' END != 'approved'
             """, arguments: StatementArguments(rootAskIDs + [Int64(chainMaxDepth)]))
         return Set(rootAskIDs).subtracting(going)
     }

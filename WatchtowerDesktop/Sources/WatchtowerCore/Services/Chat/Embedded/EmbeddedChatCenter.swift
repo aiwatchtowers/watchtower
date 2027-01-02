@@ -66,8 +66,8 @@ package final class EmbeddedChatCenter {
     /// id of the same type — its context id changed under it (a workbench
     /// merge re-keyed the conversation) — moved to `spec.key`, running turn
     /// and all, so one conversation never has two engines. nil when
-    /// `spec.key` already has one or none is held. Opt-in: only a surface
-    /// whose context id can change calls it (the "Not clear?" chat).
+    /// `spec.key` already has one or none is held. Opt-in: a surface whose
+    /// context id names its workbench calls it.
     package func adopt(_ spec: ChatSurfaceSpec) -> EmbeddedChatEngine? {
         guard engines[spec.key] == nil, let conversationID = spec.key.conversationID,
               let old = engines.keys.first(where: {

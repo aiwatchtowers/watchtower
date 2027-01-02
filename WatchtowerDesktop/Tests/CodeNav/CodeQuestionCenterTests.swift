@@ -751,6 +751,23 @@ final class CodeQuestionCenterTests: XCTestCase {
         XCTAssertEqual(page.proposals.count, 2, "the new engine has its owner")
     }
 
+    /// `workbench merge` re-keyed the question: its loaded chat moves to the new key, so it never has two.
+    func testAMergedWorkbenchsQuestionKeepsItsChat() async throws {
+        let (center, _, buffer) = makeCenter()
+        await center.askAI(bufferID: buffer.id, project: project, root: root)
+        await center.quickAction(.explain, workbenchID: project.id)
+        let engine = try XCTUnwrap(center.engine(workbenchID: project.id))
+        let old = engine.spec.key
+        let ref = try XCTUnwrap(center.questionRef(try XCTUnwrap(old.conversationID)))
+        let into = Workbench(row: Row(["id": 10, "name": "merged", "folder_path": folder.path]))
+        let moved = center.engine(for: CodeQuestionRef(project: into, root: into.mainCodeRoot,
+                                                       conversationID: ref.conversationID, origin: ref.origin))
+        XCTAssertTrue(moved === engine)
+        XCTAssertTrue(engine.spec.key.contextID.hasPrefix("10:"))
+        XCTAssertNil(center.embeddedChats?.loaded(old))
+        await reply("Because.", after: 1, engine: engine)
+    }
+
     // MARK: Pin to inspector
 
     /// Pin moves the open conversation into the inspector's Questions tab:

@@ -27,7 +27,7 @@ On the Mac you can send in any assistant chat while it answers: a target's **Ass
 
 - **Edit** puts a waiting message back in the field. **Remove** (the **x**) drops it together with its files.
 - **Stop** (Esc) stops the answer and puts every waiting message back in the field, in order, ahead of what you typed. A failed answer does the same, and nothing is sent.
-- With text in the field the round button is Send, so clear it to get **Stop**. In a panel that Esc closes, a small **Stop** stands above the field.
+- With text in the field the round button is Send, so clear it to get **Stop**. In a spec review thread, and in a panel that Esc closes, a small **Stop** stands above the field.
 - While messages wait, you can't retry, regenerate, edit an older message or switch versions.
 
 After a restart, the waiting messages of a chat come back as one unsent draft. Their files are gone and quoted passages come back as plain text. Text already back in the field is not kept, and the connect and setup assistants keep nothing.

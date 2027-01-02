@@ -339,6 +339,112 @@ extension SpecReviewModelTests {
         XCTAssertEqual(model.threadStates[Self.key]?.fetchedFor, model.row?.resultFingerprint)
     }
 
+    /// The drawer opens again while the turn runs, and its `thread-context` call is held; `result` is what the review
+    /// holds by then. The call fails once `fails` and `park` let it.
+    private func reopenedWithItsDataHeld(
+        _ ai: ScriptedAIService,
+        _ threads: SpecReviewThreadCenter,
+        result: String,
+        park: FetchPark,
+        fails: Bool = false
+    ) async throws -> SpecReviewModel {
+        let earlier = try await drawnModel(ai, threads: threads)
+        try await sendBehind(earlier, ai, ["first"])
+        earlier.threadHidden(Self.key)
+        try setRow(status: "done", result: result)
+        let held = FakeCLIRunner(stdout: Data("data".utf8))
+        if fails { held.shouldThrow = URLError(.cannotOpenFile) }
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(Self.key)"]
+        held.onRun = { args in if args == fetch { await park.hold() } }
+        runner = held
+        let model = try await makeThreadModel(ai, threads: threads)
+        await model.load()
+        model.openThread(Self.key)
+        model.threadShown(Self.key)
+        let isHeld = await metWithinTurns { park.parked }
+        guard isHeld else {
+            XCTFail("the data is not fetched with that call")
+            throw CancellationError()
+        }
+        return model
+    }
+
+    /// The earlier turn ends while the reopened screen still fetches its data: that screen decides already.
+    func testAWaitingMessageObeysTheReopenedScreenWhileItsDataLoads() async throws {
+        try await checkAWaitingMessageObeysTheReopenedScreenWhileItsDataLoads(changed: false)
+    }
+
+    func testAWaitingMessageObeysTheReopenedScreenWhileItsDataLoadsWithAnotherResult() async throws {
+        try await checkAWaitingMessageObeysTheReopenedScreenWhileItsDataLoads(changed: true)
+    }
+
+    private func checkAWaitingMessageObeysTheReopenedScreenWhileItsDataLoads(changed: Bool) async throws {
+        let ai = ScriptedAIService()
+        let threads = try questions()
+        defer { threads.stop() }
+        let park = FetchPark()
+        defer { park.open() }
+        try fileNextAsk(after: nil)
+        let model = try await reopenedWithItsDataHeld(
+            ai, threads, result: changed ? changedResult() : kindsResultJSON(), park: park)
+        XCTAssertEqual(model.threadContent(Self.key).waiting.map(\.preview), ["first"], "the screen shows it")
+        complete(ai)
+        let settled = await metWithinTurns { model.threadDrafts[Self.key] != nil || ai.calls.count > 2 }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(model.threadDrafts[Self.key], changed ? "first" : nil)
+        XCTAssertEqual(ai.calls.count, changed ? 2 : 3)
+        if ai.calls.count > 2 { complete(ai) }
+        park.open()
+        let opened = await metWithinTurns {
+            model.threadStates[Self.key]?.context != nil && model.threadStates[Self.key]?.preparing == nil
+        }
+        guard opened else { return XCTFail("the thread did not open") }
+        XCTAssertEqual(model.threadStates[Self.key]?.fetchedFor, model.row?.resultFingerprint)
+        XCTAssertEqual(model.threadStates[Self.key]?.waitsForOtherTurn, false)
+    }
+
+    /// The fetch fails first: the waiting message still goes, or comes back when the result changed.
+    func testAWaitingMessageOutlivesAFailedFetch() async throws {
+        try await checkAWaitingMessageOutlivesAFailedFetch(changed: false)
+    }
+
+    func testAWaitingMessageOutlivesAFailedFetchWithAnotherResult() async throws {
+        try await checkAWaitingMessageOutlivesAFailedFetch(changed: true)
+    }
+
+    private func checkAWaitingMessageOutlivesAFailedFetch(changed: Bool) async throws {
+        let ai = ScriptedAIService()
+        let threads = try questions()
+        defer { threads.stop() }
+        let park = FetchPark()
+        defer { park.open() }
+        try fileNextAsk(after: nil)
+        let model = try await reopenedWithItsDataHeld(
+            ai, threads, result: changed ? changedResult() : kindsResultJSON(), park: park, fails: true)
+        park.open()
+        let failed = await metWithinTurns { model.threadContent(Self.key).loadError != nil }
+        XCTAssertTrue(failed)
+        XCTAssertEqual(model.threadContent(Self.key).waiting.map(\.preview), ["first"], "the screen still shows it")
+        XCTAssertFalse(model.sendToThread(Self.key, "second"), "the thread is not open")
+        complete(ai)
+        let settled = await metWithinTurns { model.threadDrafts[Self.key] != nil || ai.calls.count > 2 }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(model.threadDrafts[Self.key], changed ? "first" : nil)
+        XCTAssertEqual(ai.calls.count, changed ? 2 : 3)
+        if ai.calls.count > 2 { complete(ai) }
+        let ended = await metWithinTurns { model.threadEngine(Self.key)?.isBusy != true }
+        guard ended else { return XCTFail("the turn did not end") }
+
+        runner.shouldThrow = nil
+        model.openThread(Self.key)
+        let opened = await metWithinTurns {
+            model.threadStates[Self.key]?.context != nil && model.threadStates[Self.key]?.preparing == nil
+        }
+        guard opened else { return XCTFail("the thread did not open") }
+        XCTAssertNil(model.threadContent(Self.key).loadError)
+        XCTAssertEqual(model.threadStates[Self.key]?.waitsForOtherTurn, false)
+    }
+
     /// A message sent while Fix drafts its conclusion is an ordinary turn: its reply is not taken for a conclusion.
     func testAMessageBehindAConclusionIsNoConclusion() async throws {
         let ai = ScriptedAIService()
@@ -508,7 +614,7 @@ extension SpecReviewModelTests {
     }
 
     /// Words typed in a thread that has no message yet are on no list of discussions once a re-run drops their item:
-    /// the screen still lists them, or a Stream Deck press would be refused over words nobody can find.
+    /// the screen still lists them, or nobody could find them.
     func testAKeptDraftOfAThreadWithoutMessagesIsListedOnceItsItemIsDropped() async throws {
         let ai = ScriptedAIService()
         let threads = try questions()
@@ -529,11 +635,11 @@ extension SpecReviewModelTests {
         XCTAssertNoThrow(try section.inspect().find(SpecReviewThreadFoldedLine.self), "folded, with a way to open it")
     }
 
-    /// A draft goes with its review: an approved or withdrawn one leaves nothing, one sent back for changes keeps the
-    /// words for the next round.
+    /// A draft goes with its approved review. One sent back for changes keeps the words for the next round, and a
+    /// withdrawn ask for the one the agent files in its place.
     func testADraftGoesWithItsReview() async throws {
         let ai = ScriptedAIService()
-        for (status, answer, kept) in [("answered", #"{"verdict":"approved"}"#, false), ("withdrawn", "", false),
+        for (status, answer, kept) in [("answered", #"{"verdict":"approved"}"#, false), ("withdrawn", "", true),
                                        ("delivered", #"{"verdict":"changes"}"#, true), ("open", "", true)] {
             let threads = try questions()
             defer { threads.stop() }
@@ -575,7 +681,8 @@ extension SpecReviewModelTests {
         XCTAssertFalse(asks.hasUnsavedComment(askID: askID))
     }
 
-    /// Two screens on one thread have one draft: the last change wins, and returned words go ahead of it.
+    /// Two screens on one thread have one draft: the last change wins, returned words go ahead of it, and the other
+    /// screen's field is told of each change. The one typed in is not: it holds what it shows.
     func testTwoScreensOnOneThreadShareItsDraft() async throws {
         let ai = ScriptedAIService()
         let threads = try questions()
@@ -584,12 +691,52 @@ extension SpecReviewModelTests {
         try await sendBehind(earlier, ai, ["first"])
         let later = try await makeThreadModel(ai, threads: threads)
         await later.load()
+        later.threadShown(Self.key)
+        func told() -> [Int] { [earlier, later].map { $0.threadContent(Self.key).draftRestore } }
         earlier.setThreadDraft(Self.key, "earlier")
+        XCTAssertEqual(told(), [0, 1])
         later.setThreadDraft(Self.key, "later")
+        XCTAssertEqual(told(), [1, 1])
+        later.setThreadDraft(Self.key, "later")
+        XCTAssertEqual(told(), [1, 1], "nothing changed")
         XCTAssertEqual(earlier.threadDrafts[Self.key], "later")
         earlier.stopThread(Self.key)
         await earlier.threadEngine(Self.key)?.finished()
         XCTAssertEqual(later.threadDrafts[Self.key], "first\nlater")
+        XCTAssertEqual(told(), [2, 2])
+
+        later.setThreadDraft(SpecReviewThreadKey.documentKey, "elsewhere")
+        XCTAssertEqual(told(), [2, 2], "another thread's words")
+        later.setThreadDraft(Self.key, "")
+        XCTAssertNil(earlier.threadDrafts[Self.key], "sent there")
+        XCTAssertEqual(told(), [3, 2])
+    }
+
+    /// `workbench merge` re-keyed the thread's conversation while the app held its chat and its unsent words: both
+    /// move to the new key as the review opens.
+    func testAMergedWorkbenchsThreadKeepsItsChatAndItsWords() async throws {
+        let ai = ScriptedAIService()
+        let threads = try questions()
+        defer { threads.stop() }
+        let earlier = try await drawnModel(ai, threads: threads)
+        earlier.setThreadDraft(Self.key, "typed")
+        let chat = try XCTUnwrap(earlier.threadEngine(Self.key))
+        earlier.threadHidden(Self.key)
+        let (from, pool) = (projectID, try XCTUnwrap(pool))
+        projectID = try await pool.write { d in
+            let into = try TestDatabase.insertWorkbench(d, folder: NSTemporaryDirectory() + "merged")
+            try d.execute(sql: "UPDATE owner_asks SET project_id = ? WHERE project_id = ?", arguments: [into, from])
+            try d.execute(sql: """
+                UPDATE chat_conversations SET context_id = ? || substr(context_id, length(?) + 1) WHERE context_type = ?
+                """, arguments: ["\(into):", "\(from):", SpecReviewThreadKey.contextType])
+            return into
+        }
+
+        let model = try await reopened(ai, threads)
+        XCTAssertEqual(model.ask.projectID, projectID)
+        XCTAssertTrue(model.threadEngine(Self.key) === chat, "one conversation never has two chats")
+        XCTAssertEqual(model.threadDrafts[Self.key], "typed")
+        XCTAssertEqual(threads.threadDrafts.count, 1, "nothing stays under the old key")
     }
 
     // MARK: - The thread's view
@@ -651,6 +798,27 @@ extension SpecReviewModelTests {
         content.isFinishing = false
         content.isQueued = true
         XCTAssertThrowsError(try stop("next"), "a slot wait is no running turn")
+    }
+
+    /// A message waiting for a slot has its own Cancel, which a filled field does not hide. The thread's own line is
+    /// for an orphaned thread, which has no field to say it.
+    func testASlotWaitCanBeCancelledWithTextInTheField() throws {
+        var content = SpecReviewThreadContent(isOpen: true)
+        content.isReplying = true
+        let replying = try view(content, draft: "next").composer(.constant("next")).inspect()
+        XCTAssertThrowsError(try replying.find(button: "Cancel"), "it runs")
+        content.isQueued = true
+        let line = "Queued: other chats are replying. It starts when one finishes."
+        var stops = 0
+        let stop = { stops += 1 }
+        let drawn = SpecReviewThreadView(content: content, onSend: { _ in true }, onAddToReview: { _ in }, onHide: {},
+                                         initialDraft: "next", onStop: stop)
+        XCTAssertThrowsError(try drawn.inspect().find(text: line), "said once")
+        try drawn.composer(.constant("next")).inspect().find(button: "Cancel").tap()
+        XCTAssertEqual(stops, 1)
+        content.isOrphaned = true
+        XCTAssertNoThrow(try view(content).inspect().find(text: line))
+        XCTAssertThrowsError(try view(content).inspect().find(button: "Cancel"))
     }
 
     func testAThreadShowsItsWaitingMessages() throws {

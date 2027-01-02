@@ -89,7 +89,8 @@ final class SpecReviewThreadQueriesTests: XCTestCase {
         }
     }
 
-    /// A review ends with its last ask: approved or withdrawn. Changes asked for, or an open round, keep it going.
+    /// A review ends with its last ask approved. Changes asked for, an open round and a withdrawn ask (the agent files
+    /// it again) keep it going.
     func testEndedReviewsReadTheLastAskOfTheChain() throws {
         try db.write { d in
             let p = try TestDatabase.insertWorkbench(d)
@@ -106,12 +107,12 @@ final class SpecReviewThreadQueriesTests: XCTestCase {
             }
             let (approved, changes) = (#"{"verdict":"approved"}"#, #"{"verdict":"changes"}"#)
             let ended = try [
-                chain([("answered", approved)]), chain([("delivered", approved)]), chain([("withdrawn", "")]),
+                chain([("answered", approved)]), chain([("delivered", approved)]),
                 chain([("delivered", changes), ("delivered", approved)])
             ]
             let going = try [
                 chain([("open", "")]), chain([("answered", changes)]), chain([("delivered", changes), ("open", "")]),
-                chain([("withdrawn", ""), ("open", "")]), chain([("delivered", "{not json")])
+                chain([("withdrawn", ""), ("open", "")]), chain([("withdrawn", "")]), chain([("delivered", "{not json")])
             ]
             let found = try SpecReviewThreadQueries.endedReviews(d, rootAskIDs: ended + going + [9999])
             XCTAssertEqual(found, Set(ended + [9999]), "an unknown ask has no review")

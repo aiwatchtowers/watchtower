@@ -122,9 +122,12 @@ final class SpecReviewThreadCenter {
     var fixDrafts: [String: SpecReviewFixDraft] = [:]
     /// The words in each thread's field that were not sent, by thread key
     /// (`SpecReviewModel.threadDrafts` reads its ask's). Not observed: the
-    /// field holds what it shows. An entry goes when its words are sent or
-    /// erased, and with its review (`dropEndedDrafts`).
+    /// field holds what it shows, and `setDraft` tells the other screens. An
+    /// entry goes when its words are sent or erased, and with its review
+    /// (`dropEndedDrafts`).
     @ObservationIgnored var threadDrafts: [String: String] = [:]
+    /// The open review screens: two windows may show one thread.
+    @ObservationIgnored private let screens = NSHashTable<SpecReviewModel>.weakObjects()
 
     @ObservationIgnored private let dbPool: DatabasePool
     @ObservationIgnored private let cli: any SpecReviewQuestionFiling
@@ -429,6 +432,29 @@ final class SpecReviewThreadCenter {
     }
 
     // MARK: - Unsent words
+
+    /// A screen wrote `thread`'s draft (nil: sent or erased): the others
+    /// show it. The screen itself is not told, as its field holds the words.
+    func setDraft(_ thread: String, _ text: String?, from screen: SpecReviewModel) {
+        guard threadDrafts[thread] != text else { return }
+        threadDrafts[thread] = text
+        for other in screens.allObjects where other !== screen { other.draftChangedElsewhere(thread: thread) }
+    }
+
+    /// A review screen read its ask: it follows the drafts of its threads.
+    /// The review's drafts under another workbench's id (a merge re-keyed
+    /// its threads) move to this one's, ahead of what is there.
+    func addScreen(_ screen: SpecReviewModel) {
+        screens.add(screen)
+        let (bench, review) = ("\(screen.ask.projectID)", "\(screen.rootAskID)")
+        for (thread, text) in threadDrafts {
+            let parts = thread.split(separator: ":", maxSplits: 2).map(String.init)
+            guard parts.count == 3, parts[1] == review, parts[0] != bench else { continue }
+            threadDrafts[thread] = nil
+            let moved = "\(bench):\(review):\(parts[2])"
+            threadDrafts[moved] = threadDrafts[moved].map { "\(text)\n\($0)" } ?? text
+        }
+    }
 
     /// Drops the unsent words of the reviews that are over
     /// (`SpecReviewThreadQueries.endedReviews`): no screen shows them again.

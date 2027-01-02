@@ -60,7 +60,7 @@ action: nav:connections
 1. Open **Connections**. A card with no account shows **Connect with Claude** next to **Connect**. You also find it in a source's add-account row, in the **Connect…** menu, beside **Set up for my company**, as **Set up with Claude** at the top of every step of **Set up for my company**, on the **Use my own Google project** page, and on the setup Connect step.
 2. The assistant opens on the right. To switch between Claude and Codex, use the menu in its header.
 3. Press **Start**. In browser mode, press **Guide me in words** instead if you would rather click yourself. If Chrome isn't connected, the panel asks first: connect it and press **Check again**, or press **Continue without the browser**.
-4. Do what it asks: sign in, press **Allow**, paste a secret into the card and press **Send**, or press **Confirm** on a confirm card. You can ask a question at any point; mid-answer it waits its turn.
+4. Do what it asks: sign in, press **Allow**, paste a secret into the card and press **Send**, or press **Confirm** on a confirm card. While the field is on you can ask a question; mid-answer it waits its turn.
 5. When it says the source is connected, close the panel. Pick boards, teams or spaces as usual if it hasn't already.
 
 **Set up by hand** opens today's screen for that connector. It shows before you press **Start** and after a failure; while the assistant works, press **Cancel** first. Closing the panel stops the assistant but not a sign-in already running: finish it in the browser, and a Slack sign-in carries on under **Connections → Slack**. Open the panel again and the assistant picks up from what is already done.

@@ -381,7 +381,7 @@ final class CodeQuestionCenter {
         let spec = CodeQuestionSurface.spec(
             workbench: question.project, origin: question.origin, conversationID: conversationID, dbPool: dbPool
         ) { [weak self] in self?.questionContexts[conversationID] }
-        let engine = embeddedChats.engine(for: spec)
+        let engine = embeddedChats.adopt(spec) ?? embeddedChats.engine(for: spec)
         if ownedEngines[conversationID]?.engine !== engine {
             ownedEngines[conversationID] = WeakChatEngine(engine: engine)
             engine.onTurnFinished = { [weak self] outcome in

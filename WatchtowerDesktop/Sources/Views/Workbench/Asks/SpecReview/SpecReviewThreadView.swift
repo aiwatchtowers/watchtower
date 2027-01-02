@@ -279,9 +279,12 @@ struct SpecReviewThreadView: View {
                 }
             }
             if content.isQueued {
-                Text("Queued: other chats are replying. It starts when one finishes.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                // A thread with a field says it there, with Cancel.
+                if content.isOrphaned {
+                    Text("Queued: other chats are replying. It starts when one finishes.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             } else if content.isReplying {
                 HStack(spacing: Spacing.compact) {
                     ProgressView().controlSize(.mini)
@@ -312,18 +315,18 @@ struct SpecReviewThreadView: View {
         .showsActionCards(of: content.actionFeed)
         // The unsent words outlive this view: kept by the screen.
         .onAppear { if draft.isEmpty { draft = initialDraft } }
-        // The screen rewrote the draft (Stop put a withdrawn message back):
-        // the open composer shows it. The draft has two writers — the
-        // owner's keystrokes (each one reaches the screen through
-        // `onDraftChange`) and the screen's restore, which puts the
-        // withdrawn text ahead of the screen's copy of what was typed — so
-        // the restored draft already holds every typed word, and replacing
-        // the field with it loses none.
+        // Something else rewrote the draft: Stop put a withdrawn message
+        // back, ahead of the screen's copy of what was typed, or the owner
+        // typed or sent in another window. Each keystroke here reaches that
+        // copy through `onDraftChange`, so replacing the field with it loses
+        // no word; this field's own typing never comes back this way.
         .onChange(of: content.draftRestore) { draft = initialDraft }
     }
 
     func composer(_ text: Binding<String>) -> some View {
         ChatComposerBar(
+            status: content.isQueued ? .queued : nil,
+            onCancelQueued: onStop,
             // Esc needs the focus in the field: with text in it, this is the Stop to click.
             onStop: content.isReplying && !content.isQueued && !content.isFinishing ? onStop : nil,
             input: ChatComposerField(
