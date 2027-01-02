@@ -4,7 +4,8 @@ import WatchtowerCore
 
 /// The body of a session's Watchman view (`.sessionWatchman`): the line left for the owner in its terminal, if any,
 /// over the chat with Watchman and its side panel (`WatchmanSessionView`, spec 2026-12-09-watchman-mode §4). A session
-/// handed over with no goal keeps the plain look: who has it and every armed target over it, each with its link.
+/// with no goal keeps its terminal and Workchat; a view left open over one shows the plain look: who has it and every
+/// armed target over it, each with its link.
 struct SessionWatchmanView: View {
     let vm: WorkbenchesViewModel
     let projectID: Int64

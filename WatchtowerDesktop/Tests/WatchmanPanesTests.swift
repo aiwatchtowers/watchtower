@@ -288,7 +288,7 @@ final class WatchmanPanesTests: XCTestCase {
         defer { window.close() }
         weak var shown = WatchmanSessionView.model(p.center, session: first)
         try XCTUnwrap(shown, "the view on screen holds it").openProgress()
-        await untilObserved { shown?.progress != nil && shown?.follow != nil }
+        await untilObserved { shown?.progress != nil && shown?.isFollowed == true }
 
         try await p.write { try TestDatabase.setSessionTarget($0, session: second, target: goal) }
         await untilHeld(p, [second])
@@ -297,8 +297,34 @@ final class WatchmanPanesTests: XCTestCase {
         XCTAssertTrue(after === shown)
         XCTAssertTrue(after.showsProgress)
         XCTAssertNil(after.progressError)
-        XCTAssertNotNil(after.follow, "the view that left does not close the chat of the one that came")
+        XCTAssertTrue(after.isFollowed, "the view that left does not close the chat of the one that came")
         XCTAssertNotNil(chats.opened(target: goal))
+    }
+
+    /// Two windows on one session share its model and its chat: one window closed, the other's chat is still looked at.
+    func testAClosedWindowLeavesTheOthersChatFollowed() async throws {
+        let p = try await page(reply: Self.progressReply)
+        wireReads(p)
+        let pool = p.pool
+        let engines = EmbeddedChatCenter { makeSurfaceEngine($0, dbPool: pool, ai: ScriptedAIService(), gate: $1) }
+        p.center.chats = WatchmanChats(find: { _ in 1 }, make: { target, conversation in
+            WatchmanChat(targetID: target, conversationID: conversation, dbPool: pool, center: engines, writes: .fake(pool),
+                         decide: { _, _ in nil }, lockHeld: { _ in false })
+        })
+        p.show(.session(p.first))
+        let (one, _) = try await hosted(p)
+        defer { one.close() }
+        let (two, _) = try await hosted(p)
+        defer { two.close() }
+        weak var shown = WatchmanSessionView.model(p.center, session: p.first)
+        await untilObserved { shown?.progress != nil && shown?.isFollowed == true }
+
+        two.contentView = nil
+        try await settle(try XCTUnwrap(one.contentView))
+        XCTAssertEqual(shown?.isFollowed, true, "the window still open follows its chat")
+        one.contentView = nil
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotEqual(shown?.isFollowed, true, "no window is left")
     }
 
     /// Two goals in a split, `first` and `second` each on its own; `third` on a task of the second goal when asked for.

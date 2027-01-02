@@ -223,7 +223,7 @@ How each feature works now: its parts, contracts, writers, failures and limits. 
   - [Watchman: stalled sessions](watchman-stall.md): how a stall is found, the ping, the restart and the park, long tool calls and restart chains.
   - [Watchman: sub-sessions](watchman-sub-sessions.md): how a parent's hand-over covers its helpers, and what one Take back releases.
   - [Watchman: wait points and the twin worker](watchman-twin.md): the `watchman_items` rows, their leases, how the twin decides and acts, and failures.
-  - [Watchman: the session view on the Mac](watchman-view.md): the view that replaces the terminal of a goal's one session: which session that is, the line in the others, side panel, goal chat and the plain pane without a goal.
+  - [Watchman: the session view on the Mac](watchman-view.md): the view that replaces the terminal of a goal's one session: which session that is, the line in the others, side panel and goal chat.
 
 ## iPhone, hub and relay
 

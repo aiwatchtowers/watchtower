@@ -122,7 +122,7 @@ A goal's main session has a Watchman chat on the phone, and Watchman can be star
 - "images need a provider that reads them" (or "PDFs need …") under your message: the AI provider in use cannot read that file; remove the file, or switch the provider in Settings.
 - "A Watchman decision no longer shown here" on the phone: your tower refused a judgement after its decision left the chat, or after **Take back**; it stays over the session until **Dismiss**.
 - No view here: another session of the goal has it; click **With Watchman**.
-- A session handed over without a goal keeps the plain look: what it was handed over through, and its links.
+- A session handed over without a goal has no Watchman view: it keeps its terminal and Workchat.
 
 ## Related
 <!-- learn: none -->

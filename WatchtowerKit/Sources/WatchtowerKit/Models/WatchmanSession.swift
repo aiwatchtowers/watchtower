@@ -260,8 +260,12 @@ public struct WatchmanSession: SliceMirror, Identifiable {
     /// tower. `armedTargetID` is then the target that session is held through, if any.
     public let armedSessionID: Int64
     /// The session that shows the Watchman view of the goal this one shows too: this one opens as itself. 0 on that
-    /// session, on one without a goal, and from an older tower.
+    /// session, on one without a goal, and from an older tower (`knowsUmbrellas` tells that one apart).
     public let umbrellaSessionID: Int64
+    /// The tower that wrote the record picks one session of a goal to show it: the record always has the umbrella's
+    /// key, 0 included. False from an older tower, where each covered session shows the goal itself. The phone keeps a
+    /// record as it came, so one stored by an older phone reads the same.
+    public let knowsUmbrellas: Bool
     /// Something in the session waits for the owner, by the tower's rule; false from an older tower.
     public let waitsForOwner: Bool
     /// The session's own instruction, whole.
@@ -292,6 +296,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         armedTargetID: Int64 = 0,
         armedSessionID: Int64 = 0,
         umbrellaSessionID: Int64 = 0,
+        knowsUmbrellas: Bool = true,
         waitsForOwner: Bool = false,
         instruction: String = "",
         goal: Goal? = nil,
@@ -308,6 +313,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         self.armedTargetID = armedTargetID
         self.armedSessionID = armedSessionID
         self.umbrellaSessionID = umbrellaSessionID
+        self.knowsUmbrellas = knowsUmbrellas
         self.waitsForOwner = waitsForOwner
         self.instruction = instruction
         self.goal = goal
@@ -364,6 +370,7 @@ public struct WatchmanSession: SliceMirror, Identifiable {
         armedTargetID = try values.decodeIfPresent(Int64.self, forKey: .armedTargetID) ?? 0
         armedSessionID = try values.decodeIfPresent(Int64.self, forKey: .armedSessionID) ?? 0
         umbrellaSessionID = try values.decodeIfPresent(Int64.self, forKey: .umbrellaSessionID) ?? 0
+        knowsUmbrellas = values.contains(.umbrellaSessionID)
         waitsForOwner = try values.decodeIfPresent(Bool.self, forKey: .waitsForOwner) ?? false
         instruction = try values.decodeIfPresent(String.self, forKey: .instruction) ?? ""
         goal = try values.decodeIfPresent(Goal.self, forKey: .goal)
