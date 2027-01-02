@@ -154,49 +154,61 @@ func TestRunsProgram(t *testing.T) {
 }
 
 // The guard has a few seconds for a call, and an agent writes its length: a
-// text of any shape is read in one pass. Linear is measured as scaling, not
-// as a wall-clock bound: the CPU time of one call on a text against that of
-// growth calls on texts growth times shorter, the same bytes in all. Linear
-// work costs about the same both ways, quadratic work growth times more for
-// the long text. Each side keeps its cheapest of interleaved samples, more of
-// them while the ratio looks too high. The long text stays under
-// maxCommandBytes, so every reader runs on both.
+// text of any shape is read in one pass, under maxCommandBytes by every reader
+// and past it, where the text is still read for the names.
 func TestRunsProgramLongText(t *testing.T) {
 	programs := []string{"apply_patch", "applypatch"}
-	const (
-		growth                 = 8
-		maxRatio               = 3 // growth is what quadratic work reads
-		minSamples, maxSamples = 3, 7
-		longBytes              = 60_000
-	)
 	for _, unit := range []string{"|cat", ";ls 'a'", "{a,b}", "{a,", "$(", "echo $?;", "<<A\n", "cat <<'A'\nA\n", "'", "`", "> a ", " apply_patch", "\\\n"} {
 		text := func(size int) string { return "rg apply_patch ." + strings.Repeat(unit, size/len(unit)) }
-		short, long := text(longBytes/growth), text(longBytes)
-		require.LessOrEqual(t, len(long), maxCommandBytes)
-		bestShort, bestLong := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
-		for i := 0; i < maxSamples && (i < minSamples || bestLong > maxRatio*bestShort); i++ {
-			bestShort = min(bestShort, cpuTime(t, func() {
-				for range growth {
-					RunsProgram(short, programs)
-				}
-			}))
-			bestLong = min(bestLong, cpuTime(t, func() { RunsProgram(long, programs) }))
-		}
-		t.Logf("%q: %v long, %v short", unit, bestLong, bestShort)
-		if bestLong > maxRatio*bestShort {
-			t.Fatalf("%q: %d bytes took %v of CPU, %d texts of 1/%d of them %v: not linear", unit, longBytes, bestLong, growth, growth, bestShort)
-		}
 
-		// Past maxCommandBytes the text is still read for the names.
-		longer := strings.Repeat(unit, maxCommandBytes/len(unit)+1)
-		assert.False(t, RunsProgram("apply_patch p;"+longer, nil), unit)
-		assert.True(t, RunsProgram("rg apply_patch ."+longer, programs), unit)
+		short, long := text(60_000/8), text(60_000)
+		require.LessOrEqual(t, len(long), maxCommandBytes)
+		assertLinearRead(t, unit, programs, short, long, 8, 3)
+
+		short, long = text(500_000/7), text(500_000)
+		require.Greater(t, len(short), maxCommandBytes)
+		assert.True(t, assertLinearRead(t, unit, programs, short, long, 7, 1), unit)
+		assert.False(t, RunsProgram("apply_patch p;"+strings.Repeat(unit, 500_000/len(unit)), nil), unit)
 	}
 }
 
-// cpuTime is the user plus system CPU time the process spends running f.
-// Unlike the wall clock it does not grow while other processes have the
-// machine.
+// assertLinearRead fails unless RunsProgram reads long in linear time, and
+// returns what it says of long. Linear is measured as scaling, not as a
+// wall-clock bound: the CPU time of one call on long against that of growth
+// calls on short, a text growth times shorter, so the same bytes in all.
+// Linear work costs about the same both ways, quadratic work growth times
+// more for long. Each side keeps its cheapest of interleaved samples, at
+// least minSamples and more while the ratio looks too high: up to
+// maxSamples, fewer when it is far too high to be noise.
+func assertLinearRead(t *testing.T, unit string, programs []string, short, long string, growth, minSamples int) (runs bool) {
+	t.Helper()
+	const (
+		maxRatio               = 3
+		farRatio               = 2 * maxRatio
+		farSamples, maxSamples = 3, 7
+	)
+	bestShort, bestLong := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	for n := 1; n <= maxSamples; n++ {
+		bestShort = min(bestShort, cpuTime(t, func() {
+			for range growth {
+				RunsProgram(short, programs)
+			}
+		}))
+		bestLong = min(bestLong, cpuTime(t, func() { runs = RunsProgram(long, programs) }))
+		if n >= minSamples && bestLong <= maxRatio*bestShort || n >= farSamples && bestLong > farRatio*bestShort {
+			break
+		}
+	}
+	t.Logf("%q: %d bytes %v, %d texts of 1/%d of them %v", unit, len(long), bestLong, growth, growth, bestShort)
+	if bestLong > maxRatio*bestShort {
+		t.Fatalf("%q: %d bytes took %v of CPU, %d texts of 1/%d of them %v: not linear", unit, len(long), bestLong, growth, growth, bestShort)
+	}
+	return runs
+}
+
+// cpuTime is the user plus system CPU time the process spends running f. It
+// leaves out the waits for a core, which the wall clock counts, but can still
+// rise with load: compare best samples by their ratio, not with a bound.
 func cpuTime(t *testing.T, f func()) time.Duration {
 	t.Helper()
 	used := func() time.Duration {
