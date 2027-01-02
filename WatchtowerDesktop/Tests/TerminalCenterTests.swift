@@ -1899,7 +1899,7 @@ final class TerminalCenterTests: XCTestCase {
         XCTAssertNil(sessions[0].onOwnerInput, "a closed process reports no input")
     }
 
-    // MARK: - Hand to Claude Code (spec 2026-10-02 §9.5)
+    // MARK: - Hand to Session (spec 2026-10-02 §9.5)
 
     private func bracketedPasteBytes(_ text: String) -> [UInt8] {
         [0x1B, 0x5B, 0x32, 0x30, 0x30, 0x7E] + Array(text.utf8) + [0x1B, 0x5B, 0x32, 0x30, 0x31, 0x7E]

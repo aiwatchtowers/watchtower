@@ -391,7 +391,7 @@ struct AutomationEditorPanel: View {
     }
 
     private var dryRunAgain: (() -> Void)? {
-        guard let chat, chat.toolsAvailable, !chat.engine.isBusy else { return nil }
+        guard let chat, chat.toolsAvailable, !chat.engine.isBusy, chat.engine.waiting.isEmpty else { return nil }
         return { chat.dryRunAgain() }
     }
 

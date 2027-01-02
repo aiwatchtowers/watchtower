@@ -732,9 +732,8 @@ const chatContextsStep = "chat_conversations"
 // workbench_id (tools.pinWorkbenchArg) rather than its context; a pending or
 // approved one is closed as failed (closeChatProposals), never re-pinned:
 // the owner approved those arguments (AGENT-07), and B's paths and folder
-// names need not mean the same on A. The ask
-// explain chats' queued follow-ups (`chat_queued_drafts`, keyed by the
-// chat's surface key) move with them.
+// names need not mean the same on A. The unsent
+// texts of these chats (`chat_queued_drafts`) move with them.
 func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 	from, into := strconv.FormatInt(m.from, 10)+":", strconv.FormatInt(m.into, 10)+":"
 	if _, err := tx.ExecContext(ctx, `UPDATE agent_actions SET context_id = ?
@@ -760,28 +759,40 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 		into, from, db.SpecReviewThreadContextType, db.AskExplainContextType, db.SessionDecisionDiscussContextType, from, from); err != nil {
 		return err //nolint:wrapcheck // Merge names the step
 	}
-	// The "Not clear?" chats' queued follow-ups follow their conversations:
-	// the Desktop keys them `owner_ask_explain.<wb>:<ask>.<conversation>`, or
-	// `owner_ask_explain.<wb>:<ask>:<item>.<conversation>` for an item chat
-	// (spec 2026-11-27 D3); the `<wb>:` prefix re-keys both shapes.
-	draftFrom, draftInto := db.AskExplainDraftKeyPrefix(m.from), db.AskExplainDraftKeyPrefix(m.into)
-	if _, err := tx.ExecContext(ctx, `UPDATE chat_queued_drafts SET surface_key = ? || substr(surface_key, length(?) + 1)
-		WHERE substr(surface_key, 1, length(?)) = ?`, draftInto, draftFrom, draftFrom, draftFrom); err != nil {
-		return err //nolint:wrapcheck // Merge names the step
-	}
-	// A decision's "Discuss" chat drafts: `session_decision_discuss.<wb>:<decision>.<conversation>`.
-	discussFrom, discussInto := db.SessionDecisionDiscussDraftKeyPrefix(m.from), db.SessionDecisionDiscussDraftKeyPrefix(m.into)
-	if _, err := tx.ExecContext(ctx, `UPDATE chat_queued_drafts SET surface_key = ? || substr(surface_key, length(?) + 1)
-		WHERE substr(surface_key, 1, length(?)) = ?`, discussInto, discussFrom, discussFrom, discussFrom); err != nil {
-		return err //nolint:wrapcheck // Merge names the step
-	}
 	// A branch name never holds a colon (git refuses one): a rest with a
 	// colon is already `f<folder>:<branch>`.
-	_, err = tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? ||
+	if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? ||
 		CASE WHEN instr(substr(context_id, length(?) + 1), ':') > 0 THEN '' ELSE 'f' || ? || ':' END
 		|| substr(context_id, length(?) + 1)
 		WHERE context_type = 'review_reviewer' AND substr(context_id, 1, length(?)) = ?`,
-		into, from, m.fromHome, from, from, from)
+		into, from, m.fromHome, from, from, from); err != nil {
+		return err //nolint:wrapcheck // Merge names the step
+	}
+	return reKeyUnsentTexts(ctx, tx, m)
+}
+
+// reKeyUnsentTexts moves the unsent texts of the chats reKeyChats moved. The
+// Desktop saves one under `<context type>.<context id>.<conversation>`, so the
+// context id changes inside it by the same rules. OR REPLACE: a row already on
+// the new key is a leftover of the same conversation, whose words were B's
+// until now.
+func reKeyUnsentTexts(ctx context.Context, tx *sql.Tx, m *merger) error {
+	from, into := strconv.FormatInt(m.from, 10)+":", strconv.FormatInt(m.into, 10)+":"
+	for _, kind := range []string{"code_question", db.SpecReviewThreadContextType, db.AskExplainContextType,
+		db.SessionDecisionDiscussContextType} {
+		oldKey, newKey := kind+"."+from, kind+"."+into
+		if _, err := tx.ExecContext(ctx, `UPDATE OR REPLACE chat_queued_drafts
+			SET surface_key = ? || substr(surface_key, length(?) + 1)
+			WHERE substr(surface_key, 1, length(?)) = ?`, newKey, oldKey, oldKey, oldKey); err != nil {
+			return err //nolint:wrapcheck // Merge names the step
+		}
+	}
+	oldKey, newKey := "review_reviewer."+from, "review_reviewer."+into
+	_, err := tx.ExecContext(ctx, `UPDATE OR REPLACE chat_queued_drafts SET surface_key = ? ||
+		CASE WHEN instr(substr(surface_key, length(?) + 1), ':') > 0 THEN '' ELSE 'f' || ? || ':' END
+		|| substr(surface_key, length(?) + 1)
+		WHERE substr(surface_key, 1, length(?)) = ?`,
+		newKey, oldKey, m.fromHome, oldKey, oldKey, oldKey)
 	return err //nolint:wrapcheck // Merge names the step
 }
 

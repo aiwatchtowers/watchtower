@@ -69,7 +69,7 @@ func FindSubagentContext(ctx context.Context, convs []Conversation, toolUseID st
 	for _, c := range convs {
 		if p, ok := pulledOf(c); ok {
 			if res, err := p.ReadSubagent(ctx, c, toolUseID); err != nil || res != nil {
-				return res, "", err
+				return withoutSilent(c.harnessID(), res), "", err
 			}
 			continue
 		}
@@ -82,7 +82,7 @@ func FindSubagentContext(ctx context.Context, convs []Conversation, toolUseID st
 				return nil, "", err
 			}
 			if res != nil {
-				return res, path, nil
+				return withoutSilent(c.harnessID(), res), path, nil
 			}
 			continue
 		}
@@ -97,7 +97,7 @@ func FindSubagentContext(ctx context.Context, convs []Conversation, toolUseID st
 			return nil, "", err
 		}
 		if res != nil {
-			return res, path, nil
+			return withoutSilent(c.harnessID(), res), path, nil
 		}
 	}
 	return nil, "", fmt.Errorf("subagent %s not found", toolUseID)

@@ -1,8 +1,55 @@
-# Strong-tier cost fixes — daemon cadence gates + attempt budgets (2026-09-13)
+# Attempt budgets and cadence gates of background AI
 
-- Audit finding H2 / owner decision 9: four daemon-side pipelines were re-running strong-tier AI calls on cadences that didn't actually check whether new work existed, or without any budget on repeated failure. No new config keys anywhere in this wave — every threshold is a code constant.
-- **Daily rollup (`internal/digest/pipeline.go`'s `runDailyRollupForDate`):** previously regenerated every cycle it was reached. Now gated on new material — an existing daily row for today is left alone unless a channel digest newer than that row's `created_at` has landed since (lexical string comparison on the shared `created_at` format; a re-upserted channel digest with changed content always bumps `created_at`, so "new" and "changed" are the same signal here). `storeDigest` gained a `resetReadOnWrite bool` parameter; only the daily call site passes `true` (a new `db.ResetDigestReadAt` clears `read_at` so a regenerated rollup surfaces as unread again) — the channel and weekly call sites pass `false` and are otherwise untouched, and `false` is pinned to never clear `read_at` even across an unrelated re-upsert of the same row.
-- **Day plan / briefing (`internal/daemon/daemon.go`):** a real-attempt budget, `maxDailyAIAttempts = 3` per pipeline per calendar day, persisted to `day_plan_attempts.txt`/`briefing_attempts.txt` (the `last_briefing.txt` marker-file family, so it survives a daemon restart — an in-memory-only counter would not). `shouldRunDayPlan`/`shouldRunBriefing` gain an early-return once the day's budget is spent; `runDayPlanPhase`/`phaseBriefing` record an attempt **only when the underlying `Run`/`RunForDate` call returns a real error** — a benign skip (`(0, nil)`/`(nil, nil)`, e.g. no current user, nothing to summarize) never consumes budget. A one-time "giving up for `<date>` after 3 failed attempts, will retry tomorrow" log line fires exactly when the 3rd failure spends the budget, not on every subsequent silent skip that day — an owner can now tell "not generated yet" from "gave up for today" instead of an unbounded stream of identical `pipeline_runs` error rows.
-- **Next-step per-target budget (migration 00068, `next_step_attempts`/`next_step_attempted_at` on `targets`):** the daemon's next-step generator gets the same 3/day cap, but **per target** rather than daemon-wide (`internal/targets/nextstep.go`'s `nextAttemptCount`) — a target edited since its last attempt, or whose last attempt was a prior UTC calendar day, gets a fresh budget of 3 rather than one straggler call. `GetTargetsNeedingNextStep`'s eligibility predicate excludes only a target that has exhausted today's budget with no fresh edit; `GenerateAllNextSteps` now returns `(done, attempted, err)` so an all-failed batch (`attempted > 0 && done == 0`) records `pipeline_runs.status='error'` instead of the previous silent `status='done'`. **Fixed in wave 5 (2026-09-14):** the "edited since" escape hatch keys on raw `updated_at`, and `RecomputeParentProgress` used to bump a parent's `updated_at` on every call (from `CreateTarget`/`UpdateTarget`/`UpdateTargetStatus`/`DeleteTarget`/`PromoteSubItemToChild`) regardless of whether the computed average actually changed, so a parent with actively churning children could look "freshly edited" every cycle and exceed the cap. All five routes funnel through the single `recomputeParentProgressOn` implementation, which now writes the row (and bumps `updated_at`) only when the newly computed progress differs from the stored value (`AND progress != ?` on the UPDATE) — the ancestor walk itself is unchanged, so progress drift from a direct write is still repaired at every level.
-- **Memory rewrite/reflect/map "done today" memo** — see the Memory section above (migration 00069, `memory_step_state`) and its paired confirm-evidence-dedupe fix.
-- Left open, needing an owner call, not decided by this wave: `digest.channel` (strong) vs `digest.channel_batch` (light) tier inconsistency — see `docs/audit/2026-09-13-feature-audit/README.md`.
+Background pipelines must not repeat an expensive model call when there is nothing new, or after every failure. This note covers the gates that decide whether a daemon pipeline calls the model again. Every threshold is a code constant on purpose (owner decision): there are no config keys.
+
+Related: [daemon-cycle.md](daemon-cycle.md) (the order of phases), [background-ai-consent.md](background-ai-consent.md) (the pause), [memory.md](memory.md) (memory's "done today" memo in `memory_step_state`), [spec-review.md](spec-review.md) (its own attempt limit).
+
+## Daily budgets in the daemon
+
+`maxDailyAIAttempts = 3` failed attempts a day for each of these pipelines (`internal/daemon/daemon.go`). The count is a marker file in the workspace directory, so a daemon restart keeps it.
+
+| Pipeline | Marker file | Day |
+|---|---|---|
+| Day plan | `day_plan_attempts.txt` | Local date |
+| Briefing | `briefing_attempts.txt` | Local date |
+| Daily rollup | `rollup_attempts.txt` | UTC date (`rollupBudgetDate`), because the rollup's window is a UTC day |
+| People cards | `people_attempts.txt` | Local date |
+
+- **A benign skip does not count:** no current user, or nothing to summarize.
+- **Which errors of a started run do not count** differs by pipeline; every other error does:
+  - Day plan: paused background AI (`aiconsent.ErrPaused`).
+  - Briefing: paused background AI, and a wait for the local model (`localonly.AsWait`).
+  - Daily rollup: paused background AI, and a deferred provider (`digest.ProviderDeferred`).
+  - People cards: a deferred provider, which includes a wait for the local model, and a shutdown (`isBenignShutdownErr`).
+- **A shutdown in the middle** of a day plan, a briefing or a rollup therefore spends one attempt.
+- **When the budget is spent**, one log line says "giving up for `<date>` after 3 failed attempts, will retry tomorrow"; later cycles that day skip silently. For the daily rollup that line is the only sign, because it writes no `pipeline_runs` row.
+- **Briefing on a fresh install** skips the hour gate (`briefingFresh`, Swift twin in `FeatureReadiness.swift`), but the budget still applies.
+- **People cards** also run at most once in 24 h (`lastPeople`); a failed run does not stamp that time. Neither does a run that left people waiting for the local model: the next runs that day are for those people alone and need no cloud model (`HasWaiting`). The people step of the history backfill has its own marker.
+
+## The daily rollup runs only on new material
+
+`runDailyRollupForDate` (`internal/digest/pipeline.go`) leaves today's row alone unless a channel digest is newer than the row's `created_at`. The comparison is of strings in the shared `created_at` format. A channel digest stored again with changed content always gets a new `created_at`, so "new" and "changed" are the same signal.
+
+`storeDigest` takes `resetReadOnWrite`. Only the daily call passes `true`: a rollup whose content changed becomes unread again (`db.ResetDigestReadAt`). The channel and weekly calls pass `false`, which never clears `read_at`.
+
+## Next step: a budget per target
+
+The next-step generator (`internal/targets/nextstep.go`, `nextAttemptCount`) allows 3 attempts a UTC day per target, in `targets.next_step_attempts` and `next_step_attempted_at`. A target edited since its last attempt (`updated_at`), or last tried on an earlier day, gets a full budget again. `GetTargetsNeedingNextStep` leaves out only a target that spent today's budget with no edit since.
+
+- **A parent's progress must not look like an edit.** `recomputeParentProgressOn`, the one path for every parent recompute, writes the row only when the progress differs (`AND progress != ?`). Without that condition a parent with busy children would get a fresh budget in every cycle. The walk up the ancestors does not depend on it, so a wrong stored value is still repaired at every level.
+- **A batch where every attempt failed is an error.** `GenerateAllNextSteps` returns `(done, attempted, err)`; `attempted > 0` with `done == 0` records `error` in `pipeline_runs`, not a silent success.
+
+## Jira board refresh
+
+`maxDailyBoardRefreshAttempts = 3` per board and config hash per UTC day (`internal/jira/board_analyzer.go`). This count is in memory, so a daemon restart resets it.
+
+## Open question
+
+`digest.channel` runs on the strong tier and `digest.channel_batch` on the light one. Whether they should match needs an owner decision.
+
+## Tests
+
+- **Daemon:** `TestDayPlanAttempts_*`, `TestBriefingAttempts_*`, `TestMorningBrief_ThreeFailedAttemptsStopForTheDay`.
+- **Rollup:** `TestRunDailyRollup_SkipsWithoutNewChannelDigest`, `TestRunDailyRollup_RegeneratesAndResetsReadAtOnNewChannelDigest`, `TestStoreDigest_FalseDoesNotResetReadAt`, `TestStoreDigest_TrueResetsReadAtOnlyOnContentChange`.
+- **Next step:** `TestGetTargetsNeedingNextStep_AttemptBudgetPerTargetIsolation`, `_UTCDayRolloverGrantsFreshBudget`, `_FreshEditGrantsBudgetSameDay`, `_ParentBudgetUnaffectedByNoOpChildEdit`.
+- **Jira boards:** `TestCheckAndRefreshProfiles_GivesUpAfterDailyBudgetThenResumesNextDay`.

@@ -3,15 +3,6 @@ import Foundation
 import Observation
 import WatchtowerChatText
 
-/// Keeps a queued owner message across an app restart: it comes back as an
-/// unsent draft in that chat's composer.
-@MainActor
-package protocol EmbeddedDraftMirror: AnyObject {
-    func save(_ text: String, for key: EmbeddedChatKey)
-    func clear(for key: EmbeddedChatKey)
-    func restore(for key: EmbeddedChatKey) -> String?
-}
-
 /// One embedded chat's turns: `watchtower ai query` per turn through
 /// `AIServiceProtocol`, the streamed text in an isolated `LiveTurn` (only the
 /// live row re-renders), rows in an `EmbeddedChatStore`. Owned by
@@ -37,6 +28,10 @@ package protocol EmbeddedDraftMirror: AnyObject {
 /// the next owner turn or follow-up; after a failed turn (its own carried
 /// follow-ups included), Retry or the next owner turn.
 /// They are never dropped while the engine lives.
+///
+/// A composer message sent while a turn is busy waits (`waiting`) and goes as
+/// its own turn after a complete reply, one per turn; anything else ends the
+/// wait and puts every one of them back into the composer.
 @MainActor
 @Observable
 package final class EmbeddedChatEngine {
@@ -67,6 +62,8 @@ package final class EmbeddedChatEngine {
     /// when the waiting turn is a follow-up with no owner text).
     package private(set) var queuedText: String?
     package private(set) var isQueued = false
+    /// The composer's messages sent while a turn ran, oldest first: one goes after each complete reply.
+    package private(set) var waiting: [EmbeddedWaitingMessage] = []
     /// The queued turn waits for the surface's hold to end (`park`), not for a slot in the gate.
     private var parked = false
     /// Survives navigation along with the engine.
@@ -134,6 +131,9 @@ package final class EmbeddedChatEngine {
     /// (Stop, the quit, a shutdown), or the center let the engine go. No
     /// `onTurnFinished` follows for it; a waiter for the next outcome ends here.
     @ObservationIgnored package var onTurnDropped: (() -> Void)?
+    /// A message was queued with no turn running here: no turn's end sends it, so each surface that watches the
+    /// conversation's lock looks now and keeps looking.
+    @ObservationIgnored package var onWaitingWhileIdle: (() -> Void)?
     /// A new owner message is on disk (text, conversation id, message id), for
     /// a database chat whose spec carries the owner's instructions; remember
     /// in place hangs here. Never awaited: it cannot delay the turn.
@@ -147,6 +147,13 @@ package final class EmbeddedChatEngine {
     /// that must tell the two apart after a restart sets it (the "Not
     /// clear?" chat, ask #1849).
     @ObservationIgnored package var onOwnerStop: ((String) -> Void)?
+    /// False: no waiting message may start a turn now, because the surface shows neither the composer nor the queue;
+    /// they come back to the composer instead. Asked as the message leaves the queue, and again when its turn starts
+    /// after a wait for a slot or a hold. Nil: they always may. A press and the feed's Retry never ask.
+    @ObservationIgnored package var sendsWaiting: (() -> Bool)?
+    /// Words came back to `draft` (a message that did not go, or Edit on a waiting one): a surface whose field is not
+    /// `draft` moves them into its own, in the same step. Not on a quit or a shutdown: the mirror has them then.
+    @ObservationIgnored package var onDraftReturned: (() -> Void)?
     /// The latest failed turn's classified failure (its code survives here,
     /// `TurnOutcome.failed` carries only the text). Set before that turn's
     /// `onTurnFinished`.
@@ -175,15 +182,18 @@ package final class EmbeddedChatEngine {
     /// next turn starts. Only reports; no chat's behaviour reads it.
     package private(set) var hiddenTurnNotStarted = false
     package var isBusy: Bool { isStreaming || isQueued || isStarting }
-    /// Busy, or holding follow-ups for a later turn — the center keeps such
-    /// an engine even when no view has shown it for a while.
-    package var hasPendingWork: Bool { isBusy || !queuedFollowUps.isEmpty }
+    /// Busy, or holding follow-ups or the owner's messages for a later turn —
+    /// the center keeps such an engine even when no view has shown it for a while.
+    package var hasPendingWork: Bool { isBusy || !queuedFollowUps.isEmpty || !waiting.isEmpty }
     /// Files attached for the next owner turn (or attaching): the tray holds them in memory only, so the idle sweep
     /// keeps the engine (#3001).
     package var holdsFiles: Bool {
         guard let tray = attachmentTray else { return false }
         return tray.isBusy || !tray.sendableIDs.isEmpty
     }
+
+    /// Words, quotes or files the composer holds and nobody sent. No work, but whoever lets idle chats go keeps the engine.
+    package var hasUnsentInput: Bool { holdsFiles || !quotes.isEmpty || !draft.allSatisfy(\.isWhitespace) }
 
     @ObservationIgnored private let store: EmbeddedChatStore
     @ObservationIgnored private let aiService: any AIServiceProtocol
@@ -204,6 +214,8 @@ package final class EmbeddedChatEngine {
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     @ObservationIgnored private var running: RunningTurn?
     @ObservationIgnored private var pending: TurnRequest?
+    /// The turn being started (`isStarting`).
+    @ObservationIgnored private var starting: TurnRequest?
     @ObservationIgnored private var lastRequest: TurnRequest?
     /// The reply row of the latest turn this engine started itself: the Tune
     /// panel tells its own held lock (its child exiting after a Stop) from
@@ -236,6 +248,12 @@ package final class EmbeddedChatEngine {
     /// The app is quitting: a turn that ends from here on (its end awaits
     /// the writer, board #670) starts no follow-up turn.
     @ObservationIgnored private var isQuitting = false
+    /// The owner text of the turn a quit kept from starting: it leads the texts that come back after the restart.
+    @ObservationIgnored private var leftAtQuit: String?
+    /// The center let go of the engine: a chat opened again has its own, which writes the mirror from then on.
+    @ObservationIgnored private var isShutDown = false
+    /// What the draft mirror holds for this chat, as this engine last wrote it.
+    @ObservationIgnored private var mirrored: String?
     /// The draft as it was when an edit began: Cancel puts it back, and so does a started edit.
     @ObservationIgnored private var draftBeforeEdit = ""
     /// The quote batch as it was when an edit began, set aside with `draftBeforeEdit`: the edit never carries the
@@ -274,10 +292,18 @@ package final class EmbeddedChatEngine {
         var typedText: String?
         /// The quotes this turn folded into its text; they leave the batch once it started.
         var quoteIDs: [UUID] = []
+        /// The waiting message this turn sends: its quotes and files stay out of the composer, and come back to it if
+        /// the turn never starts.
+        var waited: EmbeddedWaitingMessage?
         /// The owner message this turn replaces with `ownerText` (`--edit`, #3014 D4b); nil for a plain send.
         var editsMessageID: Int64?
         /// The reply this turn replaces with a new one under the same owner (`--regenerate`); no owner row.
         var regeneratesReplyID: Int64?
+        /// The app wrote `ownerText` (`send(appWritten:)`): it never goes to the draft or the draft's mirror.
+        var isAppWritten = false
+
+        /// The owner's words to keep while nothing has stored them.
+        var unsentText: String? { isAppWritten ? nil : ownerText }
 
         /// An edit or a regenerate: the CLI checks its target is on the active path.
         var isForm: Bool { editsMessageID != nil || regeneratesReplyID != nil }
@@ -346,21 +372,25 @@ package final class EmbeddedChatEngine {
         if let restored = draftMirror?.restore(for: spec.key) {
             // Back in the composer: from here on it is an ordinary draft.
             draft = restored
-            draftMirror?.clear(for: spec.key)
+            mirrored = restored
+            syncMirror()
         }
     }
 
     // MARK: - Commands
 
     /// Sends the composer's text as an owner turn. Returns false (and keeps
-    /// the text) when the text is empty, a turn is busy, or the history could
-    /// not be read; true once the turn was handed on — it may still be queued,
-    /// or fail to save, in which case the text comes back to the draft.
+    /// the text) when the text is empty or the history could not be read;
+    /// true once the turn was handed on — it may still be queued, or fail to
+    /// save, in which case the text comes back to the draft. While a turn is
+    /// busy the message waits for it (`waiting`); an edit, and a text the app
+    /// wrote (`queues` false), are refused. `pressed`: false for a turn the
+    /// app starts by itself (`ownSends`).
     @discardableResult
-    package func sendDraft(pressed: Bool = true) -> Bool {
+    package func sendDraft(pressed: Bool = true, queues: Bool = true) -> Bool {
         let text = draft
         draft = ""
-        guard send(text, withQuotes: true, edits: editing, pressed: pressed) else {
+        guard send(text, withQuotes: true, edits: editing, pressed: pressed, queues: queues) else {
             draft = text
             return false
         }
@@ -374,57 +404,86 @@ package final class EmbeddedChatEngine {
         quotes.append(ChatQuoteDraft(quote: trimmed, comment: ""))
     }
 
-    private func isQueuedQuote(_ id: UUID) -> Bool { pending?.quoteIDs.contains(id) ?? false }
+    /// The turn handed on and not started yet: its quotes and files are still in the batch and the tray, but they are
+    /// no later message's.
+    private var unstarted: TurnRequest? { pending ?? starting }
+
+    private func isTakenQuote(_ id: UUID) -> Bool { unstarted?.quoteIDs.contains(id) ?? false }
 
     /// The turn took its quotes; one added while it started stays for the next message.
     private func dropSentQuotes(_ request: TurnRequest) {
         quotes.removeAll { request.quoteIDs.contains($0.id) }
     }
 
-    /// The quotes the composer shows and edits: the batch minus those a send waiting in the queue already carries
+    /// The quotes the composer shows and edits: the batch minus those a turn not started yet already carries
     /// (they are read-only until that turn starts or the owner cancels it).
     package var visibleQuotes: [ChatQuoteDraft] {
-        guard isQueued, let taken = pending?.quoteIDs else { return quotes }
+        guard isQueued || isStarting, let taken = unstarted?.quoteIDs else { return quotes }
         return quotes.filter { !taken.contains($0.id) }
     }
 
+    /// The attached files the next message would take: those of the tray minus a turn's that has not started yet.
+    package var unclaimedFileIDs: [Int64] {
+        let files = attachmentTray?.sendableIDs ?? []
+        guard isQueued || isStarting, let taken = unstarted?.attachmentIDs else { return files }
+        return files.filter { !taken.contains($0) }
+    }
+
     package func removeQuote(id: UUID) {
-        guard !isQueuedQuote(id) else { return }
+        guard !isTakenQuote(id) else { return }
         quotes.removeAll { $0.id == id }
     }
 
     package func editQuoteComment(id: UUID, comment: String) {
-        guard !isQueuedQuote(id) else { return }
+        guard !isTakenQuote(id) else { return }
         guard let index = quotes.firstIndex(where: { $0.id == id }) else { return }
         quotes[index].comment = comment
     }
 
-    /// An owner turn. Ignored while a turn is busy. Blank text goes only with
+    /// An owner turn. Ignored while a turn is busy, unless it `queues` (`sendDraft` only). Blank text goes only with
     /// files, on a surface that sends a message of files only
     /// (`ChatSurfaceSpec.filesNeedText` false, #3014 B1): its owner row is
     /// stored with empty text, as the main chat stores one. `edits`: the owner message the draft replaces (the
     /// composer's edit, `sendDraft` only — a question card's answer is a new message even mid-edit).
-    /// `pressed`: false for a turn the app starts by itself (`ownSends`).
+    /// `pressed`: false for a turn the app starts by itself (`ownSends`). `appWritten`: the text is the app's, not the
+    /// owner's: it does not come back to the draft if the turn never starts. Not for a send that `queues` or takes
+    /// quotes: those paths do not carry it, and the one caller uses neither.
     @discardableResult
-    package func send(_ text: String, withQuotes: Bool = false, edits: Int64? = nil, pressed: Bool = true) -> Bool {
+    package func send(
+        _ text: String,
+        withQuotes: Bool = false,
+        edits: Int64? = nil,
+        pressed: Bool = true,
+        queues: Bool = false,
+        appWritten: Bool = false
+    ) -> Bool {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let typed = trimmed
-        let taken = withQuotes ? quotes : []
+        let taken = withQuotes ? visibleQuotes : []
         // The quotes lead the typed words, as in the main chat; quotes alone make a message.
         if !taken.isEmpty, let composed = ChatQuoteReply.compose(quotes: taken, typed: trimmed) { trimmed = composed }
         // An edit of a message with files may drop its words: the CLI sends that message's files again, so they are
         // never added to `--attachment` (#3014 D7b).
         let editKeeps = edits != nil && edits == editing && editKeepsFiles
-        let filesOnly = !spec.filesNeedText && (!(attachmentTray?.sendableIDs.isEmpty ?? true) || editKeeps)
+        let files = unclaimedFileIDs
+        let filesOnly = !spec.filesNeedText && (!files.isEmpty || editKeeps)
         // A file still attaching or being removed would be missed or sent
         // discarded: the send waits for the tray.
-        guard !trimmed.isEmpty || filesOnly, !isBusy, attachmentTray?.isBusy != true, !spec.holdsTurns(),
-              historyLoaded(), spec.willSend(trimmed) else { return false }
-        let previous = messages.last { $0.message.isUser }?.message.createdDate
+        // A turn run elsewhere holds the conversation too: what the owner types waits for it, anything else goes and
+        // the lock decides.
+        let waits = isBusy || !waiting.isEmpty || (queues && edits == nil && turnHeldElsewhere)
+        guard !trimmed.isEmpty || filesOnly, !waits || (queues && edits == nil && !isQuitting),
+              attachmentTray?.isBusy != true, !spec.holdsTurns(), historyLoaded() else { return false }
+        if waits {
+            enqueue(EmbeddedWaitingMessage(typed: typed, text: trimmed, quotes: taken, attachmentIDs: files))
+            return true
+        }
+        guard spec.willSend(trimmed) else { return false }
         var request = TurnRequest(ownerText: trimmed, basePrompt: trimmed, carriedFollowUps: takeFollowUps(),
-                                  previousOwnerMessageAt: previous)
-        request.attachmentIDs = attachmentTray?.sendableIDs ?? []
+                                  previousOwnerMessageAt: previousOwnerMessageAt)
+        request.attachmentIDs = files
         request.editsMessageID = edits
+        request.isAppWritten = appWritten
         // A Retry of a blank edit reruns its new message, whose files the CLI copied: it has content.
         request.retriesFiles = editKeeps && trimmed.isEmpty
         if !taken.isEmpty {
@@ -435,20 +494,22 @@ package final class EmbeddedChatEngine {
         return true
     }
 
+    private var previousOwnerMessageAt: Date? { messages.last { $0.message.isUser }?.message.createdDate }
+
     /// A turn the owner did not type (an approved action's outcome): the
     /// optional notice is shown first as a system row; while a turn is busy
-    /// the prompt waits for it to complete.
+    /// the prompt waits for it to complete, and while messages wait it goes with the first of them.
     package func sendFollowUp(prompt: String, notice: String? = nil) {
         if let notice { queueRow(role: "system", text: notice) }
         queuedFollowUps.append(prompt)
         // After a failed turn the follow-ups wait for Retry or the next owner turn.
-        guard !isBusy, !lastTurnFailed, historyLoaded() else { return }
+        guard !isBusy, waiting.isEmpty, !lastTurnFailed, historyLoaded() else { return }
         startFollowUps()
     }
 
-    /// A turn with no visible owner row (onboarding's opening prompt).
+    /// A turn with no visible owner row (onboarding's opening prompt). Ignored while a turn is busy or messages wait.
     package func sendHidden(_ prompt: String) {
-        guard !isBusy, historyLoaded() else { return }
+        guard !isBusy, waiting.isEmpty, historyLoaded() else { return }
         start(TurnRequest(ownerText: nil, basePrompt: prompt, carriedFollowUps: [], previousOwnerMessageAt: nil))
     }
 
@@ -460,7 +521,8 @@ package final class EmbeddedChatEngine {
     /// Stops the running turn (its text stays, as `partial`) or withdraws a
     /// queued one (its text goes back to the composer). A turn whose rows are
     /// being written, or whose end is, cannot be stopped (the composer's
-    /// Stop is disabled meanwhile).
+    /// Stop is disabled meanwhile). Messages waiting behind it come back to
+    /// the composer with its end, or now when it is ending already.
     package func stop() {
         if isQueued {
             cancelQueued()
@@ -473,7 +535,10 @@ package final class EmbeddedChatEngine {
             ownerStopBeforeStart = true
             return
         }
-        guard let current = running else { return }
+        guard let current = running else {
+            returnToComposer()
+            return
+        }
         onOwnerStop?(current.turn.turnID)
         running?.stopRequested = true
         endRunningTurn()
@@ -481,19 +546,182 @@ package final class EmbeddedChatEngine {
 
     package func cancelQueued() {
         guard let request = withdrawQueued() else { return }
-        if let text = request.typedText ?? request.ownerText, !text.isEmpty {
-            draft = draft.isEmpty ? text : "\(text)\n\(draft)"
+        returnToComposer(request)
+    }
+
+    // MARK: - Unsent texts across a restart
+
+    /// The one writer of this chat's draft mirror: the texts nothing has stored yet, in the order they go (the turn
+    /// not started, then what waits), or a clear when there are none. Called after each change is whole, never between
+    /// a message leaving `waiting` and its turn, so no write misses it.
+    private func syncMirror() {
+        guard !isShutDown else { return }
+        writeMirror([unstarted?.unsentText ?? leftAtQuit] + waiting.map(\.text))
+    }
+
+    private func writeMirror(_ texts: [String?]) {
+        let text = Self.joined(savable(texts.compactMap { $0 }))
+        guard let draftMirror, text != mirrored ?? "" else { return }
+        mirrored = text.isEmpty ? nil : text
+        if text.isEmpty { draftMirror.clear(for: spec.key) } else { draftMirror.save(text, for: spec.key) }
+    }
+
+    /// The texts one mirror write can carry; the queue in memory keeps them all.
+    private func savable(_ texts: [String]) -> [String] {
+        let saved = EmbeddedDraftLimit.leading(texts)
+        if draftMirror != nil, saved.count < texts.count {
+            // Ids only: a context id may be a folder path or a branch name (`files-outside-db.md`).
+            let chat = spec.key.conversationID.map(String.init) ?? "-"
+            NSLog("EmbeddedChatEngine[%@, conversation %@]: %d unsent message(s) are too long to save: a restart would lose them",
+                  spec.key.contextType, chat, texts.count - saved.count)
         }
-        draftMirror?.clear(for: spec.key)
+        return saved
+    }
+
+    /// The center lets go of the engine, and the composer with it: what was not sent stays in the mirror for the
+    /// chat's next engine. A turn whose rows are being written is left out (`keepRefused` adds it if it is refused).
+    /// A deleted context keeps nothing.
+    private func leaveMirror() {
+        guard !isShutDown else { return }
+        writeMirror(isQuiet ? [] : [pending?.unsentText ?? leftAtQuit] + waiting.map(\.text))
+        isShutDown = true
+    }
+
+    /// The turn that was starting as the center let go was refused: its text goes ahead of what the mirror holds now.
+    private func keepRefused(_ request: TurnRequest) {
+        guard isShutDown, !isQuiet, let draftMirror, let text = request.unsentText, !text.isEmpty else { return }
+        let texts = savable([text, draftMirror.restore(for: spec.key) ?? ""])
+        guard !texts.isEmpty else { return }
+        draftMirror.save(Self.joined(texts), for: spec.key)
+    }
+
+    // MARK: - Waiting messages
+
+    /// The owner's press while a turn is busy: the message takes its quotes and files out of the composer.
+    private func enqueue(_ message: EmbeddedWaitingMessage) {
+        ownSends += 1
+        quotes.removeAll { quote in message.quotes.contains { $0.id == quote.id } }
+        if !message.attachmentIDs.isEmpty { attachmentTray?.setAside(message.attachmentIDs) }
+        waiting.append(message)
+        syncMirror()
+        if !isBusy { onWaitingWhileIdle?() }
+    }
+
+    /// Drops a waiting message, its files included.
+    package func removeWaiting(id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        let message = waiting.remove(at: index)
+        if !message.attachmentIDs.isEmpty { attachmentTray?.discardAside(message.attachmentIDs) }
+        syncMirror()
+    }
+
+    /// Takes a waiting message back into the composer, ahead of what is typed there.
+    package func editWaiting(id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        putBack([waiting.remove(at: index)], behind: unstarted)
+        syncMirror()
+        tellReturned()
+    }
+
+    /// Sends the first waiting message, with the follow-ups collected meanwhile. The surface's own check runs now, as
+    /// `send` runs it at a press; refused, every waiting message comes back to the composer.
+    private func sendNextWaiting() {
+        guard !isBusy, !isQuitting, !turnHeldElsewhere, let head = waiting.first else { return }
+        guard sendsWaiting?() ?? true, historyLoaded(), spec.willSend(head.text) else {
+            returnToComposer()
+            return
+        }
+        waiting.removeFirst()
+        var request = TurnRequest(ownerText: head.text, basePrompt: head.text, carriedFollowUps: takeFollowUps(),
+                                  previousOwnerMessageAt: previousOwnerMessageAt)
+        request.attachmentIDs = head.attachmentIDs
+        request.waited = head
+        start(request)
+    }
+
+    /// The surface hides its composer: what waits goes back to the draft, unsent. A running turn goes on.
+    package func returnWaiting() {
+        guard !waiting.isEmpty else { return }
+        returnToComposer()
+    }
+
+    /// A waiting message that lost the conversation's turn lock stays first: the surface that watches the lock sends it
+    /// at its next look. Not once Stop or a quit came while it started, nor on a surface that watches no lock.
+    private func staysWaiting(_ request: TurnRequest, after error: Error) -> EmbeddedWaitingMessage? {
+        guard spec.compose != nil, !stopBeforeStart, !isQuitting, EmbeddedChatErrorClassifier.isBusy(error) else { return nil }
+        return request.waited
+    }
+
+    /// What will not go now comes back to the composer, oldest first and ahead of what is typed there: the words of
+    /// `request` (a turn that never started; its quotes and files never left, unless it had waited), then every
+    /// waiting message. While quitting they stay where they are.
+    private func returnToComposer(_ request: TurnRequest? = nil) {
+        var messages = isQuitting ? [] : waiting
+        if !isQuitting { waiting = [] }
+        if let waited = request?.waited {
+            messages.insert(waited, at: 0)
+        } else if let request, let text = request.typedText ?? request.unsentText {
+            if let edited = request.editsMessageID, edited == editing {
+                draft = Self.joined([text, draft])
+            } else {
+                messages.insert(EmbeddedWaitingMessage(typed: text, text: text), at: 0)
+            }
+        }
+        putBack(messages, behind: request ?? unstarted)
+        syncMirror()
+        tellReturned()
+    }
+
+    private func tellReturned() {
+        if !isQuitting, !isShutDown { onDraftReturned?() }
+    }
+
+    /// `messages` go ahead of the composer's words, quotes and files, behind the quotes and files of `unsent` (still in
+    /// the batch and the tray). During an edit the words and quotes join the draft it set aside, never the edit's own.
+    private func putBack(_ messages: [EmbeddedWaitingMessage], behind unsent: TurnRequest?) {
+        guard !messages.isEmpty else { return }
+        let words = messages.map(\.typed)
+        let returned = messages.flatMap(\.quotes)
+        if editing == nil {
+            draft = Self.joined(words + [draft])
+            quotes = quotes.filter { unsent?.quoteIDs.contains($0.id) == true } + returned
+                + quotes.filter { unsent?.quoteIDs.contains($0.id) != true }
+        } else {
+            draftBeforeEdit = Self.joined(words + [draftBeforeEdit])
+            quotesBeforeEdit = returned + quotesBeforeEdit
+        }
+        let files = messages.flatMap(\.attachmentIDs)
+        if !files.isEmpty { attachmentTray?.takeBack(files, behind: unsent?.attachmentIDs ?? []) }
+    }
+
+    /// The conversation goes on under another key: everything unsent in the composer as one text, quotes first, taken
+    /// out of it. An open edit is dropped as Cancel drops it. Files stay behind.
+    package func takeUnsentWords() -> String {
+        cancelEditing()
+        let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = quotes.isEmpty ? typed : ChatQuoteReply.compose(quotes: quotes, typed: typed) ?? typed
+        draft = ""
+        quotes = []
+        return words
+    }
+
+    /// Words another engine held (`takeUnsentWords`), ahead of what is typed here.
+    package func takeIn(_ words: String) {
+        putBack([EmbeddedWaitingMessage(typed: words, text: words)], behind: unstarted)
+        tellReturned()
+    }
+
+    private static func joined(_ words: [String]) -> String {
+        words.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     // MARK: - Branches (#3014 D7b)
 
     /// Starts editing an owner message of a branching chat: its words (quotes left out, as
     /// `ChatComposerModel.beginEditing`) go into the composer, and the draft typed so far waits for Cancel or the
-    /// edit's start. Ignored while a turn is busy, on a flat chat, or for a row that is no owner message.
+    /// edit's start. Ignored while a turn is busy or messages wait, on a flat chat, or for a row that is no owner message.
     package func beginEditing(messageID: Int64) {
-        guard spec.branches, !isBusy,
+        guard spec.branches, !isBusy, waiting.isEmpty,
               let message = messages.first(where: { $0.id == messageID })?.message, message.isUser else { return }
         if editing == nil {
             draftBeforeEdit = draft
@@ -516,7 +744,7 @@ package final class EmbeddedChatEngine {
     /// goes on (Stop handles it).
     package func cancelEditing() {
         guard let edit = editing else { return }
-        if pending?.editsMessageID == edit, withdrawQueued() != nil { draftMirror?.clear(for: spec.key) }
+        if pending?.editsMessageID == edit, withdrawQueued() != nil { syncMirror() }
         editing = nil
         draft = draftBeforeEdit
         draftBeforeEdit = ""
@@ -532,13 +760,13 @@ package final class EmbeddedChatEngine {
     }
 
     /// A new answer to the owner message above `replyID`, as its sibling (`--regenerate`): no owner row, the owner's
-    /// files go again server side. Ignored while a turn is busy here or elsewhere, on a flat chat, for a row that
+    /// files go again server side. Ignored while a turn is busy here or elsewhere or messages wait, on a flat chat, for a row that
     /// is no reply, or for a reply with no owner message above it. Offered on a failed or stopped reply too: on an
     /// older version it is the only rerun (Retry is the chat's newest reply's alone). Never for a reply the quota
     /// stopped (`quota_exhausted`, provider-fallback's no-replay contract: a resend could run its actions again on
     /// the reserve provider). The CLI refuses a reply off the active path (`stale_retry`, nothing written).
     package func regenerate(replyID: Int64) {
-        guard spec.branches, !isBusy, !turnHeldElsewhere, !spec.holdsTurns(), historyLoaded(),
+        guard spec.branches, !isBusy, waiting.isEmpty, !turnHeldElsewhere, !spec.holdsTurns(), historyLoaded(),
               let index = messages.firstIndex(where: { $0.id == replyID }),
               messages[index].message.isAssistant, !spec.isNote(messages[index].message),
               messages[index].message.errorCode != ChatErrorCode.quotaExhausted.rawValue else { return }
@@ -558,7 +786,8 @@ package final class EmbeddedChatEngine {
     /// commits last (this Mac's or the phone's); a turn running meanwhile keeps its own branch, so the switcher is
     /// off while one is busy here. A refusal (a version or the chat deleted meanwhile) is shown on the banner.
     package func selectBranch(messageID: Int64) async {
-        guard spec.branches, !isBusy else { return }
+        // A waiting message was written under the version shown.
+        guard spec.branches, !isBusy, waiting.isEmpty else { return }
         do {
             try await store.selectBranch(messageID: messageID)
         } catch {
@@ -570,8 +799,9 @@ package final class EmbeddedChatEngine {
 
     /// Reruns the failed latest turn under a new reply row, with every
     /// follow-up waiting since; the owner row is never written twice.
+    /// Ignored while messages wait: they go first.
     package func retry() {
-        guard canRetry, !isBusy, !turnHeldElsewhere, !spec.holdsTurns(), let last = lastRequest,
+        guard canRetry, !isBusy, waiting.isEmpty, !turnHeldElsewhere, !spec.holdsTurns(), let last = lastRequest,
               spec.mayContinue() else { return }
         var request = TurnRequest(ownerText: nil, basePrompt: last.basePrompt, carriedFollowUps: takeFollowUps(),
                                   previousOwnerMessageAt: last.previousOwnerMessageAt,
@@ -613,7 +843,7 @@ package final class EmbeddedChatEngine {
     /// it did not see. True when the turn was handed on.
     @discardableResult
     package func startFirstTurnIfEmpty(hidden prompt: String) -> Bool {
-        guard !isBusy, historyLoaded(), messages.isEmpty else { return false }
+        guard !isBusy, waiting.isEmpty, historyLoaded(), messages.isEmpty else { return false }
         start(TurnRequest(ownerText: nil, basePrompt: prompt, carriedFollowUps: [], previousOwnerMessageAt: nil))
         return true
     }
@@ -799,17 +1029,22 @@ package final class EmbeddedChatEngine {
     package static let regenerateOffThePath = "That reply is no longer in the chat shown, so it was not regenerated."
 
     /// The panel's probe of the turn lock: whether another process runs a
-    /// turn in this conversation now.
-    package func setTurnHeldElsewhere(_ held: Bool) {
-        guard held != turnHeldElsewhere else { return }
-        turnHeldElsewhere = held
+    /// turn in this conversation now. Every look that finds none sends the
+    /// first waiting message, also with no change since the last look: that
+    /// message may have lost the lock then. `drains` false: the look only
+    /// says whose turn it is (the lock is held by this Mac's own child, or
+    /// the look follows a refused turn and would spin).
+    package func setTurnHeldElsewhere(_ held: Bool, drains: Bool = true) {
+        if held != turnHeldElsewhere { turnHeldElsewhere = held }
+        if drains { sendNextWaiting() }
     }
 
     /// App quit, step 1: a queued turn never starts during termination. Its
     /// owner text stays in the draft mirror and comes back after a restart.
+    /// Messages still waiting stay in `waiting`, and in the mirror behind it: no turn takes them any more.
     package func abandonQueuedForQuit() {
         isQuitting = true
-        _ = withdrawQueued()
+        if let text = withdrawQueued()?.unsentText { leftAtQuit = text }
     }
 
     /// App quit, step 2: a running reply keeps what streamed, as `partial`.
@@ -827,7 +1062,9 @@ package final class EmbeddedChatEngine {
         defer { onTurnDropped?() }
         actionFeed?.stop()
         isQuiet = quietly
+        leaveMirror()
         cancelQueued()
+        returnToComposer()
         finishAsPartial()
         if !queuedFollowUps.isEmpty {
             log("dropping \(queuedFollowUps.count) follow-up(s) on shutdown")
@@ -867,7 +1104,14 @@ package final class EmbeddedChatEngine {
     package func rekey(spec newSpec: ChatSurfaceSpec) {
         guard newSpec.key.contextType == spec.key.contextType,
               newSpec.key.conversationID == spec.key.conversationID else { return }
+        // The merge moved the old key's row, and a write under the old key would land on the new row: it only stops.
+        // The new key is cleared whatever this engine last wrote: that row may be one this engine's clear missed. A
+        // save that follows replaces the clear before it is sent (`DatabaseDraftMirror`), so the row is never gone.
+        draftMirror?.forget(spec.key, movedTo: newSpec.key)
         spec = newSpec
+        draftMirror?.clear(for: spec.key)
+        mirrored = nil
+        syncMirror()
     }
 
     // MARK: - Turn lifecycle
@@ -888,7 +1132,7 @@ package final class EmbeddedChatEngine {
         pending = request
         isQueued = true
         queuedText = request.ownerText
-        if let text = request.ownerText { draftMirror?.save(text, for: spec.key) }
+        syncMirror()
         let gate = self.gate
         gate.enqueue(request.slot) { [weak self] in
             // An engine gone without `shutdown` must not keep the slot.
@@ -908,10 +1152,21 @@ package final class EmbeddedChatEngine {
             parked = true
             return
         }
+        if refusesNow(request) {
+            cancelQueued()
+            gate.release(request.slot)
+            if !lastTurnFailed { startFollowUps() }
+            return
+        }
         self.pending = nil
         isQueued = false
         queuedText = nil
         begin(request)
+    }
+
+    /// The surface no longer wants a waiting message that left the queue when it did (`sendsWaiting`).
+    private func refusesNow(_ request: TurnRequest) -> Bool {
+        request.waited != nil && !(sendsWaiting?() ?? true)
     }
 
     /// Queues `request` outside the gate until the surface stops holding turns.
@@ -920,7 +1175,7 @@ package final class EmbeddedChatEngine {
         isQueued = true
         parked = true
         queuedText = request.ownerText
-        if let text = request.ownerText { draftMirror?.save(text, for: spec.key) }
+        syncMirror()
     }
 
     /// Takes the queued turn back out of the gate; its follow-ups return to
@@ -945,6 +1200,7 @@ package final class EmbeddedChatEngine {
                 // fast path: the child checks it again under the turn lock).
                 gate.release(request.slot)
                 queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)
+                returnToComposer(request)
                 dropStaleRetry()
                 return
             }
@@ -952,10 +1208,12 @@ package final class EmbeddedChatEngine {
         let turnID = UUID().uuidString
         let options = spec.runOptions()
         isStarting = true
+        starting = request
         hiddenTurnNotStarted = false
         pendingOwnerText = request.ownerText
         stopBeforeStart = false
         ownerStopBeforeStart = false
+        syncMirror()
         startTask = Task { [self] in
             await writeRowsAndStart(request, turnID: turnID, options: options)
             startTask = nil
@@ -993,23 +1251,36 @@ package final class EmbeddedChatEngine {
             }
         } catch {
             isStarting = false
+            starting = nil
             pendingOwnerText = nil
             // Nothing was sent: the owner's text goes back to the composer
-            // (ahead of anything typed meanwhile), its follow-ups back to the queue.
+            // (ahead of anything typed meanwhile), the messages waiting behind
+            // it too, its follow-ups back to the queue.
             gate.release(request.slot)
-            if let text = request.typedText ?? request.ownerText {
-                // A message of files only gives back no text (its files stay in the tray).
-                if !text.isEmpty { draft = draft.isEmpty ? text : "\(text)\n\(draft)" }
-                draftMirror?.clear(for: spec.key)  // back in the composer: an ordinary draft
+            let kept = staysWaiting(request, after: error)
+            if isQuitting { leftAtQuit = request.unsentText }
+            if let kept {
+                waiting.insert(kept, at: 0)
+                syncMirror()
+            } else {
+                returnToComposer(request)
+                keepRefused(request)
             }
             queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)
             hiddenTurnNotStarted = request.ownerText == nil && request.regeneratesReplyID == nil
+            if kept != nil {
+                log("a waiting message stays: \(EmbeddedChatErrorClassifier.busyReason)")
+                onTurnFinished?(.notStarted(message: EmbeddedChatErrorClassifier.busySentence))
+                return
+            }
             refused(request, error: error)
             return
         }
         isStarting = false
+        starting = nil
         pendingOwnerText = nil  // the stored row replaces it in this same pass
-        if request.ownerText != nil { draftMirror?.clear(for: spec.key) }
+        turnHeldElsewhere = false  // this turn has the lock
+        syncMirror()
         // An owner turn takes its files and ends the tray's last line (a
         // refused file, expired files), files or not.
         if request.ownerText != nil { attachmentTray?.turnStarted(request.attachmentIDs); dropSentQuotes(request) }
@@ -1461,16 +1732,19 @@ package final class EmbeddedChatEngine {
             if bannerError == nil, current.raisedSaveError || earlierBanner != current.bannerAtBegin {
                 bannerError = earlierBanner
             }
+            sendNextWaiting()  // takes the follow-ups along
             startFollowUps()
         case .stopped:
             // Its prompt (follow-ups included) reached the provider already.
             lastTurnFailed = false
             if bannerError == nil { bannerError = earlierBanner }
+            returnToComposer()
         case .failed:
             lastTurnFailed = true
             if bannerError == nil { bannerError = earlierBanner }
             // Not delivered: the follow-ups wait for Retry or the next owner turn.
             queuedFollowUps.insert(contentsOf: current.request.carriedFollowUps, at: 0)
+            returnToComposer()
         case .notStarted:
             break  // never produced by a turn that ran
         }
@@ -1641,6 +1915,11 @@ package final class EmbeddedChatEngine {
     /// Nothing else does: follow-ups waiting for Retry or the next owner turn keep waiting.
     package func turnsReleased() {
         guard parked, !spec.holdsTurns(), let request = pending else { return }
+        if refusesNow(request) {
+            cancelQueued()
+            if !lastTurnFailed { startFollowUps() }
+            return
+        }
         parked = false
         pending = nil
         isQueued = false
@@ -1651,7 +1930,7 @@ package final class EmbeddedChatEngine {
     /// Queued follow-ups go out together as one turn — unless the surface
     /// says its context is gone (then they are dropped, with a log line).
     private func startFollowUps() {
-        guard !queuedFollowUps.isEmpty, !isBusy, !isQuitting else { return }
+        guard !queuedFollowUps.isEmpty, !isBusy, waiting.isEmpty, !isQuitting else { return }
         guard spec.mayContinue() else {
             log("dropping \(queuedFollowUps.count) follow-up(s): the chat's context is gone")
             queuedFollowUps.removeAll()

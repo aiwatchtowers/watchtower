@@ -936,7 +936,7 @@ func TestHookCwd_CodexHooksRecordTheMainAgentCwd(t *testing.T) {
 	assert.Equal(t, "/tmp/acme/wt-b", storedCwd(t, database, row).Path, "the Stop records it with the state")
 }
 
-// S10 (plan 2026-11-05 Task G7, spike (c)): codex reports no idle prompt and
+// S10 (checked in a spike): codex reports no idle prompt and
 // no MCP elicitation, so its capability row says so, the Desktop discloses it
 // (Settings → Notifications) and PROJ-11's Codex v1 limits name it with that
 // pointer; nothing pretends a codex row can get Claude's idle_prompt.

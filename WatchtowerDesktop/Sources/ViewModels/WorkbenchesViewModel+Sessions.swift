@@ -33,7 +33,7 @@ extension WorkbenchesViewModel {
         /// ⌘↵ in the go-to palette, beside this pane:
         /// `WorkspaceLayout.openBeside(_:keeping:)`.
         case beside(WorkspacePane)
-        /// Off screen (a start from the phone, mobile POC spec §6.5): the
+        /// Off screen (a Watchman correction, an automation's session): the
         /// process starts with no switch ticket (an owner's switch under way
         /// stays the latest), no focus, no layout change and no title
         /// refresh of the session left. Only a row found deleted on reopen
@@ -511,10 +511,10 @@ extension WorkbenchesViewModel {
         }
     }
 
-    /// A start on a board target from outside the board's own buttons (the
-    /// phone, mobile POC spec §6.5): Work on it's read, reuse rule and launch
-    /// path, with the session named after the target's stored text. A new
-    /// session runs the default agent (D6: the phone has no agent picker).
+    /// A start on a board target from outside the board's Work on it (the
+    /// drift Fix, a Watchman correction): Work on it's read, reuse rule and
+    /// launch path, with the session named after the target's stored text. A
+    /// new session runs the default agent. A phone start runs in Go instead.
     /// `prompt` replaces the work-on prompt, and `planFirst` follows either
     /// with `TerminalLaunch.planFirstSuffix`; both apply only to a new
     /// session (a reopened one resumes its conversation). Under every

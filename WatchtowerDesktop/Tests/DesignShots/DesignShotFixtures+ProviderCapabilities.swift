@@ -4,7 +4,7 @@ import SwiftUI
 @testable import WatchtowerDesktop
 import WatchtowerCore
 
-/// Plan 2026-11-05 Task A2: the composer of a provider that reads no
+/// The composer of a provider that reads no
 /// images or PDFs (U1) and the Ollama provider line without the routing
 /// card (U3), from the capability rows, on fixture data.
 @MainActor

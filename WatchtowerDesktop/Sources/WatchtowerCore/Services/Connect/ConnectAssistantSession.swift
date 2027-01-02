@@ -20,6 +20,9 @@ import Observation
 /// once more and starts in browser mode when it finds one; **Continue
 /// without the browser** starts in words. A browser lost mid-run keeps the
 /// same guide and Check again beside the run in words.
+///
+/// What the customer typed and did not send outlives its run: the next run's
+/// chat has it in the field (`carriedDraft`), until Close.
 @MainActor
 @Observable
 package final class ConnectAssistantSession {
@@ -61,6 +64,8 @@ package final class ConnectAssistantSession {
     /// A mid-run Check again's probe.
     @ObservationIgnored private var checkTask: Task<Void, Never>?
     @ObservationIgnored private var statusJSON = "{}"
+    /// The unsent words of the run before, for the next run's field.
+    @ObservationIgnored private var carriedDraft = ""
     /// The running turn's browser steps, by step id.
     @ObservationIgnored private var browserSteps: Set<String> = []
 
@@ -121,6 +126,8 @@ package final class ConnectAssistantSession {
     /// `connect_status` and the chat's first turn.
     package func start() {
         guard phase == .idle else { return }
+        // No chat (a run that ended before its first turn): the words carried so far stay.
+        if let engine { carriedDraft = engine.draft }
         engine = nil
         run += 1
         let run = run
@@ -253,6 +260,7 @@ package final class ConnectAssistantSession {
     package func close() {
         endRun()
         engine = nil
+        carriedDraft = ""
         phase = .idle
         wordsChosen = false
         browserAvailable = true
@@ -335,9 +343,23 @@ package final class ConnectAssistantSession {
                                         gate: gate, provider: harness.id)
         engine.onToolEvent = { [weak self] event in self?.observe(event, run: run) }
         engine.onTurnFinished = { [weak self] outcome in self?.turnFinished(outcome, run: run) }
+        // The panel hides the composer and the queue in these states: nothing may start a turn nobody sees.
+        engine.sendsWaiting = { [weak self] in self?.state.acceptsQuestions ?? false }
+        engine.draft = carriedDraft
+        carriedDraft = ""
         self.engine = engine
         phase = .running
-        engine.send(Self.startPrompt, pressed: false)
+        engine.send(Self.startPrompt, pressed: false, appWritten: true)
+        watchQuestions(run: run)
+    }
+
+    /// Waiting words go back to the field as soon as the panel takes no more questions, for as long as the run lasts.
+    private func watchQuestions(run: Int) {
+        guard run == self.run else { return }
+        let accepts = withObservationTracking { state.acceptsQuestions } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.watchQuestions(run: run) }
+        }
+        if !accepts { engine?.returnWaiting() }
     }
 
     private func spec() -> ChatSurfaceSpec {

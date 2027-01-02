@@ -11,7 +11,7 @@ private let editorChatLog = Logger(subsystem: Constants.bundleID, category: "aut
 /// "Change it in words" (spec §11, §12.2): an assistant chat bound to one
 /// automation, and the New automation panel's chat with no automation yet.
 /// An action surface (AGENT-04 as amended, spec §14.5): `automation_editor`
-/// carries only `draft_automation`, `save_automation` and the read tools.
+/// carries the main chat's tools and the authoring ones (`draft_automation`).
 /// Under ollama it is draft-only (R-P3-12): no tool mode, so it cannot draft.
 enum AutomationEditorChatSurface {
     static let contextType = "automation"

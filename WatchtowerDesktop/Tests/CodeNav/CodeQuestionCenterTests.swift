@@ -976,7 +976,7 @@ final class CodeQuestionCenterTests: XCTestCase {
         XCTAssertNotNil(center.questionRef(otherID), "another workbench's question stays")
     }
 
-    /// Hand to Claude Code from the popover: refused with a beep (the
+    /// Hand to Session from the popover: refused with a beep (the
     /// popover kept) before the first question and while the answer
     /// streams; once it is done the popover closes and the sheet gets the
     /// conversation.
@@ -1026,6 +1026,30 @@ final class CodeQuestionCenterTests: XCTestCase {
         XCTAssertTrue(presented)
         XCTAssertEqual(page.closed, 0)
         XCTAssertEqual(beeps, 1)
+    }
+
+    /// A question still waiting to go is not in the conversation yet: a hand-off now would leave it behind.
+    func testTheHandOffWaitsForMessagesThatWait() async throws {
+        let (center, _, _) = makeCenter()
+        let handoff = CodeHandoffCenter {}
+        handoff.dbPool = pool
+        center.handoff = handoff
+        guard case let .started(id) = await center.askFromOpenQuickly("Why?", project: project, root: root) else { return XCTFail("start") }
+        let question = try XCTUnwrap(center.questionRef(id))
+        let engine = try XCTUnwrap(center.engine(for: question))
+        await reply("Because.", after: 1, engine: engine)
+        engine.setTurnHeldElsewhere(true)
+        engine.draft = "And then?"
+        XCTAssertTrue(engine.sendDraft())
+        guard !engine.isBusy else { return XCTFail("the question waits") }
+        center.handToClaude(question)
+        XCTAssertEqual(beeps, 1)
+        guard beeps == 1 else { return }
+        engine.stop()
+        center.handToClaude(question)
+        XCTAssertEqual(beeps, 1, "nothing waits any more")
+        let presented = await eventually { handoff.requests[project.id] != nil }
+        XCTAssertTrue(presented)
     }
 
     /// Deleting the question the popover shows closes the popover.

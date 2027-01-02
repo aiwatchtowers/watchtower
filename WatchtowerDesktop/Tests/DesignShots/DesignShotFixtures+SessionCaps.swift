@@ -3,7 +3,7 @@ import SwiftUI
 import WatchtowerCore
 import WatchtowerTestSupport
 
-/// Plan 2026-11-05 Task G7: the honest Workchat composer (U2) and the
+/// The honest Workchat composer (U2) and the
 /// Notifications screen's idle caption (U7), on fixture data.
 @MainActor
 enum SessionCapsShotFixtures {

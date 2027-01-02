@@ -11,7 +11,7 @@ Watchman carries handed-over work to the end and stops where only you can decide
 <!-- learn
 id: watchman-setup-goal
 title: Give Watchman a goal per workbench
-text: Write the **Goal** in **Project setup…**, in a workbench's **…** menu; sessions you hand it follow it.
+text: Write the **Goal** in **Project Setup…**, in a workbench's **…** menu; sessions you hand it follow it.
 area: development
 level: power
 kind: feature
@@ -20,7 +20,7 @@ replaces: [watchman-project-goal]
 changed: The goal moved from Settings to the workbench's own **Project setup**.
 -->
 
-The **Goal** in **Project setup…** (the workbench's **…** menu) says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it; an empty goal clears it. **Reload** shows a goal changed elsewhere in place of your text; if the workbench was merged or deleted, your text stays only until the page refreshes, so copy it first. A failed save keeps your text. Merging two workbenches keeps both goals; if the joined text passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
+The **Goal** in **Project Setup…** (the workbench's **…** menu) says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Edit** opens it and **Save** keeps it; an empty goal clears it. **Reload** shows a goal changed elsewhere in place of your text; if the workbench was merged or deleted, your text stays only until the page refreshes, so copy it first. A failed save keeps your text. Merging two workbenches keeps both goals; if the joined text passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
 
 ### Who merges
 <!-- learn

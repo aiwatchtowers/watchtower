@@ -1,22 +1,35 @@
 import SwiftUI
 import WatchtowerDesign
 
-/// The messages sent while the assistant answers, right above the field (`ChatComposerModel.queued`): a caption, then
-/// one compact row each — its text cut to a line, Edit (back into the field) and Remove. The one on its way shows
-/// "Sending…" instead of its actions. Past three rows the list scrolls, so the field under it stays in reach (the ⌘/
+/// The messages sent while the assistant answers, right above the field (`ChatComposerModel.queued`, and the Mac's
+/// embedded chats): a caption, then one compact row each — its text cut to a line, Edit (back into the field) and
+/// Remove. The one on its way shows "Sending…" instead of its actions. Past three rows the list scrolls, so the field under it stays in reach (the ⌘/
 /// panel is a fixed 560 points tall).
 public struct QueuedMessagesView: View {
+    /// One waiting message, whichever queue holds it.
+    public struct Row: Identifiable, Equatable {
+        public let id: UUID
+        public let preview: String
+        public let isSending: Bool
+
+        public init(id: UUID, preview: String, isSending: Bool = false) {
+            self.id = id
+            self.preview = preview
+            self.isSending = isSending
+        }
+    }
+
     /// The rows that show before the list scrolls, and the list's height then: three rows and a peek of the next.
     static let visibleRows = 3
     static let scrollingHeight: CGFloat = 100
 
-    let messages: [ChatQueuedMessage]
+    let messages: [Row]
     let caption: String
     let onEdit: (UUID) -> Void
     let onRemove: (UUID) -> Void
 
     public init(
-        messages: [ChatQueuedMessage],
+        messages: [Row],
         caption: String,
         onEdit: @escaping (UUID) -> Void,
         onRemove: @escaping (UUID) -> Void
@@ -52,7 +65,7 @@ public struct QueuedMessagesView: View {
         }
     }
 
-    private func row(_ message: ChatQueuedMessage) -> some View {
+    private func row(_ message: Row) -> some View {
         HStack(spacing: Spacing.regular) {
             Text(message.preview)
                 .font(.callout)

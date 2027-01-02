@@ -190,10 +190,11 @@ final class StreamDeckApprovalTests: XCTestCase {
     }
 
     /// The model a drawer open on `ask` holds.
-    private func drawer(_ ask: Int64) async throws -> SpecReviewModel {
+    private func drawer(_ ask: Int64, chats: EmbeddedChatCenter? = nil) async throws -> SpecReviewModel {
         let stored = try await vm.asks.storedAsk(askID: ask, projectID: project)
         let model = SpecReviewModel(
-            ask: try XCTUnwrap(stored), dbPool: pool, cli: try XCTUnwrap(vm.cli), asks: vm.asks, threadCenter: threads)
+            ask: try XCTUnwrap(stored), dbPool: pool, cli: try XCTUnwrap(vm.cli), asks: vm.asks, chats: chats,
+            chatWrites: .fake(pool), threadCenter: threads)
         await model.load()
         return model
     }
@@ -650,6 +651,48 @@ final class StreamDeckApprovalTests: XCTestCase {
 
         open.setThreadDraft("bs1", "")
         try await assertApproved(try press(ask, docType: "spec"), "all finished")
+    }
+
+    /// The words a closed drawer left in a discussion are kept, and hold no press back: nobody has them on screen.
+    func testADiscussionsKeptWordsDoNotHoldAPressBack() async throws {
+        let ask = try await fileReview("spec", review: Review())
+        do {
+            let closed = try await drawer(ask)
+            closed.setThreadDraft("bs1", Self.words)
+        }
+        XCTAssertEqual(threads.threadDrafts[fixKey("bs1", ask)], Self.words)
+        try await assertApproved(try press(ask, docType: "spec"), "the drawer is closed")
+    }
+
+    /// Words a failed reply gave back to a hidden discussion: the drawer closed and opened again, without opening it,
+    /// still refuses the press and names it.
+    func testAHiddenDiscussionsReturnedWordsHoldAPressBackInTheNextDrawer() async throws {
+        let ask = try await fileReview("spec", review: Review())
+        let pool = try XCTUnwrap(pool)
+        let chats = EmbeddedChatCenter { spec, gate in
+            EmbeddedChatEngine(spec: spec, store: DatabaseEmbeddedChatStore(dbPool: pool, conversationID: spec.key.conversationID ?? 0),
+                               aiService: ScriptedAIService(), gate: gate)
+        }
+        func discussAndClose() async throws -> EmbeddedChatEngine {
+            let closed = try await drawer(ask, chats: chats)
+            closed.openThread("bs1")
+            let opened = await metWithinTurns {
+                closed.threadEngine("bs1") != nil && closed.threadStates["bs1"]?.preparing == nil
+            }
+            XCTAssertTrue(opened)
+            closed.hideThread("bs1")
+            return try XCTUnwrap(closed.threadEngine("bs1"))
+        }
+        let chat = try await discussAndClose()
+        let open = try await drawer(ask, chats: chats)
+        chat.draft = Self.words
+        try await assertRefused(
+            try press(ask, docType: "spec"), .commentOpen,
+            sentence: "The Stream Deck did not approve this: you have an unsent message in the discussion of “\(Self.finding)”.",
+            "a hidden discussion")
+        XCTAssertNil(open.threadStates["bs1"], "looking opened nothing")
+        chat.draft = ""
+        try await assertApproved(try press(ask, docType: "spec"), "nothing unsent")
     }
 
     /// A delivered answer closes the drawer; the words in the composer of another ask are not its to drop.

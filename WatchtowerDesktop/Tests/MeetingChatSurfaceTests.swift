@@ -91,6 +91,22 @@ final class MeetingChatSurfaceTests: XCTestCase {
         XCTAssertEqual(paneOnOther?.isPrivate, false)
     }
 
+    /// A recording turned private with no chat open: the unsent text saved for it goes too.
+    func testTurnedPrivateClearsTheSavedUnsentText() async throws {
+        let pool = dbManager.dbPool
+        let key = EmbeddedChatKey(contextType: MeetingChatSurface.contextType, contextID: "7", conversationID: 3)
+        try await pool.write { try QueuedDraftQueries.save($0, key: key.description, text: "unsent", at: Date()) }
+        let mirror = DatabaseDraftMirror()
+        let factory = EmbeddedChatEngineFactory(draftMirror: mirror)
+        factory.chatWrites = .fake(pool)
+        factory.dbPool = pool
+        var shown: MeetingTranscript? = try loadTranscript()
+        MeetingChatSurface.recordingTurnedPrivate(7, shownRow: &shown, chats: factory.center)
+        await mirror.writesSettled()
+        let text = try await pool.read { try QueuedDraftQueries.text($0, key: key.description) }
+        XCTAssertNil(text)
+    }
+
     /// MEETPRIV-02: a public recording B on event E never sends the recap
     /// a private recording A owns on E (Go's `GetMeetingRecapForAI`); a
     /// pasted recap (no owning recording) still reaches the prompt.

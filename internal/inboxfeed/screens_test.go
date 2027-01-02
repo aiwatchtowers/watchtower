@@ -21,8 +21,8 @@ import (
 const screenWritesPath = "testdata/screen_writes.json"
 
 // screenCase is one case of the screens' writes fixture (screen_writes.json,
-// the shape of inbox_writes.json plus the command): Swift names the twin
-// writer ScreenWritesFixtureTests runs over the same seed. Race says how two
+// the shape of inbox_writes.json plus the command): Swift names a
+// Desktop writer that is gone; nothing reads it. Race says how two
 // racing calls answer: "" one writes and the other answers already or
 // changed, "both" both answer ok (an unguarded write, as in Swift), "skip" not
 // raced (a create, an undo whose loser answers undone false, or a write

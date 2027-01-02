@@ -80,7 +80,7 @@ final class CodeQuestionCenter {
     @ObservationIgnored var modelSuggestions: (AIProvider) -> [String] = { _ in [] }
     /// The Files pane inspector, which Pin to inspector opens on Questions.
     @ObservationIgnored weak var usages: CodeUsagesCenter?
-    /// Hand to Claude Code (⌥⌘↩, spec §9.5).
+    /// Hand to Session (⌥⌘↩, spec §9.5).
     @ObservationIgnored weak var handoff: CodeHandoffCenter?
     @ObservationIgnored private var pages: [Int64: WeakQuestionPage] = [:]
     /// Per conversation: the surfaces' common view of it.
@@ -739,7 +739,9 @@ final class CodeQuestionCenter {
     /// The Questions tab's ⌥⌘↩ on the open conversation, and the popover's
     /// after `beforeHanding` closed it.
     func handToClaude(_ question: CodeQuestionRef, beforeHanding: () -> Void = {}) {
-        guard let handoff, engine(for: question)?.isBusy != true,
+        let engine = engine(for: question)
+        // Words still waiting to go are not in the conversation yet.
+        guard let handoff, engine?.allowsHandOff != false,
               !deletingQuestions.contains(question.conversationID) else {
             beep()
             return

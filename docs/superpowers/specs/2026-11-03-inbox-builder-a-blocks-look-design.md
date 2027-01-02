@@ -1,6 +1,6 @@
 # Inbox builder A — blocks and the Look step (design)
 
-**Umbrella:** [2026-11-02-inbox-builder-design.md](2026-11-02-inbox-builder-design.md) (board #1400, approved). **Plan:** [2026-11-03-inbox-builder-a-blocks-look.md](../plans/2026-11-03-inbox-builder-a-blocks-look.md). **Status:** design for owner review. The umbrella's owner decisions hold; this spec refines only what the umbrella marks as the agent's call. Its two open questions were answered in ask #445 (owner Dry run button; a `target` action kind) and are recorded under **Decisions**.
+**Umbrella:** [2026-11-02-inbox-builder-design.md](2026-11-02-inbox-builder-design.md) (board #1400, approved). **Plan:** `2026-11-03-inbox-builder-a-blocks-look.md` (in git history). **Status:** design for owner review. The umbrella's owner decisions hold; this spec refines only what the umbrella marks as the agent's call. Its two open questions were answered in ask #445 (owner Dry run button; a `target` action kind) and are recorded under **Decisions**.
 
 **Mockups** (sample data only; the native DesignShotCatalog shots of the same states are plan Task 1 and are what the owner checks before the rest is built):
 

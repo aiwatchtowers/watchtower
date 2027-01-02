@@ -1,167 +1,68 @@
-# Bulk-read limits and the audit log (2026-10-25, board #606)
+# Bulk-read limits and the audit log
 
-Every read of company data through Watchtower's own tools is capped per
-response and per session, refused past the cap, and leaves one content-free
-line in the macOS unified log. Spec:
-`docs/superpowers/specs/2026-10-25-bulk-read-limits-design.md` (approved
-2026-10-25, ask #567). Inventory: READ-01..02 in
-`docs/inventory/agent-actions.md`, AUTO-08 amended in
-`docs/inventory/automations.md`.
+Every read of company data through Watchtower's own tools is capped per response and per session, refused past the cap, and leaves one line without content in the macOS unified log.
+
+Contracts: READ-01 and READ-02 in `docs/inventory/agent-actions.md`, AUTO-08 in `docs/inventory/automations.md`. Spec: `docs/superpowers/specs/2026-10-25-bulk-read-limits-design.md`.
 
 ## Which tools count
 
-`tools.Tool.CompanyData` marks the read tools that return synced source
-content (messages, email, calendar, Jira, Linear, Confluence/knowledge,
-transcripts and recaps, digests, tracks, people cards, memory, ideas,
-briefings, day plans, inbox, reminders, task context, experts, the writing
-style, automation run details). Every other read tool is in
-`unmarkedReadTools` (`internal/tools/company_data.go`) with a reason — the
-owner's own board, asks, review, skills, names-only listings, the owner's
-recipes. `tools.UndecidedReadTools` is the guard; it runs over the tools
-package's list (`TestRead01_EveryReadToolDecided`) and over the registries
-cmd really mounts (`TestRead01_BuildRegistryReadToolsDecided`), so a new read
-tool must be decided.
-
-The same guard asks each `CompanyData` tool for its raw-text mark
-(`Tool.RawText`, `internal/tools/rawtext.go`): what it does while the owner
-keeps Slack, Email or Meetings on this Mac (`ai.local_only`). `RawRefuse`
-refuses the call, `RawFilter` leaves the raw text out (`Call.Hides`,
-`kb.Request.Hidden`), `RawProcessed` returns no raw text and gives its reason in
-`processedReadTools`. cmd's `keptRawSources` reads the setting for every call,
-so a tick reaches running servers and chats. The rule is `localOnlySettings`
-(`cmd/local_only.go`), shared with the model guard: once the process saw the
-switch on (`hiddenSourcesFor` counts the config it started from), only an
-explicit off turns it off, and a missing, empty, cut or broken file keeps every
-source. A process that never saw it on is held up only by a file that names
-`local_only` and cannot be read. The in-process Ollama loop checks its model before each request
-(`internal/agentloop/local.go`) and reads raw text only from this Mac.
-A recipe script's own `tool()` read is made on this Mac too and gets the text;
-the run then reaches no cloud model (`rawReads`, `internal/automations`).
-`watchtower mcp` always filters; `watchtower tools call` filters under an AI
-agent's marker only, as the printing commands do (`cmd/local_only_guard.go`).
-`get_action` and `watchtower actions` share `tools.HideActionText`.
+- `tools.Tool.CompanyData` marks the read tools that return synced source content or what was made from it: messages, email, calendar, Jira, Linear, knowledge, transcripts, digests, tracks, people cards, memory, ideas, briefings and so on.
+- Every other read tool is in `unmarkedReadTools` (`internal/tools/company_data.go`) with a reason: the owner's own board, asks, reviews, recipes, listings of names only.
+- `tools.UndecidedReadTools` is the guard. It runs over the package's list (`TestRead01_EveryReadToolDecided`) and over the registries cmd mounts (`TestRead01_BuildRegistryReadToolsDecided`), so a new read tool must be decided.
+- The same guard asks each `CompanyData` tool what it does while the owner keeps Slack, Email or Meetings on this Mac (`Tool.RawText`, `internal/tools/rawtext.go`): `RawRefuse`, `RawFilter`, or `RawProcessed` with a reason in `processedReadTools`. The setting is read for every call (`keptRawSources`, `cmd/raw_sources.go`). `watchtower mcp` always applies it; `watchtower tools call` only under an AI agent's marker, so the owner's own terminal gets the text. The rules are in [local-only-raw-data.md](local-only-raw-data.md).
 
 ## The gate
 
-`Registry.CallRead` sends a `CompanyData` tool through `callCompanyRead`
-(`internal/tools/readbudget.go`); an unmarked tool skips it entirely and
-writes no line. In order:
+`Registry.CallRead` sends a `CompanyData` tool through `callCompanyRead` (`internal/tools/readbudget.go`). An unmarked tool skips it and writes no line. In order:
 
-1. Compute the session key once; `admitRead` reserves a call slot or refuses a
-   spent session (calls ≥ `Calls` or rows ≥ `Rows`) with
-   `*ValidationError{Err: ErrReadLimit}`, text
-   `this session's read limit is reached (<calls> calls / <rows> rows); the owner can start a new session`.
-   No `Execute` runs; the refusal writes a `limit_reached` line.
-2. Schema check; a refusal still counts (failed calls spend the budget).
-3. `Execute` — an error is recorded `error` (rows 0) and returned unchanged; a
-   panic is recorded `error` in a defer and re-raised.
-4. Marshal and measure: rows = a top-level array's length, or the sum of an
-   object's top-level arrays, else 1 (`null` = 0); bytes = marshalled size.
-5. Too large: bytes > `ResponseBytes`, or — for a tool whose schema takes
-   `limit` — the largest single array > `ResponseRows` (the backstop behind
-   the `listLimit` clamp). Refused with `ErrResultTooLarge`; the rows read are
-   still debited.
-6. Debit the rows and write the `ok` line.
+1. `admitRead` reserves a call slot, or refuses a spent session with a `*ValidationError` around `ErrReadLimit`. `Execute` does not run; the line says `limit_reached`.
+2. The schema check. A refusal still counts: failed calls spend the budget, so a loop of bad calls ends too.
+3. `Execute`. An error is recorded as `error` and returned unchanged; a panic is recorded and raised again. A tool that checks its own size and returns `ErrResultTooLarge` is recorded as `too_large`.
+4. Measure the marshalled result: rows are the length of a top-level array, or the sum of an object's top-level arrays, else 1 (`null` is 0).
+5. Refuse with `ErrResultTooLarge` when the bytes pass `ResponseBytes`, or when the tool takes `limit` and its longest single array passes `ResponseRows` (the backstop behind the tools' own `listLimit` clamp).
+6. Debit the rows, also of a refused result, and write the line.
 
-The call cap is exact (the slot is reserved before `Execute`); the row cap is
-soft — rows are debited after the read, so parallel calls admitted under the
-cap may together pass it.
+The call cap is exact, because the slot is reserved first. The row cap is soft: parallel calls admitted under it may together pass it.
 
 ## Limits
 
-`tools.DefaultReadLimits`: `Calls 300`, `Rows 5000` per session,
-`ResponseRows 200` (`MaxListLimit`), `ResponseBytes 256 KiB`
-(`tools.MaxReadResultBytes`, the one copy — `automations.MaxSDKResultBytes`
-refers to it). On for every install and surface, the main chat included. No
-config key: `Registry.SetReadLimits` is the seam for #608's managed policy.
+`tools.DefaultReadLimits`: 300 calls and 5,000 rows a session, 200 rows (`MaxListLimit`) and 256 KiB (`tools.MaxReadResultBytes`, which `automations.MaxSDKResultBytes` refers to) a response. They hold on every install and surface, the main chat included.
 
-## draft_automation's dry run
+No config key sets them, so an agent cannot raise its own budget. `Registry.SetReadLimits` is the seam for a managed policy; nothing outside tests calls it yet.
 
-Each draft builds its own backends (a fresh registry), so
-`automationAuthoringDeps(cfg, db, reg)` makes that registry spend the
-calling registry's budget (`Registry.ShareReadBudget`), and the dry run's
-binding carries the caller's `ConversationID` (`DryRunOptions` →
-`Env.ConversationID`): drafts in one conversation share one budget.
-
-## Session keys
+## Sessions
 
 | Binding | Key |
 | --- | --- |
-| `AutomationRunID` set (daemon `tool()`/`mcp()`, an `agent()` CLI child's `--automation-run N` server) | `run:<N>` |
-| `ConversationID` set (`mcp --chat`, one conversation per warm `ai session` child; runtime-B loop) | `conversation:<id>` |
-| neither, inside a Desktop terminal session (`mcp --workbench N`, a `session()` child) | `terminal:<WATCHTOWER_TERMINAL_SESSION_ID>` |
-| neither (plain `watchtower mcp` for any client) | `pid:<pid>` |
+| `AutomationRunID` set (a script's `tool()` or `mcp()`, the MCP server of an `agent()` child) | `run:<N>` |
+| `ConversationID` set (`mcp --chat`, the in-process Ollama loop) | `conversation:<id>` |
+| neither, inside a Desktop terminal session | `terminal:<WATCHTOWER_TERMINAL_SESSION_ID>` |
+| neither | `pid:<pid>` |
 
-The process key is set by `internalmcp.WithReadSession` (every `mcp` mode,
-`mcpProcessSessionKey`). Counters live in memory: a restarted process starts
-fresh, and an `agent()` child keeps its own counter under its run's key. No
-database row is written, so a `query_only` handle serves the gate (DEV-01,
-AGENT-02).
-
-## v1 limit: the budget is per process
-
-Owner decision 2026-10-25 (ask #595): the counter stays in memory, no
-sidecar. So the budget is per process, and some keys span processes:
-
-- embedded chats with tools (the target chat, the automation editor) start
-  one `ai query` process per turn — their `conversation:<id>` budget is per
-  turn;
-- `watchtower tools call` is one process per invocation — per invocation,
-  its lines keyed `terminal:<id>` under the marker (`mcpProcessSessionKey`);
-- a restarted MCP server starts fresh; an `agent()` child keeps its own
-  counter under its run's key.
-
-The audit log, tied to the `terminal:`/`conversation:`/`run:` keys, is the
-control that covers these, and an agent's own Bash can already read the
-database directly until #603 encrypts it.
+- `internalmcp.WithReadSession` sets the process key in every `mcp` mode and in `tools call` (`mcpProcessSessionKey`).
+- Counters live in memory, and nothing is written to the database, so a `query_only` handle serves the gate (DEV-01, AGENT-02).
+- **The budget is per process, by the owner's decision.** An embedded chat starts one `ai query` a turn, so its budget is per turn. `watchtower tools call` is one process a call. A restarted MCP server starts fresh, and an `agent()` child has its own counter under its run's key. The audit log is the control that covers these.
+- Each `draft_automation` builds a new registry for its dry run. `Registry.ShareReadBudget` and `DryRunOptions.ConversationID` make it spend the caller's budget, so drafts in one conversation share one.
 
 ## The audit log
 
-`internal/auditlog`: `os_log_create("com.watchtower.audit", "read")` once,
-`os_log(l, "%{public}s", line)` at the default level (persisted without a
-profile; `%{public}` because the line holds no content). A no-op off darwin.
-`auditlog.SetProcess` records the process role (`daemon`, `mcp`,
-`cli:<path>` with `/` between words) for lines with no `proc`.
+`internal/auditlog` writes to subsystem `com.watchtower.audit`, category `read`, at the default level, as `%{public}s` (the line holds no content). Off darwin it does nothing. READ-02 has the keys and results of the line.
 
-One line per counted call and per refusal, one-line JSON in the pinned key
-order `v proc surface session workbench agent tool filters rows bytes calls
-rows_total result` (`v` = 1, `workbench`/`agent` omitted when unset,
-`result` ∈ `ok`, `limit_reached`, `too_large`, `error`). `filters` holds the
-names of the set arguments the tool's schema declares, sorted, never values;
-any other key shows as one `_other` (a key may itself be content). Strings are clipped and
-keep only `[A-Za-z0-9_.:/-]`, at most 8 filter names: a line stays under
-~760 bytes, well inside os_log's public-argument limit. Read it with
-`log show --predicate 'subsystem == "com.watchtower.audit"'`; retention is
-the system's. Tests replace the sink (`auditlog.SetSinkForTest`) in every
-package TestMain whose tests reach `CallRead`.
+- `auditlog.SetProcess` records the process role (`daemon`, `mcp`, `cli:<path>` with `/` between words).
+- `filters` has names of arguments only, never values. A name the schema does not declare shows as `_other`, since a key may itself be content.
+- Strings are clipped and keep only `[A-Za-z0-9_.:/-]`, with at most 8 filter names, so a line stays inside the limit of a public argument.
+- Read it with `log show --predicate 'subsystem == "com.watchtower.audit"'`. The system decides how long it stays.
+- A package whose tests reach `CallRead` replaces the sink in its `TestMain` (`auditlog.SetSinkForTest`).
 
 ## Other reads with a line
 
-- **Automations `mcp()`** — `Registry.ReadExternal` admits the call in the
-  run's budget (a refusal is a catchable `ValidationError`, nothing is sent),
-  runs it and records `mcp:<server>/<tool>` with bytes and no rows (`error`
-  on a failure or panic; past the byte cap `too_large`, and the result is
-  refused like a registry read). A registry
-  `ErrResultTooLarge` reaches a script as `ResultTooLarge`, `ErrReadLimit` as
-  `ValidationError` (AUTO-08).
-- **CLI content commands** (`cliContentCommands` in `cmd/audit_cli.go`) —
-  one line, uncapped, only when the command's Run started (not `--help`, a
-  usage error or an unknown command) and `WATCHTOWER_TERMINAL_SESSION_ID` or
-  `WATCHTOWER_AUTOMATION_RUN_ID` is set (`terminal:` wins). Commands that
-  print something but are left out are listed with a reason in
-  `cliExcludedCommands` (`cmd/audit_cli_test.go`); `tools call` is one of
-  them because it reads through the registry gate.
+- **An automation's `mcp()`**: `Registry.ReadExternal` admits the call in the run's budget (a refusal sends nothing) and records `mcp:<server>/<tool>` with bytes and no rows. A result past the byte cap is refused. In a script, `ErrResultTooLarge` arrives as `ResultTooLarge` and `ErrReadLimit` as `ValidationError` (AUTO-08).
+- **CLI commands that print content** (`cliContentCommands`, `cmd/audit_cli.go`): one line and no cap, only when the command's Run started and the environment has `WATCHTOWER_TERMINAL_SESSION_ID` or `WATCHTOWER_AUTOMATION_RUN_ID` (the first wins). `cmd/audit_cli_test.go` makes every command decide; `tools call` is excluded because the gate already logs it.
 
-## What cannot be capped
+## What is not capped
 
-- The agent's own shell can read the database, the vault and the recordings
-  directly (#603's encryption closes the database path once the agent lacks
-  the key).
-- The CLI under an agent is logged, not capped.
-- Quick Connections in the chat and claude.ai connectors never pass through
-  Go.
-- Everything a model reads goes to its provider; the caps bound how much,
-  not where.
-- Ways out after a read (Slack send, publishing, files, the phone slices) are
-  bounded only by what the session could read.
-- A new session resets the budget; the log is the control against that.
+- The CLI under an agent is logged, not capped; `watchtower db shell` prints whatever SQL reads. The vault and the recordings are files that an agent's shell can open.
+- Quick Connections in the chat and claude.ai connectors never pass through Go.
+- Everything a model reads goes to its provider. The caps bound how much, not where.
+- The ways out after a read (Slack send, publishing, files, the phone) are bounded only by what the session could read.
+- A new session has a new budget.

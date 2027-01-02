@@ -2,7 +2,7 @@
 
 **Status:** approved by the owner (ask #2517, after the reviewer loop #2515–#2516; round 1 #2471 asked for changes; decisions D1, D2, D3, D5, D7, D8 in ask #2482). Board #2903, plan Task 6.
 **Parent spec:** [2026-11-03-always-on-hub-design.md](2026-11-03-always-on-hub-design.md) ("AOH §N").
-**Plan:** [2026-12-12-aoh-phase1-plan.md](../plans/2026-12-12-aoh-phase1-plan.md) ("Task N").
+**Plan:** `2026-12-12-aoh-phase1-plan.md` (in git history) ("Task N").
 **Mockups:** `docs/design/mockups/aoh-phase1/` (rendered by `make desktop-shots` and `make mobile-shots SHOTS_ONLY=aoh-phase1`)
 
 This document fixes the screens, states and copy of Phase 1 (a self-hosted always-on host, a Pi). Behaviour stays in the parent spec; where a screen needs a behaviour, the row names the task that builds it and the test that checks it. No Desktop or phone screen work of Phase 1 starts before this spec is approved (AOH §5, Decision 15). The hosted option has its own screens and is not drawn here.
