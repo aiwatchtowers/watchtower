@@ -742,7 +742,7 @@ func Filter(entries []sessionfeed.Entry, since time.Time) []db.OwnerLine {
 		if e.Kind != sessionfeed.KindOwner || sessionfeed.TypedByOthers(e.Text) || (!e.At.IsZero() && e.At.Before(since)) {
 			continue
 		}
-		e.Text = instructions.StripAppStartPrompts(e.Text) // before OwnerWords, whose mark would hide a prompt's start
+		e.Text = instructions.StripWholeAppStartPrompts(e.Text) // before OwnerWords, whose mark would hide a prompt's start
 		text := sessionfeed.OwnerWords(e)
 		if text == "" {
 			continue

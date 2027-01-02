@@ -14,7 +14,7 @@ Spec: `docs/superpowers/specs/2026-12-31-watchman-sub-sessions-view-design.md`. 
 
 `internal/ownerlines` reads the transcript of each conversation of the session through `sessionfeed.ReadMainFrom`, for every agent kind ([session-chat-feed.md](session-chat-feed.md)).
 
-- **Left out**: what an agent, an automation, the Watchman chat or the app typed (`TypedByOthers`), and a session's first prompt when one of them wrote it. `terminal_sessions.start_prompt_sha256` keeps the hash of such a prompt, never its text; `workbench session start` takes `--agent-brief` and `--automation-run` for it.
+- **Left out**: what an agent, an automation, the Watchman chat or the app typed (`TypedByOthers`), and a session's first prompt when one of them wrote it. `terminal_sessions.start_prompt_sha256` keeps the hash of such a prompt, never its text; `workbench session start` takes `--agent-brief` and `--automation-run` for it. A prompt the app types itself (Work on It, the plan-first sentence, an umbrella's brief) goes only as a whole line (`StripWholeAppStartPrompts`): words that merely begin like one are his.
 - **In doubt**: a line that mixes the owner's words with others', or whose author cannot be told, is kept behind `sessionfeed.DoubtMark`. It can only make Watchman more careful.
 - A line queued while the agent works counts at once, in doubt until the agent takes it. So do the words typed at a refused tool call, in Claude Code's main conversation.
 - Secrets are redacted before a line is stored or shown. A decision gets the newest 10 lines, at most 4,000 characters (`Newest`); a longer line keeps its two ends.
