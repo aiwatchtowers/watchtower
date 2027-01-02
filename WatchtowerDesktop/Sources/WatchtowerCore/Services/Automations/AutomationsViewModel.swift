@@ -86,6 +86,9 @@ package final class AutomationsViewModel {
     /// The embedded chats' engines: a saved draft's engine is let go of
     /// before its conversation moves to the automation (`draftSaved`).
     @ObservationIgnored package weak var embeddedChats: EmbeddedChatCenter?
+    /// By automation: how many times a saved draft's chat replaced its open, still empty one. The editor opens its
+    /// chat again on a change.
+    package private(set) var movedChats: [Int64: Int] = [:]
     /// The chat writes (the tower): the saved draft's chat moves with them.
     @ObservationIgnored package var chatWrites: ChatWrites = .notReady
     /// Drops the editor's draft by key (`AutomationEditorCenter.discard`):
@@ -720,7 +723,7 @@ package final class AutomationsViewModel {
     /// 2026-10-24 §4): its row leaves the list and its cached drafts go at
     /// once, with the editor's draft; once the draft's chat engine is idle
     /// and let go of, its conversation becomes the automation's editor chat
-    /// (ask #528). The selection is the caller's: this never empties the
+    /// (ask #528), with the words it did not send (`carryWords`). The selection is the caller's: this never empties the
     /// panel; `opened` (the caller opening the saved card) runs once the
     /// draft is gone and its chat moved. A **+ New Automation** draft's route
     /// is sent last, so it never holds the save up.
@@ -735,19 +738,37 @@ package final class AutomationsViewModel {
         draftRows.removeAll { $0.conversationID == conversationID }
         let key = EmbeddedChatKey(contextType: AutomationDraftRows.contextType, contextID: contextID,
                                   conversationID: conversationID)
-        await embeddedChats?.releaseWhenIdle(key)
+        let released = await embeddedChats?.releaseWhenIdle(key)
+        var moved = false
         do {
-            _ = try await DatabaseEmbeddedChatStore.rekeyConversation(
+            moved = try await DatabaseEmbeddedChatStore.rekeyConversation(
                 writes: chatWrites, conversationID: conversationID, toContextType: "automation",
                 contextID: String(automationID))
         } catch {
             lastError = "Saved, but the draft's chat could not move to the automation: \(error.localizedDescription)"
             lastErrorIsRead = false
         }
+        // After the move, so words typed while it ran go along.
+        if let released {
+            let home = moved ? conversationID : await automationChat(automationID)
+            let target = home.map {
+                EmbeddedChatKey(contextType: "automation", contextID: String(automationID), conversationID: $0)
+            }
+            if embeddedChats?.carryWords(of: released, to: target ?? key) == true {
+                movedChats[automationID, default: 0] += 1
+            }
+        }
         // The turn waited for may have drafted again.
         await removeDraftCache(conversationID)
         opened()
         if let route { await routeSaved(automationID, route, reread: false) }
+    }
+
+    /// The conversation `automationID`'s editor chat opens; nil when it has none or the read failed.
+    private func automationChat(_ automationID: Int64) async -> Int64? {
+        try? await dbPool.read {
+            try ChatConversationQueries.fetchByContext($0, type: "automation", id: String(automationID))?.id
+        }
     }
 
     // MARK: - The editor's folder line

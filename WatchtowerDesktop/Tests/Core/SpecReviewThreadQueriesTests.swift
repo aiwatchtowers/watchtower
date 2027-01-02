@@ -276,6 +276,16 @@ final class SpecReviewThreadQueriesTests: XCTestCase {
             let drafted = try SpecReviewThreadQueries.chainThreads(
                 d, workbenchID: 1, rootAskID: 7, drafted: ["1:7:da:empty", "1:70:ag:other", "1:7:ag:old"])
             XCTAssertEqual(drafted.map(\.itemKey), ["ag:old", "th:gone", "da:empty"], "unsent words count as messages do")
+
+            // A saved queue: of this thread, and of a conversation no thread has.
+            let empty = try XCTUnwrap(Int64.fetchOne(d, sql: "SELECT id FROM chat_conversations WHERE context_id = '1:7:da:empty'"))
+            try d.execute(sql: "INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, 'w', 0)",
+                          arguments: ["spec_review_thread.1:7:da:empty.\(empty + 100)"])
+            XCTAssertEqual(try SpecReviewThreadQueries.chainThreads(d, workbenchID: 1, rootAskID: 7).count, 2)
+            try d.execute(sql: "INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, 'w', 0)",
+                          arguments: ["spec_review_thread.1:7:da:empty.\(empty)"])
+            let saved = try SpecReviewThreadQueries.chainThreads(d, workbenchID: 1, rootAskID: 7)
+            XCTAssertEqual(saved.map(\.itemKey), ["ag:old", "th:gone", "da:empty"], "a saved queue counts too")
         }
     }
 }

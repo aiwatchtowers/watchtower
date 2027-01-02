@@ -576,7 +576,7 @@ final class UnsavedCommentReportTests: XCTestCase {
         model.setThreadDraft(key, "")
         let queued = await settles { model.threadEngine(key)?.isQueued == true }
         XCTAssertTrue(queued)
-        XCTAssertFalse(asks.hasUnsavedComment(askID: askID), "sent")
+        XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "it waits for a slot, not sent yet")
         threads.stop(key)
         XCTAssertEqual(model.threadDrafts[key], words)
         XCTAssertTrue(asks.hasUnsavedComment(askID: askID))
@@ -600,7 +600,9 @@ final class UnsavedCommentReportTests: XCTestCase {
         XCTAssertFalse(asks.hasUnsavedComment(askID: askID), "blank")
 
         XCTAssertTrue(threads.send(key, "one"))
-        XCTAssertFalse(asks.hasUnsavedComment(askID: askID), "sent")
+        XCTAssertTrue(chat.isQueued)
+        XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "it waits for a slot")
+        XCTAssertEqual(asks.unsentDiscussionTitle(askID: askID), model.threadTitle(key))
         XCTAssertTrue(threads.send(key, "two"))
         XCTAssertEqual(chat.waiting.count, 1)
         XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "it waits behind the first")

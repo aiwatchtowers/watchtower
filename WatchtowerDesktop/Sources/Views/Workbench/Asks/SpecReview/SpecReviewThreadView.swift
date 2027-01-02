@@ -49,6 +49,8 @@ struct SpecReviewThreadContent {
     /// It is read (opened, or read again) and its registration's pass —
     /// which may bring the author's answer — is not done: Send waits.
     var isReading = false
+    /// The review's workbench was deleted or merged away: this screen gets no chat any more.
+    var isWorkbenchGone = false
     /// Opening the thread failed; **Retry** opens it again.
     var loadError: String?
     /// Bumped each time the screen itself rewrote the thread's draft (Stop
@@ -239,7 +241,11 @@ struct SpecReviewThreadView: View {
     @State private var refused = false
 
     /// Said when a Send was not taken; the words stay in the field.
-    static let refusedLine = "Not sent: the discussion is reloading. Send again in a moment."
+    static func refusedLine(isWorkbenchGone: Bool) -> String {
+        isWorkbenchGone
+            ? "Not sent: this review moved or was deleted. Close it and open it again."
+            : "Not sent: the discussion is reloading. Send again in a moment."
+    }
     /// Over the words an orphaned thread never sent: it has no field to show them in.
     static let unsentLabel = "Not sent"
 
@@ -305,7 +311,8 @@ struct SpecReviewThreadView: View {
             if !content.isOrphaned {
                 composer(composerText)
                 if refused {
-                    Text(Self.refusedLine).font(.caption).foregroundStyle(.secondary)
+                    Text(Self.refusedLine(isWorkbenchGone: content.isWorkbenchGone))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }

@@ -140,19 +140,41 @@ package final class EmbeddedChatCenter {
     /// ends by itself first (never cut short) and its writes land, then the
     /// engine is dropped. A saved draft's chat moves to the automation's key
     /// only after this, so one conversation never has two engines (spec
-    /// 2026-10-24 §4).
-    package func releaseWhenIdle(_ key: EmbeddedChatKey) async {
+    /// 2026-10-24 §4). Returns that engine: what it did not send is in its
+    /// composer only, for `carryWords`.
+    @discardableResult
+    package func releaseWhenIdle(_ key: EmbeddedChatKey) async -> EmbeddedChatEngine? {
         while let engine = engines[key], Self.holdsRelease(engine) {
             await Self.nextChange(of: engine)
         }
-        guard let engine = engines[key] else { return }
+        guard let engine = engines[key] else { return nil }
         await engine.finished()
         // Another turn may have started while the writes landed.
         if Self.holdsRelease(engine) {
-            await releaseWhenIdle(key)
-            return
+            return await releaseWhenIdle(key)
         }
         if engines[key] === engine { remove(key, quietly: false) }
+        return engine
+    }
+
+    /// The unsent words of `released` go to the chat its conversation goes on as, `key`: ahead of what its open engine
+    /// holds, else saved for the engine made next. An engine open on another conversation of that context (the move
+    /// deleted that empty one) is dropped, its words following. Returns whether one was: its view must ask for the new chat.
+    package func carryWords(of released: EmbeddedChatEngine, to key: EmbeddedChatKey) -> Bool {
+        var words = [released.takeUnsentWords()]
+        let replaced = engines.filter {
+            $0.key.contextType == key.contextType && $0.key.contextID == key.contextID && $0.key != key
+        }
+        for (old, engine) in replaced {
+            drop(old)
+            words.append(engine.takeUnsentWords())
+        }
+        if engines[key] == nil, let saved = draftMirror?.restore(for: key) { words.append(saved) }
+        let text = words.filter { !$0.isEmpty }.joined(separator: "\n")
+        if !text.isEmpty {
+            if let open = engines[key] { open.takeIn(text) } else { draftMirror?.save(text, for: key) }
+        }
+        return !replaced.isEmpty
     }
 
     /// A turn runs or ends, or messages wait for one: an engine let go of now would lose them.

@@ -1145,9 +1145,9 @@ final class OwnerAsksViewModel {
     }
 
     /// Counts the words in a discussion's field, those that came back to its
-    /// chat while it was hidden, and the messages behind its reply, also in
-    /// a discussion this screen has not opened since an earlier one closed. An item
-    /// the result no longer has counts nothing: no field shows its words.
+    /// chat while it was hidden, a message that waits for a slot, and those
+    /// behind its reply, also in a discussion this screen has not opened
+    /// since an earlier one closed. An item the result no longer has counts nothing: no field shows its words.
     private func unsentDiscussion(askID: Int64) -> (model: SpecReviewModel, key: String)? {
         discussionModels.allObjects
             .filter { $0.ask.id == askID }
@@ -1159,7 +1159,8 @@ final class OwnerAsksViewModel {
                 let unsent = keys.filter { key in
                     guard !model.isOrphanedItem(key) else { return false }
                     let chat = chats[key]
-                    return chat?.waiting.isEmpty == false || [drafts[key], chat?.draft].contains {
+                    let queued = chat?.isQueued == true ? chat?.queuedText : nil
+                    return chat?.waiting.isEmpty == false || [drafts[key], chat?.draft, queued].contains {
                         $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                     }
                 }

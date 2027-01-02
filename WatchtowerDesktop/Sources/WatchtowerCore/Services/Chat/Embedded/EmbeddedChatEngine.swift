@@ -694,6 +694,23 @@ package final class EmbeddedChatEngine {
         if !files.isEmpty { attachmentTray?.takeBack(files, behind: unsent?.attachmentIDs ?? []) }
     }
 
+    /// The conversation goes on under another key: everything unsent in the composer as one text, quotes first, taken
+    /// out of it. An open edit is dropped as Cancel drops it. Files stay behind.
+    package func takeUnsentWords() -> String {
+        cancelEditing()
+        let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = quotes.isEmpty ? typed : ChatQuoteReply.compose(quotes: quotes, typed: typed) ?? typed
+        draft = ""
+        quotes = []
+        return words
+    }
+
+    /// Words another engine held (`takeUnsentWords`), ahead of what is typed here.
+    package func takeIn(_ words: String) {
+        putBack([EmbeddedWaitingMessage(typed: words, text: words)], behind: unstarted)
+        tellReturned()
+    }
+
     private static func joined(_ words: [String]) -> String {
         words.filter { !$0.isEmpty }.joined(separator: "\n")
     }

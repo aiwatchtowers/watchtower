@@ -28,7 +28,7 @@ package enum SpecReviewThreadQueries {
         return root ?? askID
     }
 
-    /// Every thread with a finished message along the review chain rooted
+    /// Every thread with a finished message or saved unsent ones (`chat_queued_drafts`) along the review chain rooted
     /// at `rootAskID` of `workbenchID`: its item key and its conversation's
     /// title, oldest first. A screen finds the threads on items a re-run
     /// dropped this way, marked or not. `drafted` (conversation keys) are
@@ -42,7 +42,9 @@ package enum SpecReviewThreadQueries {
             WHERE c.context_type = ? AND substr(c.context_id, 1, length(?)) = ?
               AND (c.context_id IN (\(databaseQuestionMarks(count: drafted.count)))
                    OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.conversation_id = c.id
-                              AND m.role IN ('user', 'assistant') AND m.status = 'complete'))
+                              AND m.role IN ('user', 'assistant') AND m.status = 'complete')
+                   OR EXISTS (SELECT 1 FROM chat_queued_drafts q
+                              WHERE q.surface_key = c.context_type || '.' || c.context_id || '.' || c.id))
             ORDER BY c.id
             """, arguments: StatementArguments([SpecReviewThreadKey.contextType, prefix, prefix] + drafted))
         return rows.map { row in

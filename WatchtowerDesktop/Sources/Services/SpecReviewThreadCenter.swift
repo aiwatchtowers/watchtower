@@ -181,7 +181,7 @@ final class SpecReviewThreadCenter {
     @ObservationIgnored private var installedChats: [String: WeakChat] = [:]
 
     /// Workbenches that are gone (their ids are never given again): no chat is made under one.
-    @ObservationIgnored private var removedWorkbenches: Set<Int64> = []
+    private var removedWorkbenches: Set<Int64> = []
 
     private struct Installed {
         let turns: ObjectIdentifier
@@ -435,14 +435,19 @@ final class SpecReviewThreadCenter {
     }
 
     /// The workbench was deleted, or merged into another (`workbench merge` re-keyed its threads, their messages and
-    /// their saved words): its chats stop without a word. The words typed in the threads stay for `addScreen`, and the
-    /// poll lets go of its questions, which it no longer finds under the old key.
+    /// their saved words): its chats stop without a word. The words typed in the threads stay for `addScreen`, those
+    /// returned to a chat ahead of them; the ones still waiting come back from the saved row. The poll lets
+    /// go of its questions, which it no longer finds under the old key.
     func workbenchRemoved(_ id: Int64) {
         removedWorkbenches.insert(id)
         for (thread, held) in installedChats where thread.hasPrefix("\(id):") {
             installed[thread] = nil
             engines[thread] = nil
             installedChats[thread] = nil
+            if let chat = held.live, !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                threadDrafts[thread] = threadDrafts[thread].map { "\(chat.draft)\n\($0)" } ?? chat.draft
+                chat.draft = ""
+            }
             held.chats?.dropContext(type: SpecReviewThreadKey.contextType, id: thread)
         }
     }

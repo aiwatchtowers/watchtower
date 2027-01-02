@@ -1472,6 +1472,7 @@ extension SpecReviewModel {
         content.isOrphaned = isOrphanedItem(key)
         content.persistedMessageCount = threadMessageCounts[key] ?? 0
         content.isOpen = isThreadOpen(key)
+        content.isWorkbenchGone = threadCenter?.isRemoved(workbenchID: ask.projectID) ?? false
         guard let state = threadStates[key] else { return content }
         content.isOpening = state.isOpening
         content.isReading = state.isOpening || state.preparing != nil

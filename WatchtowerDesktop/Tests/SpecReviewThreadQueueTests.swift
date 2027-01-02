@@ -679,6 +679,39 @@ extension SpecReviewModelTests {
         XCTAssertNoThrow(try section.inspect().find(SpecReviewThreadFoldedLine.self), "folded, with a way to open it")
     }
 
+    /// The app restarts with a message that waited for a slot in a thread without one, and a re-run dropped the item: the
+    /// saved queue alone keeps the thread listed, and its words show once it opens.
+    func testASavedQueueOfAThreadWithoutMessagesIsListedOnceItsItemIsDropped() async throws {
+        let ai = ScriptedAIService()
+        let mirror = ThreadDraftMirror()
+        let pool = try XCTUnwrap(pool)
+        let threads = try questions()
+        defer { threads.stop() }
+        threadCenter = try center(ai, mirror: mirror)
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "done", result: kindsResultJSON())
+        let earlier = try await reopened(ai, threads)
+        let key = try XCTUnwrap(earlier.threadEngine(Self.key)).spec.key
+        mirror.save("waited", for: key)
+        try await pool.write { d in
+            try d.execute(sql: "INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, 'waited', 0)",
+                          arguments: [key.description])
+        }
+        try setRow(status: "done", result: kindsResultJSON().replacingOccurrences(of: "\"ag:2\"", with: "\"ag:3\""))
+
+        let relaunched = try questions()
+        defer { relaunched.stop() }
+        threadCenter = try center(ai, mirror: mirror)
+        let model = try await makeThreadModel(ai, threads: relaunched)
+        await model.load()
+        XCTAssertEqual(model.orphanThreads.map(\.key), [Self.key])
+        guard !model.orphanThreads.isEmpty else { return }
+        model.openThread(Self.key)
+        model.threadShown(Self.key)
+        await waitUntil { model.threadStates[Self.key]?.preparing == nil && model.threadEngine(Self.key) != nil }
+        XCTAssertEqual(model.threadDrafts[Self.key], "waited")
+    }
+
     /// A draft goes with its approved review. One sent back for changes keeps the words for the next round, and a
     /// withdrawn ask for the one the agent files in its place.
     func testADraftGoesWithItsReview() async throws {
@@ -802,6 +835,8 @@ extension SpecReviewModelTests {
         let old = chat.spec.key
         await mirror.writesSettled()
         earlier.threadHidden(Self.key)
+        // Words that came back while the thread was hidden are in its chat, beside the ones still waiting.
+        chat.draft = "returned"
 
         try await merge(into: "merged")
         let moved = try await pool.read { try String.fetchAll($0, sql: Self.waitingDrafts) }
@@ -818,11 +853,13 @@ extension SpecReviewModelTests {
         earlier.threadShown(Self.key)
         await earlier.threadStates[Self.key]?.preparing?.value
         XCTAssertNil(threadCenter?.loaded(old), "no chat under the old key")
+        XCTAssertTrue(earlier.threadContent(Self.key).isWorkbenchGone)
         earlier.threadHidden(Self.key)
 
         let model = try await reopened(ai, threads)
         XCTAssertEqual(model.ask.projectID, projectID)
-        XCTAssertEqual(model.threadDrafts[Self.key], "first\nsecond\ntyped")
+        XCTAssertEqual(model.threadDrafts[Self.key], "first\nsecond\nreturned\ntyped")
+        XCTAssertFalse(model.threadContent(Self.key).isWorkbenchGone)
         XCTAssertEqual(threads.threadDrafts.count, 1, "nothing stays under the old key")
         XCTAssertEqual(ai.calls.count, 2, "nothing was sent again")
     }
@@ -838,6 +875,13 @@ extension SpecReviewModelTests {
     ) -> SpecReviewThreadView {
         SpecReviewThreadView(content: content, onSend: sent, onAddToReview: { _ in }, onHide: {}, initialDraft: draft,
                              onEditWaiting: edited, onRemoveWaiting: removed)
+    }
+
+    func testARefusedSendSaysWhetherAnotherOneHelps() {
+        XCTAssertTrue(SpecReviewThreadView.refusedLine(isWorkbenchGone: false).contains("Send again in a moment"))
+        let gone = SpecReviewThreadView.refusedLine(isWorkbenchGone: true)
+        XCTAssertFalse(gone.contains("Send again"), "no later Send goes from that screen")
+        XCTAssertTrue(gone.contains("open it again"), gone)
     }
 
     func testAThreadsFieldSendsWhileTheAssistantReplies() throws {
