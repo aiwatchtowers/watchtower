@@ -179,6 +179,26 @@ final class EmbeddedChatQueueViewTests: XCTestCase {
         XCTAssertThrowsError(try composerWithOwnEsc(engine).inspect().find(button: "Stop"), "nothing runs")
     }
 
+    /// One Stop at a time: with nothing to send the round button is it. The small one keeps its line, so the composer
+    /// does not move at the first typed letter.
+    func testTheSmallStopWaitsForTheRoundButtonToBecomeSend() async throws {
+        let engine = await busyEngine()
+        for (draft, round, shows) in [
+            ("", ComposerButtonMode.stopButton(active: true), false),
+            ("half a thought", .sendButton(active: true), true)
+        ] {
+            engine.draft = draft
+            for hidesError in [false, true] {
+                let view = try composerWithOwnEsc(engine, hidesError: hidesError).inspect()
+                XCTAssertEqual(try view.find(ChatComposerField.self).actualView().buttonMode, round)
+                let small = try view.find(button: "Stop")
+                XCTAssertEqual(try small.opacity(), shows ? 1 : 0, draft)
+                XCTAssertEqual(small.isDisabled(), !shows, draft)
+                XCTAssertEqual(try small.accessibilityHidden(), !shows, draft)
+            }
+        }
+    }
+
     // MARK: - A slot wait and files
 
     func testASlotWaitOffersCancelAndStop() async throws {

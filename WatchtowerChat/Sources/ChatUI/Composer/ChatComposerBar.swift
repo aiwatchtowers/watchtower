@@ -21,7 +21,8 @@ public struct ChatComposerBar<Accessory: View>: View {
     var status: ChatComposerStatus?
     var onCancelQueued: () -> Void
     /// Set: a small Stop stands in the status line (not beside `queued`, whose Cancel is that). For a host whose Esc
-    /// is not Stop, where the round button is Send once the field has text.
+    /// is not Stop, where the round button is Send once the field has text. While the round button is Stop the small
+    /// one only keeps its place, so the composer does not move at the first typed letter.
     var onStop: (() -> Void)?
     let input: ChatComposerField
     let accessory: Accessory
@@ -105,9 +106,13 @@ public struct ChatComposerBar<Accessory: View>: View {
     @ViewBuilder
     private var stopButton: some View {
         if let onStop {
+            let shows = !input.showsStop
             Button("Stop", action: onStop)
                 .buttonStyle(.borderless)
                 .font(.caption)
+                .disabled(!shows)
+                .opacity(shows ? 1 : 0)
+                .accessibilityHidden(!shows)
         }
     }
 }

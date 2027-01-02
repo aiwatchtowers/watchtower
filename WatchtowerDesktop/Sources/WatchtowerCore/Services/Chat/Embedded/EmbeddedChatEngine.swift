@@ -298,6 +298,11 @@ package final class EmbeddedChatEngine {
         var editsMessageID: Int64?
         /// The reply this turn replaces with a new one under the same owner (`--regenerate`); no owner row.
         var regeneratesReplyID: Int64?
+        /// The app wrote `ownerText` (`send(appWritten:)`): it never goes to the draft or the draft's mirror.
+        var isAppWritten = false
+
+        /// The owner's words to keep while nothing has stored them.
+        var unsentText: String? { isAppWritten ? nil : ownerText }
 
         /// An edit or a regenerate: the CLI checks its target is on the active path.
         var isForm: Bool { editsMessageID != nil || regeneratesReplyID != nil }
@@ -439,10 +444,16 @@ package final class EmbeddedChatEngine {
     /// (`ChatSurfaceSpec.filesNeedText` false, #3014 B1): its owner row is
     /// stored with empty text, as the main chat stores one. `edits`: the owner message the draft replaces (the
     /// composer's edit, `sendDraft` only — a question card's answer is a new message even mid-edit).
-    /// `pressed`: false for a turn the app starts by itself (`ownSends`).
+    /// `pressed`: false for a turn the app starts by itself (`ownSends`). `appWritten`: the text is the app's, not the
+    /// owner's: it does not come back to the draft if the turn never starts.
     @discardableResult
     package func send(
-        _ text: String, withQuotes: Bool = false, edits: Int64? = nil, pressed: Bool = true, queues: Bool = false
+        _ text: String,
+        withQuotes: Bool = false,
+        edits: Int64? = nil,
+        pressed: Bool = true,
+        queues: Bool = false,
+        appWritten: Bool = false
     ) -> Bool {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let typed = trimmed
@@ -470,6 +481,7 @@ package final class EmbeddedChatEngine {
                                   previousOwnerMessageAt: previousOwnerMessageAt)
         request.attachmentIDs = files
         request.editsMessageID = edits
+        request.isAppWritten = appWritten
         // A Retry of a blank edit reruns its new message, whose files the CLI copied: it has content.
         request.retriesFiles = editKeeps && trimmed.isEmpty
         if !taken.isEmpty {
@@ -542,7 +554,7 @@ package final class EmbeddedChatEngine {
     /// a message leaving `waiting` and its turn, so no write misses it.
     private func syncMirror() {
         guard !isShutDown else { return }
-        writeMirror([unstarted?.ownerText ?? leftAtQuit] + waiting.map(\.text))
+        writeMirror([unstarted?.unsentText ?? leftAtQuit] + waiting.map(\.text))
     }
 
     private func writeMirror(_ texts: [String?]) {
@@ -569,13 +581,13 @@ package final class EmbeddedChatEngine {
     /// A deleted context keeps nothing.
     private func leaveMirror() {
         guard !isShutDown else { return }
-        writeMirror(isQuiet ? [] : [pending?.ownerText ?? leftAtQuit] + waiting.map(\.text))
+        writeMirror(isQuiet ? [] : [pending?.unsentText ?? leftAtQuit] + waiting.map(\.text))
         isShutDown = true
     }
 
     /// The turn that was starting as the center let go was refused: its text goes ahead of what the mirror holds now.
     private func keepRefused(_ request: TurnRequest) {
-        guard isShutDown, !isQuiet, let draftMirror, let text = request.ownerText, !text.isEmpty else { return }
+        guard isShutDown, !isQuiet, let draftMirror, let text = request.unsentText, !text.isEmpty else { return }
         let texts = savable([text, draftMirror.restore(for: spec.key) ?? ""])
         guard !texts.isEmpty else { return }
         draftMirror.save(Self.joined(texts), for: spec.key)
@@ -646,7 +658,7 @@ package final class EmbeddedChatEngine {
         if !isQuitting { waiting = [] }
         if let waited = request?.waited {
             messages.insert(waited, at: 0)
-        } else if let request, let text = request.typedText ?? request.ownerText {
+        } else if let request, let text = request.typedText ?? request.unsentText {
             if let edited = request.editsMessageID, edited == editing {
                 draft = Self.joined([text, draft])
             } else {
@@ -1013,7 +1025,7 @@ package final class EmbeddedChatEngine {
     /// Messages still waiting stay in `waiting`, and in the mirror behind it: no turn takes them any more.
     package func abandonQueuedForQuit() {
         isQuitting = true
-        if let text = withdrawQueued()?.ownerText { leftAtQuit = text }
+        if let text = withdrawQueued()?.unsentText { leftAtQuit = text }
     }
 
     /// App quit, step 2: a running reply keeps what streamed, as `partial`.
@@ -1216,7 +1228,7 @@ package final class EmbeddedChatEngine {
             // it too, its follow-ups back to the queue.
             gate.release(request.slot)
             let kept = staysWaiting(request, after: error)
-            if isQuitting { leftAtQuit = request.ownerText }
+            if isQuitting { leftAtQuit = request.unsentText }
             if let kept {
                 waiting.insert(kept, at: 0)
                 syncMirror()

@@ -127,7 +127,7 @@ package final class ConnectAssistantSession {
     package func start() {
         guard phase == .idle else { return }
         // No chat (a run that ended before its first turn): the words carried so far stay.
-        if let engine { carriedDraft = Self.unsentWords(engine.draft) }
+        if let engine { carriedDraft = engine.draft }
         engine = nil
         run += 1
         let run = run
@@ -349,7 +349,7 @@ package final class ConnectAssistantSession {
         carriedDraft = ""
         self.engine = engine
         phase = .running
-        engine.send(Self.startPrompt, pressed: false)
+        engine.send(Self.startPrompt, pressed: false, appWritten: true)
         watchQuestions(run: run)
     }
 
@@ -360,12 +360,6 @@ package final class ConnectAssistantSession {
             Task { @MainActor [weak self] in self?.watchQuestions(run: run) }
         }
         if !accepts { engine?.returnWaiting() }
-    }
-
-    /// The draft without the run's own first message, which a start withdrawn from its slot wait puts back there.
-    private static func unsentWords(_ draft: String) -> String {
-        if draft == startPrompt { return "" }
-        return draft.hasPrefix(startPrompt + "\n") ? String(draft.dropFirst(startPrompt.count + 1)) : draft
     }
 
     private func spec() -> ChatSurfaceSpec {

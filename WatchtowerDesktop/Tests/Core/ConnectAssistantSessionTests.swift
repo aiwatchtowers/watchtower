@@ -715,6 +715,37 @@ final class ConnectAssistantSessionTests: XCTestCase {
         XCTAssertEqual(session.engine?.draft, "which workspace?")
     }
 
+    /// The composer's own Cancel and Stop during the slot wait, with the run still going.
+    func testCancelAndStopInTheSlotWaitReturnOnlyTheCustomersWords() async throws {
+        let gate = EmbeddedStreamGate(limit: 1)
+        let other = make(wordsHarness, gate: gate)
+        _ = await startRun(other)
+        let presses: [(EmbeddedChatEngine) -> Void] = [{ $0.cancelQueued() }, { $0.stop() }]
+        for press in presses {
+            let session = make(wordsHarness, gate: gate)
+            session.start()
+            await session.prepared()
+            let engine = try queue("which workspace?", on: session)
+            XCTAssertTrue(engine.isQueued)
+            press(engine)
+            XCTAssertFalse(engine.isQueued)
+            XCTAssertEqual(engine.draft, "which workspace?")
+        }
+    }
+
+    /// Words the customer typed stay theirs, also when they read like the run's first message.
+    func testATypedStartIsCarriedIntoTheNextRun() async throws {
+        let session = make(wordsHarness)
+        for typed in ["Start", "Start\nwith the test workspace"] {
+            _ = await startRun(session)
+            session.engine?.draft = typed
+            session.cancel()
+            _ = await startRun(session)
+            XCTAssertEqual(session.engine?.draft, typed)
+            session.close()
+        }
+    }
+
     // MARK: - Run ends
 
     func testSwitchHarnessEndsRunAndKeepsNoFallback() async throws {

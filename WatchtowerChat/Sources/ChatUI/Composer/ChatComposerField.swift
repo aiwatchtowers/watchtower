@@ -521,6 +521,11 @@ public struct ChatComposerField: View {
             || (hasAttachments && !config.filesNeedText) || config.hasPendingContent
     }
 
+    /// The round button is Stop now.
+    var showsStop: Bool {
+        if case .stopButton = buttonMode { true } else { false }
+    }
+
     /// The round button as the field draws it.
     var buttonMode: ComposerButtonMode {
         let paused = config.sendPaused && !config.sendBlocked

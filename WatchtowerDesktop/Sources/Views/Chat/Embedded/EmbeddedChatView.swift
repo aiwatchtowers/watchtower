@@ -473,8 +473,9 @@ struct EmbeddedChatComposer: View {
         .macComposerStyle()
     }
 
-    /// Where Esc is the surface's own, a filled field would leave no way to stop: the round button is Send then. A slot
-    /// wait has its Cancel, and nothing stops a turn whose end is being written.
+    /// Where Esc is the surface's own, a filled field would leave no way to stop: the round button is Send then. The
+    /// bar shows it only then, and keeps its line meanwhile. A slot wait has its Cancel, and nothing stops a turn whose
+    /// end is being written.
     private var showsSmallStop: Bool {
         onEscape != nil && engine.isBusy && !engine.isQueued && !engine.isFinishing
     }
