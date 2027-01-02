@@ -14,7 +14,7 @@ Spec: `docs/superpowers/specs/2026-12-31-watchman-sub-sessions-view-design.md`. 
 
 `internal/ownerlines` reads the transcript of each conversation of the session through `sessionfeed.ReadMainFrom`, for every agent kind ([session-chat-feed.md](session-chat-feed.md)).
 
-- **Left out**: what an agent, an automation, the Watchman chat or the app typed (`TypedByOthers`), and a session's first prompt when one of them wrote it. `terminal_sessions.start_prompt_sha256` keeps the hash of such a prompt, never its text; `workbench session start` takes `--agent-brief` and `--automation-run` for it.
+- **Left out**: what an agent, an automation, the Watchman chat or the app typed (`TypedByOthers`), and a session's first prompt when one of them wrote it. `terminal_sessions.start_prompt_sha256` keeps the hash of such a prompt, never its text; `workbench session start` takes `--agent-brief` and `--automation-run` for it. A prompt the app types itself (Work on It, the plan-first sentence, an umbrella's brief) goes only as a whole line (`StripWholeAppStartPrompts`): words that merely begin like one are his.
 - **In doubt**: a line that mixes the owner's words with others', or whose author cannot be told, is kept behind `sessionfeed.DoubtMark`. It can only make Watchman more careful.
 - A line queued while the agent works counts at once, in doubt until the agent takes it. So do the words typed at a refused tool call, in Claude Code's main conversation.
 - Secrets are redacted before a line is stored or shown. A decision gets the newest 10 lines, at most 4,000 characters (`Newest`); a longer line keeps its two ends.
@@ -25,7 +25,7 @@ Transcripts go away: a close, a cleanup, a `/clear`. So the daemon saves the lin
 
 - **A close saves first**: a check-in's or the chat's `close_session` and the close after a merge. When that fails the session stays, with `could not save what you wrote in this session`.
 - **A missing transcript** is no loss when it was saved to its end, or when the agent never started that conversation. Otherwise the session reads as gone. A later line of the owner in that session settles it, and so does what he does with the item left to him; for a review or a merge only his approval does.
-- **The prune** (`PruneOwnerLines`, in the upkeep) keeps the rows while the session is covered or a handed-over goal stands over it, and for as long as a Take back can be undone.
+- **The prune** (`PruneOwnerLines`, in the upkeep) keeps the rows while the session is covered or a handed-over goal stands over it, and for as long as a Take back can be undone. What the owner's own approval had read covers every session of its branch, so that row stays longer: while any session of the workbench is kept by the same rule.
 
 | Table | Holds | Writers |
 |---|---|---|
@@ -131,6 +131,7 @@ What is not noticed:
 - Words typed at a refused tool call are read in Claude Code's main conversation only.
 - When an agent's message and the owner's comment after it arrive as one record, the comment is left out.
 - A session deleted in the middle of a turn loses the lines of that turn.
+- OpenCode's plugin that stopped in the middle leaves a log that looks whole; lines after that are not seen.
 - A check-in compares the number of lines, and does not list finished sessions.
 
 What the owner may have to do by hand:

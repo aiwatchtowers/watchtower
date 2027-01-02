@@ -28,7 +28,7 @@ A call that a pass let run can still raise the agent's permission prompt. The sa
 
 ## The owner's pass
 
-Only the owner gives it, by a press in the app or a verb in a terminal (refused under an AI agent's markers, and confirmed by the running app). Allowing one stop settles the same stop of the session with it (same call, or same pull request). It covers a call that is the owner's and a check that Watchman left to the owner, never a rewrite. **Don't allow** stands for the same call for 30 minutes and ends Watchman's own check and unused pass of it.
+Only the owner gives it, by a press in the app or a verb in a terminal (refused under an AI agent's markers, and confirmed by the running app). Allowing one stop settles the same stop of the session with it (same call, or same pull request), and ends Watchman's check and unused pass of the stopped call: a yes is for one run. It covers a call that is the owner's and a check that Watchman left to the owner, never a rewrite. **Don't allow** stands for the same call for 30 minutes and ends Watchman's own check and unused pass of it.
 
 - **A plain call** runs once, exactly as it was.
 - **A push** (`push_refs`): the pre-push hook asks `watchman guard push-check`, which matches worktree, remote, refs and commits. It looks at the yes, runs the repository's own hook, then uses the yes up; no answer in about 5 s is a no for this run.

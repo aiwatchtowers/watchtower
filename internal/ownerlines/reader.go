@@ -58,12 +58,26 @@ type Source interface {
 }
 
 type transcripts struct {
-	db  *db.DB
-	env harness.Env
+	db         *db.DB
+	env        harness.Env
+	noPrograms bool
 }
 
+// SourceOption changes how a NewSource reads.
+type SourceOption func(*transcripts)
+
+// NoPrograms is for a caller with no time for an agent's CLI (the guard's hook):
+// a transcript that only the CLI could complete is a failed read.
+func NoPrograms() SourceOption { return func(s *transcripts) { s.noPrograms = true } }
+
 // NewSource reads the agents' own transcripts, under their homes in e.
-func NewSource(d *db.DB, e harness.Env) Source { return transcripts{d, e} }
+func NewSource(d *db.DB, e harness.Env, opts ...SourceOption) Source {
+	s := transcripts{db: d, env: e}
+	for _, o := range opts {
+		o(&s)
+	}
+	return s
+}
 
 func (s transcripts) Conversations(ctx context.Context, sessionID int64) ([]sessionfeed.Conversation, error) {
 	sess, err := sessionagent.LoadSession(s.db, sessionID)
@@ -78,6 +92,10 @@ func (s transcripts) Conversations(ctx context.Context, sessionID int64) ([]sess
 }
 
 func (s transcripts) Read(ctx context.Context, c sessionfeed.Conversation, after *sessionfeed.Cursor) (*sessionfeed.Result, error) {
+	c.LogEnough = true
+	if s.noPrograms {
+		c.Env = nil
+	}
 	defer c.Drop("") // nobody reads on from what the module keeps in memory
 	res, err := sessionfeed.ReadMainFrom(ctx, c, after)
 	// A PulledFeed says "nothing yet" or "in part" also of a file that is gone.
@@ -484,8 +502,10 @@ func (p *pass) take(conv string, res *sessionfeed.Result, onward bool) {
 	}
 	upgraded := p.taken(conv, res)
 	lines := Filter(res.Entries, p.now.Since)
-	if !onward || !p.readSince.IsZero() { // read from its start
+	begun := rec.Begun && onward && p.readSince.IsZero() // false when read from its start
+	if !begun {
 		lines = p.judgeFirst(conv, res.Entries, lines)
+		begun = slices.ContainsFunc(res.Entries, func(e sessionfeed.Entry) bool { return !beforeFirstPrompt(e.Kind) })
 	}
 	for _, l := range lines {
 		l.Conv = conv
@@ -500,12 +520,14 @@ func (p *pass) take(conv string, res *sessionfeed.Result, onward bool) {
 	p.convs[conv] = db.OwnerConversation{
 		Cursor: sessionfeed.Cursor{Conv: conv, Offset: res.Offset, Mark: res.Mark}.String(),
 		ReadAt: p.start, Complete: !current || !p.now.Working, Current: current, GoneAt: goneAt, Another: !goneAt.IsZero(),
+		Begun: begun,
 	}
 }
 
 // firstPrompt is the id of the entry that may be the prompt the session was
 // started with by somebody else, "" = none: the one that opens the session's
-// first conversation, of which entries is the start, under the owner's name. A
+// first conversation, of which entries is the start or what came after a read
+// that found no turn, under the owner's name. A
 // conversation after a /clear has none, and neither has a restart that goes on in
 // the same one. theirs: it is that prompt, by the hash the start kept.
 func (p *pass) firstPrompt(conv string, entries []sessionfeed.Entry) (id string, theirs bool) {
@@ -519,20 +541,26 @@ func (p *pass) firstPrompt(conv string, entries []sessionfeed.Entry) (id string,
 		}
 	}
 	for _, e := range entries {
-		switch e.Kind {
-		case sessionfeed.KindOwner:
-			// One that waits in the queue has another id once it is taken: it
-			// stays in doubt.
-			return e.ID, e.HasPromptHash(p.now.StartPromptHash) && !sessionfeed.IsQueuedID(e.ID)
-		case sessionfeed.KindBrief, sessionfeed.KindEvent, sessionfeed.KindSeparator: // may come before it
-		default:
+		if beforeFirstPrompt(e.Kind) {
+			continue
+		}
+		if e.Kind != sessionfeed.KindOwner {
 			return "", false // a prompt known to be another's, or a turn that it began
 		}
+		// One that waits in the queue has another id once it is taken: it
+		// stays in doubt.
+		return e.ID, e.HasPromptHash(p.now.StartPromptHash) && !sessionfeed.IsQueuedID(e.ID)
 	}
 	return "", false
 }
 
-// judgeFirst is lines, those of entries, the start of conv, without the prompt
+// beforeFirstPrompt reports a kind that may come before a conversation's first
+// prompt; any other is that prompt or comes after it.
+func beforeFirstPrompt(k sessionfeed.Kind) bool {
+	return k == sessionfeed.KindBrief || k == sessionfeed.KindEvent || k == sessionfeed.KindSeparator
+}
+
+// judgeFirst is lines, those of entries (see firstPrompt), without the prompt
 // somebody else started the session with. A first line that is not known to be
 // that prompt may be words the owner typed first: it is never dropped, only put
 // behind sessionfeed.DoubtMark.
@@ -742,7 +770,7 @@ func Filter(entries []sessionfeed.Entry, since time.Time) []db.OwnerLine {
 		if e.Kind != sessionfeed.KindOwner || sessionfeed.TypedByOthers(e.Text) || (!e.At.IsZero() && e.At.Before(since)) {
 			continue
 		}
-		e.Text = instructions.StripAppStartPrompts(e.Text) // before OwnerWords, whose mark would hide a prompt's start
+		e.Text = instructions.StripWholeAppStartPrompts(e.Text) // before OwnerWords, whose mark would hide a prompt's start
 		text := sessionfeed.OwnerWords(e)
 		if text == "" {
 			continue

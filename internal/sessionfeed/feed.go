@@ -40,6 +40,10 @@ type Conversation struct {
 	// MainOnly tells a PulledFeed that no sub-agent's transcript may be
 	// opened, also not to learn whose it is (ReadMain).
 	MainOnly bool
+	// LogEnough tells a PulledFeed that a log that looks whole is enough: no
+	// program is asked whether it is. One with a hole is asked for at each read,
+	// and what no export of that read filled is Partial.
+	LogEnough bool
 }
 
 // Rollout reports that c is read with a harness module's rollout dialect

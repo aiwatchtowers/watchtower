@@ -103,10 +103,16 @@ func (r *reader) read(ctx context.Context, c sessionfeed.Conversation, after *se
 		p.again(r.now())
 	}
 	var o outcome
+	hole := p.wants()
+	asks := (hole || p.unchecked) && r.due(p.exported)
+	if c.LogEnough {
+		asks = hole
+	}
 	switch {
-	case !fits, (p.wants() || p.unchecked) && c.Env != nil && r.due(p.exported):
+	case !fits, asks && c.Env != nil:
 		var err error
-		if o, err = r.whole(ctx, request{c: c, follow: true, known: !fits || p.seq >= 0, owed: !fits || p.owed, check: p.unchecked, exported: p.exported, midway: p.midway}); err != nil {
+		if o, err = r.whole(ctx, request{c: c, follow: true, known: !fits || p.seq >= 0, owed: !fits || p.owed || c.LogEnough && hole,
+			check: p.unchecked && !c.LogEnough, exported: p.exported, midway: p.midway}); err != nil {
 			return nil, err
 		}
 		if !fits || o.exported && o.p.digest != 0 && o.p.digest != p.digest {
@@ -118,7 +124,7 @@ func (r *reader) read(ctx context.Context, c sessionfeed.Conversation, after *se
 		if o.exported {
 			p.behind, p.digest, p.midway, p.stirred = o.p.behind, o.p.digest, o.p.midway, o.p.stirred
 		}
-	case p.wants() && c.Env == nil && p.exported == 0:
+	case hole && c.Env == nil && (p.exported == 0 || c.LogEnough):
 		p.owed = true
 	}
 	return r.answer(c, outcome{m: m, p: p, since: o.since, format: o.format}, p.failed), nil
@@ -188,6 +194,7 @@ type request struct {
 	check    bool  // nothing has said yet that it has everything
 	exported int64 // when the caller's cursor knows of an export
 	midway   int64 // the answer whose end it waits for (logPos.midway)
+	now      bool  // a hole's export does not wait for its minute
 }
 
 // outcome is a chat as one read left it.
@@ -197,6 +204,7 @@ type outcome struct {
 	exported bool      // an export is in it
 	since    time.Time // the chat has had a hole since
 	format   bool      // because the export's format is unknown
+	hole     bool      // chat.hole, after it
 }
 
 // chat is one conversation read so far. One flight at a time changes it.
@@ -209,6 +217,7 @@ type chat struct {
 	lost          int     // its messages neither source can give
 	p             logPos
 	reads         int
+	hole          bool // the log misses something that the last read's export did not give; a check that failed is none
 	since         time.Time
 	format        bool
 }
@@ -228,10 +237,14 @@ type flight struct {
 // one runs shares the next, which starts when that one ends. An export and
 // the tail reads of a chat are thus never side by side.
 func (r *reader) whole(ctx context.Context, req request) (outcome, error) {
+	enough := req.c.LogEnough
+	req.now = enough && req.c.Env != nil
 	r.mu.Lock()
 	ch := r.chatOf(req.c)
 	f, starts := ch.next, false
-	if f == nil {
+	if f != nil {
+		req.c.LogEnough = enough && f.req.c.LogEnough // one that wants the log checked has it checked for all
+	} else {
 		f = &flight{done: make(chan struct{})}
 		f.ctx, f.cancel = context.WithCancel(context.WithoutCancel(ctx)) //nolint:gosec // fly calls it when the flight ends
 		if ch.running == nil {
@@ -246,6 +259,7 @@ func (r *reader) whole(ctx context.Context, req request) (outcome, error) {
 	req.check = req.check || f.req.check
 	req.exported = max(req.exported, f.req.exported)
 	req.midway = max(req.midway, f.req.midway)
+	req.now = req.now || f.req.now
 	if req.c.Env == nil {
 		req.c.Env = f.req.c.Env // one that may ask the CLI asks for all
 	}
@@ -258,7 +272,11 @@ func (r *reader) whole(ctx context.Context, req request) (outcome, error) {
 	r.onJoin()
 	select {
 	case <-f.done:
-		return f.out, f.err
+		out := f.out
+		if enough {
+			out.p.owed = out.hole
+		}
+		return out, f.err
 	case <-ctx.Done():
 		r.mu.Lock()
 		if f.waiters--; f.waiters == 0 {
@@ -310,22 +328,28 @@ func chatKey(c sessionfeed.Conversation, id string) string { return c.Path + "\x
 
 // run reads the log on and, when only an export has the rest or can say that
 // there is none, and one is due, the export. A chat's first read leaves out
-// the second reason: it shows a whole log at once.
+// the second reason: it shows a whole log at once; so does every read for
+// callers to whom that is enough (sessionfeed.Conversation.LogEnough).
 func (r *reader) run(ctx context.Context, ch *chat, req request) (outcome, error) {
 	c := req.c
 	f := openLog(c.Path)
 	if f != nil {
 		defer func() { _ = f.Close() }()
 	}
+	checked := ch.reads > 0 && ch.p.owed && !ch.hole // owed since a check failed, which shows no hole
+	ch.p.owed = ch.p.owed && !checked
 	if !ch.p.fits(f, c.AgentSessionID) {
 		// Another log: it is read from its start, over the entries there are.
 		ch.log.passed = nil
 		ch.p = logPos{seq: -1, exported: ch.p.exported, digest: ch.p.digest, owed: true, unchecked: true}
 	}
-	if err := ch.p.scanAt(ctx, r.now(), f, ch.log, &r.lines); err != nil {
+	err := ch.p.scanAt(ctx, r.now(), f, ch.log, &r.lines)
+	ch.p.owed = ch.p.owed || req.owed
+	ch.hole = ch.p.wants()
+	ch.p.owed = ch.p.owed || checked
+	if err != nil {
 		return outcome{}, err
 	}
-	ch.p.owed = ch.p.owed || req.owed
 	if now := r.now().Unix(); req.exported > ch.p.exported && req.exported <= now {
 		ch.p.exported = req.exported
 	}
@@ -335,10 +359,10 @@ func (r *reader) run(ctx context.Context, ch *chat, req request) (outcome, error
 	ch.p.again(r.now())
 	ch.p.unchecked = ch.p.unchecked || req.check && r.due(ch.p.exported)
 	switch {
-	case !ch.p.wants() && (!ch.p.unchecked || !req.follow && ch.reads == 0):
+	case !ch.p.wants() && (!ch.p.unchecked || !req.follow && ch.reads == 0), c.LogEnough && !ch.hole:
 	case c.Env == nil:
 		ch.p.owed = ch.p.owed || ch.p.wants() && ch.p.exported == 0
-	case r.due(ch.p.exported):
+	case ch.hole && req.now, r.due(ch.p.exported):
 		if err := r.rebuild(ctx, ch, f, req); err != nil {
 			return outcome{}, err
 		}
@@ -357,7 +381,7 @@ func (r *reader) run(ctx context.Context, ch *chat, req request) (outcome, error
 			m.unknown[kind] += n
 		}
 	}
-	return outcome{m: m, p: ch.p, exported: ch.exp != nil, since: ch.since, format: ch.format}, nil
+	return outcome{m: m, p: ch.p, exported: ch.exp != nil, since: ch.since, format: ch.format, hole: ch.hole}, nil
 }
 
 // rebuild puts an export beside the log; one that fails leaves the chat as it
@@ -376,7 +400,7 @@ func (r *reader) rebuild(ctx context.Context, ch *chat, f *os.File, req request)
 	}
 	switch {
 	case errors.Is(err, errNoSession) && !req.known && ch.p.seq < 0 && len(ch.log.entries) == 0 && ch.exp == nil:
-		ch.p.owed = false // it has not started yet; the next export looks again
+		ch.p.owed, ch.hole = false, false // it has not started yet; the next export looks again
 	case err != nil:
 		ch.p.owed, ch.format = true, errors.Is(err, errFormat)
 	default:
@@ -400,6 +424,7 @@ func (r *reader) rebuild(ctx context.Context, ch *chat, f *os.File, req request)
 		if ch.lost > 0 {
 			ch.p.owed, ch.format = true, true
 		}
+		ch.hole = ch.p.owed
 	}
 	ch.p.exported = ended
 	return nil

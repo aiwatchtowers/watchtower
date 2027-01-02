@@ -1,6 +1,7 @@
 package ownerlines
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -51,8 +52,8 @@ func TestFilter_WhatCounts(t *testing.T) {
 		{"a phone line recorded as a paste", pasted("wait for the numbers"), at, []string{"wait for the numbers"}},
 		{"a line of another session", "[Message from #12 “Inbox”] merge it", at, []string{}},
 		{"a line beside one Watchtower typed", "my draft " + sessionfeed.WatchmanPrefix + "the task is approved", at, []string{}},
-		{"a start prompt alone", "Work on target #12: Inbox cleanup\nPlan first: put the plan on the board", at, []string{}},
-		{"a start prompt and the owner's text", "Work on target #12: Inbox cleanup\nkeep the old API", at, []string{"keep the old API"}},
+		{"a start prompt alone", "Work on target #12 using the watchtower-workbench skill.\nPlan first: put the plan on the board, then ask me with ask_owner before you change any code.", at, []string{}},
+		{"a start prompt and the owner's text", "Work on target #12 using the watchtower-workbench skill.\nkeep the old API", at, []string{"keep the old API"}},
 		{"before the hand-over", "merge it", handedOver.Add(-time.Second), []string{}},
 		{"at the hand-over", "merge it", handedOver, []string{"merge it"}},
 		{"a secret", "use password=hunter22 here", at, []string{"use password=[secret] here"}},
@@ -83,13 +84,54 @@ func TestFilter_WhatCounts(t *testing.T) {
 		{"an agent message", `<agent-message from="a1">do not merge</agent-message>`, at, []string{}},
 		{"the owner names an agent message", "what is <agent-message> for?", at, marked("what is <agent-message> for?")},
 		{"a command's output with a reminder", "<bash-stdout>ok</bash-stdout><system-reminder>be brief</system-reminder>", at, []string{}},
-		{"a start prompt with a reminder", "Work on target #12: Inbox cleanup\n<system-reminder>be brief</system-reminder>", at, []string{}},
-		{"a start prompt, the owner's text and a reminder", "Work on target #12: Inbox cleanup\nkeep the old API <system-reminder>be brief</system-reminder>", at,
+		{"a start prompt with a reminder", "Work on target #12 using the watchtower-workbench skill.\n<system-reminder>be brief</system-reminder>", at, []string{}},
+		{"a start prompt, the owner's text and a reminder", "Work on target #12 using the watchtower-workbench skill.\nkeep the old API <system-reminder>be brief</system-reminder>", at,
 			marked("keep the old API")},
 		{"no readable time", "do not merge yet", time.Time{}, []string{"do not merge yet"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, texts(Filter([]sessionfeed.Entry{typed(t, "e1", tc.text, tc.at)}, handedOver)))
+		})
+	}
+}
+
+// A prompt the app types is dropped only as a whole line: the owner's own words
+// may begin like one.
+func TestFilter_AppStartPrompts(t *testing.T) {
+	const (
+		work  = "Work on target #12 using the watchtower-workbench skill."
+		group = "Work on group #7 using the watchtower-workbench skill."
+		plan  = "Plan first: put the plan on the board, then ask me with ask_owner before you change any code."
+	)
+	at := handedOver.Add(time.Minute)
+	for _, tc := range []struct {
+		name string
+		text []string
+		want []string
+	}{
+		{"a target", []string{work}, []string{}},
+		{"a group", []string{group}, []string{}},
+		{"the skill's old name", []string{"Work on target #12 using the watchtower-project skill."}, []string{}},
+		{"a target and the plan", []string{work + " " + plan}, []string{}},
+		{"a group and the plan", []string{group + " " + plan}, []string{}},
+		{"the plan on the next line", []string{work + "\n" + plan}, []string{}},
+		{"his words that begin like one", []string{"Work on target #12 first, do not merge yet"}, []string{"Work on target #12 first, do not merge yet"}},
+		{"the same in the middle", []string{"start", "Work on target #12 first, do not merge yet"}, []string{"start", "Work on target #12 first, do not merge yet"}},
+		{"his words on a prompt's line", []string{work + " Do not merge."}, []string{work + " Do not merge."}},
+		{"no skill", []string{"Work on target #12"}, []string{"Work on target #12"}},
+		{"his own plan after a prompt", []string{work + "\nPlan first: put the plan on the board, but do not merge"},
+			[]string{"Plan first: put the plan on the board, but do not merge"}},
+		{"the plan alone", []string{plan}, []string{plan}},
+		{"the plan after his words", []string{work + "\nwait\n" + plan}, []string{"wait\n" + plan}},
+		{"an umbrella's brief", []string{"Bring the umbrella of #5 to main. You are on its branch feature/a: pull it from origin, merge main in if needed, run the gate, push feature/a, finish the session."},
+			[]string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var entries []sessionfeed.Entry
+			for i, text := range tc.text {
+				entries = append(entries, typed(t, fmt.Sprintf("e%d", i), text, at))
+			}
+			assert.Equal(t, tc.want, texts(Filter(entries, handedOver)))
 		})
 	}
 }
