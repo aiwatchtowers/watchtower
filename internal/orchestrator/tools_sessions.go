@@ -367,7 +367,7 @@ func stopSessionTool(deps ToolDeps) *tools.Tool {
 			if !running {
 				return nil, refusedf("#%d is not running", a.SessionID)
 			}
-			if err := stillActs(ctx, d, call.Binding, a.SessionID); err != nil {
+			if err := stillStops(ctx, d, call.Binding, "stop_session", a.SessionID); err != nil {
 				return nil, err
 			}
 			if err := stopLaunch(ctx, deps, a.SessionID, run); err != nil {
@@ -408,7 +408,7 @@ func restartSessionTool(deps ToolDeps) *tools.Tool {
 // stopChecked stops the launch a restart replaces, after asking again what the
 // steps since the first checks may have changed: whether a check-in's session
 // works now, whether the call of the card's yes still runs, and last whether
-// the owner took a check-in's session back. A failed stop starts nothing: two
+// the owner took a check-in's session back or wrote in it. A failed stop starts nothing: two
 // sessions would work one worktree.
 func stopChecked(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, b tools.Binding, run askanswer.LiveRun) error {
 	if err := notWorking(ctx, d, deps, b, a.SessionID); err != nil {
@@ -417,7 +417,7 @@ func stopChecked(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, b 
 	if err := longCallRuns(ctx, d, deps, a, run, true); err != nil {
 		return err
 	}
-	if err := stillActs(ctx, d, b, a.SessionID); err != nil {
+	if err := stillStops(ctx, d, b, "restart_session", a.SessionID); err != nil {
 		return err
 	}
 	return stopLaunch(ctx, deps, a.SessionID, run)
@@ -526,6 +526,8 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a restartArgs, cal
 		if err := stopChecked(ctx, d, deps, a, call.Binding, run); err != nil {
 			return nil, err
 		}
+	} else if err := stillStops(ctx, d, call.Binding, "restart_session", a.SessionID); err != nil {
+		return nil, err
 	}
 	// The brief says who restarted: a check-in turn is nobody's own, and
 	// neither is a checkout its start makes.

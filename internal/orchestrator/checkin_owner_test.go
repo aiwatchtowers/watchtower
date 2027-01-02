@@ -214,6 +214,62 @@ func TestCheckinOwner_CloseAsksAgain(t *testing.T) {
 	}
 }
 
+// TestCheckinOwner_StopAndRestartAskAgain: a line that came after the gate,
+// during the tool's own checks, leaves the agent running and starts no other.
+func TestCheckinOwner_StopAndRestartAskAgain(t *testing.T) {
+	for _, c := range []struct {
+		name, tool string
+		down       bool // the session's agent does not run
+	}{
+		{name: "stop", tool: "stop_session"},
+		{name: "restart", tool: "restart_session"},
+		{name: "restart of one that does not run", tool: "restart_session", down: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fx := newCheckinFx(t)
+			fx.fake.stopExits = true
+			if c.down {
+				delete(fx.fake.runs, fx.in)
+				delete(fx.fake.runs, fx.idle) // in the same folder
+			}
+			asked := 0
+			fx.owner.Wrote = func(_ context.Context, session int64, _ time.Time) (bool, error) {
+				assert.Equal(t, fx.in, session)
+				asked++
+				return asked > 1, nil
+			}
+			rc, err := fx.propose(context.Background(), c.tool, map[string]any{"session_id": fx.in})
+			require.NoError(t, err)
+			assert.Equal(t, "failed", rc.Status)
+			assert.Contains(t, rc.Error, ownerWroteText)
+			assert.Empty(t, fx.fake.stops)
+			assert.Empty(t, fx.fake.startIns)
+			fx.untouched(fx.in)
+		})
+	}
+}
+
+// TestCheckinOwner_KnowsTheSessionOfEveryAct: an act that takes a session or an
+// ask and is not in actedSession would pass the gate unasked.
+func TestCheckinOwner_KnowsTheSessionOfEveryAct(t *testing.T) {
+	fx := newCheckinFx(t)
+	fx.boardTools(t)
+	args := rawArgs(t, map[string]any{"session_id": fx.in, "ask_id": newAsk(t, fx.d, fx.wb, fx.in, "Which?", "pick")})
+	onSession := 0
+	for _, name := range CheckinActs {
+		tool, ok := fx.reg.Get(name)
+		require.True(t, ok, "%s is not registered here", name)
+		if tool.InputSchema.Properties["session_id"] == nil && tool.InputSchema.Properties["ask_id"] == nil {
+			continue
+		}
+		onSession++
+		session, err := actedSession(context.Background(), fx.d, name, args)
+		require.NoError(t, err)
+		assert.Equal(t, fx.in, session, "%s: name it in actedSession", name)
+	}
+	assert.Equal(t, 6, onSession)
+}
+
 // TestCheckinGrants_Roundtrip: the sessions of the turn's prompt are kept with
 // the turn, each with its number of lines or the mark that they were not read;
 // anything else there is not read as none shown.
