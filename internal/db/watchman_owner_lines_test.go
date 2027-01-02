@@ -560,6 +560,17 @@ func TestPruneOwnerLines_ChangedBeforeTheDelete(t *testing.T) {
 	}
 }
 
+// A session of no workbench is an ordinary row and keeps nothing.
+func TestPruneOwnerLines_ASessionOfNoWorkbench(t *testing.T) {
+	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	_, err := d.Exec(`INSERT INTO terminal_sessions (id, kind, title, folder_path) VALUES (30, 'shell', 'Terminal', '/tmp')`)
+	require.NoError(t, err)
+	plantOwner(t, d, ownerSession(8, 0, "c1:1"))
+	assert.EqualValues(t, 1, pruneOwner(t, d, ownerLinesNow))
+	assert.Equal(t, dropped, ownerRows(t, d, 8))
+}
+
 // The owner's own approval covers every session of the branch, so what it read
 // stays past its own session while Watchman has any session of the workbench.
 func TestPruneOwnerLines_TheOwnersApprovalStays(t *testing.T) {

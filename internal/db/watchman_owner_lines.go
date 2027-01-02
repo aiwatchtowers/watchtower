@@ -397,7 +397,7 @@ func ownerSessionsToPrune(ctx context.Context, q Querier, now time.Time) (ids, i
 // as JSON's null would be a row to json_each.
 func (k *ownerKeep) workbenches() ([]int64, error) {
 	of, err := ownerLinks(k.ctx, k.q, `SELECT session_id, workbench_id FROM watchman_owner_sessions
-		UNION ALL SELECT id, project_id FROM terminal_sessions WHERE `+NotDeletingSQL)
+		UNION ALL SELECT id, project_id FROM terminal_sessions WHERE project_id IS NOT NULL AND `+NotDeletingSQL)
 	if err != nil {
 		return nil, err
 	}
