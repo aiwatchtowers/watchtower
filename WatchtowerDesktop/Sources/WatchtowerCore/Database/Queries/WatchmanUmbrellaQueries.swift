@@ -55,7 +55,7 @@ extension WatchmanArmingQueries {
         let rows = try Row.fetchAll(db, sql: """
             SELECT id, COALESCE(project_id, 0) AS project_id, COALESCE(target_id, 0) AS target_id,
                    COALESCE(parent_session_id, 0) AS parent_id
-            FROM terminal_sessions WHERE id IN (\(databaseQuestionMarks(count: shown.count)))
+            FROM terminal_sessions WHERE delete_requested_at IS NULL AND id IN (\(databaseQuestionMarks(count: shown.count)))
             """, arguments: StatementArguments(shown.keys))
         var benches: [Int64: [UmbrellaCandidate]] = [:]
         for row in rows {
