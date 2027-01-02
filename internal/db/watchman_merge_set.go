@@ -283,11 +283,16 @@ func (db *DB) mergeSetPlaces(ctx context.Context, workbenchID int64) (map[int64]
 	if err != nil {
 		return nil, err
 	}
+	shells, err := ownerLinks(ctx, db, `SELECT id, 0 FROM terminal_sessions WHERE project_id = ? AND `+NotDeletingSQL+` AND kind = 'shell'`, workbenchID)
+	if err != nil {
+		return nil, err
+	}
 	for _, id := range ids {
-		if _, ok := live[id]; ok {
+		_, known := live[id]
+		if _, shell := shells[id]; known || shell {
 			continue
 		}
-		s, err := db.GetTerminalSession(id) // a shell, or being deleted
+		s, err := db.GetTerminalSession(id) // being deleted
 		if errors.Is(err, ErrTerminalSessionNotFound) {
 			continue
 		}

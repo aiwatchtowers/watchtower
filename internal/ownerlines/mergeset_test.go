@@ -84,6 +84,19 @@ func TestMergeSet_ATask(t *testing.T) {
 		f.exec(`UPDATE terminal_sessions SET kind = 'shell' WHERE id = 9`)
 		assert.Equal(t, []int64{7, 8}, f.set(Place{SessionID: 7, Branch: taskBranch}))
 	})
+	t.Run("shells are not read one by one", func(t *testing.T) {
+		f := newFixture(t, "claude")
+		f.place(8, 0, 7)
+		f.exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-31T10:00:00Z' WHERE id = 8`)
+		for id := int64(100); id < 150; id++ {
+			f.place(id, 0, 0)
+		}
+		// A read of one of them by its id fails.
+		f.exec(`UPDATE terminal_sessions SET kind = 'shell', agent_background = 'x' WHERE id >= 100`)
+		_, err := f.d.GetTerminalSession(100)
+		require.Error(t, err)
+		assert.Equal(t, []int64{7, 8}, f.set(Place{SessionID: 7, Branch: taskBranch}))
+	})
 	t.Run("the session Watchman restarted, with its sub-session", func(t *testing.T) {
 		f := newFixture(t, "claude")
 		f.target(1, 0, true)
