@@ -49,6 +49,7 @@ With `all`, and no goal's merge rule that narrows it, the hook does not park a m
 | green, no conflicts | a pass for `gh pr merge N -R … --match-head-commit <sha>`, given to the agent as a line; the session's open stops of the same pull request are settled |
 | CI runs, or not there yet | looks again every 5 minutes, up to a day (30 minutes for no CI) |
 | merge state unknown, head or base moved between the two reads | looks again in a minute |
+| the owner wrote in a session of the work since the last review, or such a session cannot be known | the owner's stop, also when the pass was given and not used yet: [watchman-owner-lines.md](watchman-owner-lines.md#the-agents-own-merge) |
 | red, conflict, draft, merged or closed, a day without an end | the agent is told what to fix; the owner is not asked |
 | no CI after 30 minutes, a fork, another repository or host, more checks than one read gives (100), the setting changed, the workbench still learning | the owner's stop, as before |
 | GitHub cannot be read | tried again each minute, after three failures in a row the agent is told to try later |

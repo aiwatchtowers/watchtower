@@ -53,7 +53,18 @@ The agent stands and waits, so these do not park for a bad moment.
 
 ## Before a merge
 
-One approval lets the work of several sessions through. So a review that can end in a merge reads the **merge set** (`db.WatchmanMergeSet`): the session of the branch, its sub-sessions at any depth, the sessions it was restarted from, helpers whose approved work waits for it, fix sessions of the branch and, for an umbrella branch, every session under the targets that carry it. Finished, closed and deleted ones count too.
+One approval lets the work of several sessions through. So a review that can end in a merge reads the **merge set** (`db.WatchmanMergeSet`): every session whose work lands with the branch. Finished, closed and deleted ones count too. It starts from the session of the branch and, for the agent's own merge, the one that runs the command.
+
+| Tie | In the set |
+|---|---|
+| sub-sessions of a session in the set, at any depth | yes |
+| a restart of a session in the set, and what it was restarted from | the whole chain, with the sub-sessions of each |
+| a session above one in the set | when it, or one of its restarts, worked on the branch or its row is gone; then with all its sub-sessions |
+| a helper whose approved work waits for a session in the set; a session started to fix the branch's merge | yes |
+| the targets that carry an umbrella branch | every session on them and under them |
+| the same branch, no other tie | only while Watchman covers the session |
+
+"Worked on the branch" goes by its name, in the session's worktrees or an approval that read the session; `main` and `master` tell nothing. Every restart writes `terminal_sessions.restarted_from` (`linkRestartTx`). It is no foreign key and is saved with the lines, so it still leads on when a session of the chain was deleted.
 
 **The review** (`review_owner_lines.go`) gives the model every line of the set, up to 40,000 characters, and reads it again before the approval. The approval's own transaction stores how far each session was read. These leave the review to the owner:
 
@@ -75,6 +86,16 @@ One approval lets the work of several sessions through. So a review that can end
 
 **The owner's approval** (`db.ApproveReviewRoundOn`, from the Mac's **Approve** and `review approve`) counts as having read the whole set up to that moment, so nothing written before it stops a later merge. Only it settles a session that is gone or not handed over: it then also queues the merge that waited for that, when the work is still handed over, the approved tree is the branch's head, no parent works on the same branch and the card was not marked done. The merge step applies **Who merges** and every gate of [watchman-merge.md](watchman-merge.md). After any other reason his approval queues no merge.
 
+### The agent's own merge
+
+Under `auto_merge: all` an agent's `gh pr merge` can run on a pass of Watchman ([watchman-passes.md](watchman-passes.md)). After a line of the owner it gets none (`OwnerWroteBeforeMerge`, one copy for both looks).
+
+- **From when a line counts**: this merge may have no approval, so a line counts when it is newer than the latest of four moments: the hand-over of its session, the last approval of the branch that read the session, the last merge of the branch that landed, and the owner's last yes to a merge of it.
+- **The daemon** looks after the GitHub reads, right before it gives the pass. A line makes the merge the owner's stop, and the agent reads `Watchman: the merge of pull request #N waits for the owner: the owner wrote in this session after the last review. Continue with other work.` A session that is gone or not handed over does the same, with the words of the table above; only the owner's approval settles it, and what came after that approval too while the pull request's head is the one he approved. A failed read is tried again each minute, three times in all; then the agent is told to try again.
+- **The hook** looks once more before the pass is taken. A line, or a session that is gone or not handed over, turns the unused pass into the owner's stop (`WithdrawMergePass`). A failed read leaves the pass, and the agent reads `Watchman: could not read what the owner wrote in this session; try again in a minute.`
+- **The owner's own pass** (**Allow once** on that stop) is taken first and without a read: that one merge runs, whatever he wrote.
+- **The hook's time**: an agent ends a hook after 5 s, and a hook that is ended refuses nothing. So the read gets 1 s and the whole answer 3.5 s; past that the call is refused with `Watchman cannot check this now. Try again in a minute, or do it another way.` A call already refused has until 4.5 s to write the owner's card. No pass is taken with half a second or less left.
+
 ## In a check-in
 
 The prompt carries `owner_lines` of each session, or `owner_lines_unread`. Six acts on a session ask the gate (`internal/orchestrator/checkin_owner.go`): `message_session`, `watchman_agent_line`, `answer_ask`, `restart_session`, `stop_session`, `close_session`.
@@ -91,12 +112,20 @@ What stops more than needed:
 - Any line stops the merge, a "thanks" too.
 - A session of the set that Watchman does not cover leaves the review to the owner. When its last turn has no known time, it is named in each new round.
 - After an update that brings this, a branch approved before it may show its merge card once. A review already waiting for the owner queues no merge after his approval.
+- After a Take back the session is not read. A turn in it since then leaves the merge to the owner as "not handed to Watchman", for as long as the session exists or until his own approval.
+- An agent that merges itself can be told "try again in a minute" more than once, while the daemon has not yet read a very long conversation.
 - Two quick `/clear` in a row can read as a lost conversation once.
 - When a prompt's author is not known (a session from before the update, or one the Mac app started without the CLI), the owner's first message stays in doubt.
 
 What is not noticed:
 
 - An agent that merges a helper's branch into its own branch itself does not see what the owner wrote to the helper. Watchman sees it before the whole goes further.
+- An agent that merged in the branch of a session with no tie of the table: that session is not looked at.
+- A session tied by the branch alone is not looked at when it is not handed over (the old one after **Start the agent again** on the Mac can be such a session), nor once it is deleted.
+- A pull request whose branch has another name than the local one: for the agent's own merge only the session that runs it, its sub-sessions and its restarts are looked at.
+- A line written during the last look before the agent's own merge, about 1.5 s.
+- An answer that was already being decided at a Take back is still given (WATCHMAN-04), and a line written after the Take back does not hold it.
+- A restart from the chat made before the update that brings this is not followed.
 - Starting the next task and closing one follow the board, not the lines.
 - Words typed at a refused tool call are read in Claude Code's main conversation only.
 - When an agent's message and the owner's comment after it arrive as one record, the comment is left out.
@@ -112,4 +141,4 @@ What the owner may have to do by hand:
 
 ## Code and tests
 
-`internal/ownerlines/`, `internal/db/watchman_owner_lines.go`, `internal/db/watchman_merge_set.go`, `internal/watchmanact/` (`owner_lines.go`, `owner_wait.go`, `review_owner_lines.go`, `merge_owner_lines.go`), `internal/watchmangoal/owner_lines.go`, `internal/orchestrator/checkin_owner.go`. Tests beside them: `TestUnread_*`, `TestMergeOwnerWrote_*`, `TestCheckinOwner_*`, `TestWATCHMAN01_OwnerLineDoesNotLiftAHardLimit`.
+`internal/ownerlines/`, `internal/db/watchman_owner_lines.go`, `internal/db/watchman_merge_set.go`, `internal/watchmanact/` (`owner_lines.go`, `owner_wait.go`, `review_owner_lines.go`, `merge_owner_lines.go`, `twin_guard_merge.go`), `internal/db/watchman_merge_pass.go`, `cmd/workbench_watchman_guard.go`, `internal/watchmangoal/owner_lines.go`, `internal/orchestrator/checkin_owner.go`. Tests beside them: `TestUnread_*`, `TestMergeSet_*`, `TestRestart_StaysInTheMergeSet`, `TestMergeOwnerWrote_*`, `TestSinceMergeMoment_*`, `TestGuardMerge_*`, `TestCheckinOwner_*`, `TestWATCHMAN01_OwnerLineDoesNotLiftAHardLimit`.

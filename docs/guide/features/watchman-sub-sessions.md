@@ -59,6 +59,8 @@ Write anything in one of the sessions whose work goes into the merge. The card i
 - **To merge**, do it yourself: press **Open PR**, or copy the command on a task's card. It stays yours for this review, even if you change **Who merges**.
 - **If you asked for changes**, let the agent finish them. Watchman reviews again with your line read, and after its approval it merges as **Who merges** says.
 
+When an agent runs the merge itself, your line stops that too. The agent reads that the merge waits for you, and the stopped command is in **Inbox → Watchman**. Press **Allow**, then **Allow once**, to let that one merge through, whatever you wrote.
+
 Write "do not merge yet" before the review, and Watchman leaves the review to you.
 
 ### Approve a review left to you
@@ -77,7 +79,7 @@ After **is gone** or **is not handed to Watchman**, your approval lets the branc
 - **"you wrote more in these sessions than Watchman can read before a merge"**: review and merge it yourself.
 - **The iPhone shows no card for a review of an agent's changes left to you**, whatever the reason: look in **Inbox → Watchman** on the Mac. A document left to you stays open in **Asks** on both. On the iPhone, a question Watchman closed for you is under **N closed** at the bottom of the workbench; open it to read the reason.
 - **"could not save what you wrote in this session"**: Watchman did not close the session, so your words are not lost. Close it yourself when you don't need them.
-- **The agent reads "try again in a minute"**: you were writing, or your lines could not be read at that moment. The agent repeats the command; you need do nothing.
+- **The agent reads "try again in a minute"**: you were writing, or your lines could not be read in time. The agent repeats the command; you need do nothing.
 - **Your approval did not start the merge**: the work had uncommitted changes, or you pressed **Mark done** on its card: merge it yourself. Or its parent session still works on the same branch and lands it.
 - **"That session no longer exists."**: the session with the view was closed. Pick another one in the panel.
 - **The view opened in another session**: the one that had it finished, and the goal's next session took it over.
