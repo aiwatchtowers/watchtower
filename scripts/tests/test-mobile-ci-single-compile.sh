@@ -33,6 +33,22 @@ done
 uses="$(grep -v '^ *#' .github/workflows/ci.yml | grep -c MOBILE_TEST_WORKERS || true)"
 [ "$uses" = 1 ] || note_fail "ci.yml names MOBILE_TEST_WORKERS $uses times, want once, on the Test step"
 
+# The job caches the package checkouts and nothing else of DerivedData: a wider
+# path would bring back another run's build products. One entry per
+# Package.resolved (no restore-keys), under a key that prune-spm-cache (every
+# "<os>-spm-" entry) and Swift Test's restore never match.
+cached="$(grep -E '^ +path: .*DerivedData' <<<"$job" || true)"
+want_cached='          path: WatchtowerMobile/DerivedData/SourcePackages
+          path: WatchtowerMobile/DerivedData/SourcePackages'
+[ "$cached" = "$want_cached" ] \
+  || note_fail "the mobile-app job must cache DerivedData/SourcePackages only, in its restore and its save, and it has
+$cached"
+if grep -q 'restore-keys' <<<"$job"; then note_fail "the mobile-app job's cache has restore-keys"; fi
+key="$(grep -F 'key: ${{ runner.os }}-' <<<"$job" || true)"
+[[ "$key" =~ ^\ +key:\ \$\{\{\ runner\.os\ \}\}-mobile-spm-v[0-9]+-\$\{\{\ hashFiles\(\'WatchtowerMobile/WatchtowerMobile\.xcodeproj/project\.xcworkspace/xcshareddata/swiftpm/Package\.resolved\'\)\ \}\}$ ]] \
+  || note_fail "the mobile-app job's cache key must be <os>-mobile-spm-v<n>-<hash of the project's Package.resolved>, and it is
+$key"
+
 # step <name>: that step of the job, whole.
 step() {
   awk -v name="      - name: $1" '/^      - / { on = ($0 == name) } on && !/^$/' <<<"$job"
