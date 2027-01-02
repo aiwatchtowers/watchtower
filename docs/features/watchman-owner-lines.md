@@ -114,6 +114,7 @@ What stops more than needed:
 - After an update that brings this, a branch approved before it may show its merge card once. A review already waiting for the owner queues no merge after his approval.
 - After a Take back the session is not read. A turn in it since then leaves the merge to the owner as "not handed to Watchman", for as long as the session exists or until his own approval.
 - An agent that merges itself can be told "try again in a minute" more than once, while the daemon has not yet read a very long conversation.
+- While a read before a held line is typed hangs, Watchman's other work waits for it, up to a minute.
 - Two quick `/clear` in a row can read as a lost conversation once.
 - When a prompt's author is not known (a session from before the update, or one the Mac app started without the CLI), the owner's first message stays in doubt.
 

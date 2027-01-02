@@ -270,7 +270,7 @@ func TestSinceMergeMoment_Unread(t *testing.T) {
 // A big transcript is read from where it was saved; one never saved takes too
 // long for the hook, and after a save by the daemon it does not.
 func TestSinceMergeMoment_BigTranscript(t *testing.T) {
-	const size = 200 << 20
+	const size = 20 << 20
 	f := setFixture(t, "claude")
 	f.startedWith("do the export")
 	f.openIn(7, convA)

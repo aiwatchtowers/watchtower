@@ -92,8 +92,25 @@ func TestMigration00290_WatchmanOwnerLines(t *testing.T) {
 	}
 	applyNextMigration(t, raw)
 	assert.Equal(t, 3, tables())
+	// Down with rows in every table and both columns set: a session keeps its row.
+	for _, q := range []string{
+		`INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`,
+		`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, start_prompt_sha256, restarted_from) VALUES (7, 1, 'claude', 'Inbox cleanup', '/tmp/acme', 'ab12', 5)`,
+		`INSERT INTO watchman_owner_sessions (session_id, workbench_id, since, first_saved_at) VALUES (7, 1, '2026-12-31T09:00:00.000000000Z', '2026-12-31T09:00:00.000000000Z')`,
+		`INSERT INTO watchman_owner_lines (session_id, conv, entry_id, at, text) VALUES (7, 'c1', 'u1', '2026-12-31T09:00:00.000000000Z', 'do not merge yet')`,
+		`INSERT INTO watchman_owner_reads (round_id, workbench_id, folder_root, branch, session_id, read_to) VALUES (3, 1, '/tmp/acme', 'task/export', 7, '2026-12-31T09:00:00.000000000Z')`,
+	} {
+		_, err := raw.Exec(q)
+		require.NoError(t, err, q)
+	}
 	require.NoError(t, gooseDown(raw, "migrations"))
 	assert.Zero(t, tables())
+	var title string
+	require.NoError(t, raw.QueryRow(`SELECT title FROM terminal_sessions WHERE id = 7`).Scan(&title))
+	assert.Equal(t, "Inbox cleanup", title)
+	var columns int
+	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('terminal_sessions') WHERE name IN ('start_prompt_sha256', 'restarted_from')`).Scan(&columns))
+	assert.Zero(t, columns)
 }
 
 func TestSaveOwnerLines_RoundTrip(t *testing.T) {
