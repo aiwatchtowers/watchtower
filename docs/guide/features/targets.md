@@ -49,7 +49,7 @@ requires: feature:next-step
 
 **The assistant works only on your instruction.** In a discussion it proposes changes as cards you **Approve** or **Reject**. On a direct instruction ("break this down", "set the deadline to Friday") it applies edits to this target and its new sub-targets at once.
 
-A change to any other target on its line (sub-targets at any depth, parents) always waits for your **Approve**. It never touches siblings or unrelated targets, and never acts between your messages.
+A change to any other target on its line (sub-targets at any depth, parents) always waits for your **Approve**. It changes siblings or unrelated targets only if you ask, and each such change waits for your **Approve**. It never acts between your messages. The main chat can [organise your targets](ai-chat-actions.md#organise-your-targets) too.
 
 **The next step is refreshed by the daemon.** After each sync cycle the daemon writes a **NEXT STEP** card for every To Do, In Progress or Blocked target that has none, or whose text changed since the last one. It handles up to 100 targets per cycle and gives each 3 tries a day, so a target whose reply keeps failing stops until you edit it or tomorrow arrives.
 
@@ -134,7 +134,7 @@ On a **NEXT STEP** card, the refresh button regenerates it on demand. After you 
 
 - **"No targets yet"** is normal on a new install: targets appear when you, a button or a ✅ reaction creates one. Use **New target** or **Make a Task** on a track.
 - **No next step on a target.** Only To Do, In Progress and Blocked targets get one. The daemon must be running, **Next Step Suggestions** must be on in Settings → Features (it is by default), and a target that failed 3 times today waits until tomorrow. **Generate** works at any time.
-- **A card from the assistant didn't change anything.** Cards apply only after **Approve**. A proposal aimed outside the target's own line fails with an explanation instead of writing elsewhere.
+- **A card from the assistant didn't change anything.** Cards apply only after **Approve**. A task-edit card aimed outside the target's own line fails with an explanation instead of writing elsewhere.
 - **A snoozed target hasn't come back.** It returns on the first daemon cycle after its date.
 - **A move says "Couldn't move it".** The daemon makes the move, so it must be running; the banner over the list says why. A target never goes under itself or one of its own sub-targets.
 

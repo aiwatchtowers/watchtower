@@ -4,7 +4,7 @@ The assistant in [Chats](ai-chat.md) can do more than answer: it can create a ta
 
 ## Why use it
 
-"Tell #ops the deploy is done" or "move PROJ-123 to In Review" takes one sentence instead of a trip through three apps. You still see exactly what will happen before it does, and you can change the text.
+"Tell #ops the deploy is done" or "move PROJ-123 to In Review" takes one sentence instead of a trip through three apps. You see what will happen first, and can change the text.
 
 ## How it works
 <!-- learn
@@ -38,13 +38,13 @@ kind: tip
 since: 0.24.0
 -->
 
-**A proposal, not an action.** A write tool never acts by itself. Calling it records a proposal and shows a card saying what it wants to do and why. **Approve** runs it once; **Reject** discards it.
+**A proposal, not an action.** A write tool never acts by itself: it records a proposal and shows a card saying what it wants to do and why. **Approve** runs it once; **Reject** discards it.
 
 A failed card offers **Retry** or **Reject**; a done one links its result. An ended reply folds answered cards into **Worked**. A card closed by a workbench merge has no **Retry**: ask the chat again. Proposals of an interrupted reply gather at the bottom; those from reactions, automations or a terminal wait in the Inbox.
 
 **What needs a click.** Anything that writes outside your Mac always waits for Approve: every Jira and Linear tool, Slack send, Confluence edits. Three tools, `create_idea`, `remind_me` and (main chat only) `artifact_edit`, run at once by default and show what they did. **Settings → Profile → Assistant tools** lists every write tool with **Run without approval in:** checkboxes per place it is offered. External tools stay locked.
 
-**Where each tool works.** The main chat, a target's chat, the automation editor and Inbox Tune all offer the main chat's tools. Inbox Tune adds Inbox tools (recipe edits and folder moves). A target's chat still edits its own target through its task cards. Slack send also works from a workbench terminal and automations. The meeting, track, idea, **Not clear?**, spec review and reviewer chats offer them as proposals too, approved on a card or in **Needs approval**. In a chat that reads a folder only Claude has them: Codex, OpenCode, Antigravity and GitHub Copilot answer without them, and the composer says commands and file edits need Claude.
+**Where each tool works.** The main chat, a target's chat, the automation editor and Inbox Tune offer the same tools; Inbox Tune adds recipe edits and folder moves. A target's chat still edits its own target through task cards. Slack send also works from a workbench terminal and automations. Meeting, track, idea, **Not clear?**, spec review and reviewer chats propose too, on a card or in **Needs approval**. In a chat that reads a folder only Claude has the tools: other providers answer without them, and the composer says commands and file edits need Claude.
 
 ## Using it
 
@@ -87,6 +87,28 @@ requires: source:confluence
 
 Everything the edit does not touch stays byte for byte as it was. A block whose formatting a chat edit cannot carry (an aligned paragraph, a table with column widths, a titled code block) is refused rather than flattened.
 
+### Organise your targets
+<!-- learn
+id: actions-personal-targets
+title: Sort your targets from chat
+text: Ask the chat to put related targets under one parent; each change waits for your **Approve**.
+area: assistant
+level: next
+kind: feature
+since: next
+action: nav:chat
+-->
+
+1. Ask: "put my hiring targets under one parent". It can create, nest, move, rename, change, close and delete your personal [targets](targets.md).
+2. Check each card and press **Approve**, or **Approve all** under the reply on your Mac.
+
+The limits:
+
+- A chat tied to a workbench sees only that board. Use the main chat.
+- To delete a parent you emptied, approve the moves first.
+- A list over 200 targets is read in parts.
+- If you moved a target, or edited what a card changes, while it waited, the card fails. **Retry** will not help: ask for a new proposal.
+
 ### Draft an automation
 
 Describe the routine ("every weekday at 9, summarise the mail that needs a reply"). The assistant drafts a recipe, dry-runs it without writing anything and shows what it would have done. When you are happy it proposes **Save automation <name>**, with **Show the whole recipe**. Approving saves and confirms it.
@@ -112,22 +134,22 @@ On the Claude provider, the main chat can also use the connectors of your claude
 
 A switch applies to the next reply: idle chats restart, and a reply already running keeps the tools it started with.
 
-When the chat wants to write through a connector (send a mail, create an event, post a message), the reply shows an orange **Waiting for your approval** step and a card below it naming the connector and the tool, with the exact input it will send:
+To write through a connector (send a mail, post a message), the reply shows an orange **Waiting for your approval** step and a card below it naming the connector and the tool, with the exact input it will send:
 
 1. Read the input. You can edit it in the box; it must stay a JSON object ("Edited — Approve sends your version").
 2. **Approve** sends it once, from the chat that asked. **Reject** cancels it and the chat says nothing was sent.
 3. Answer within 15 minutes. After that the call is cancelled ("Cancelled — not approved in time"). **Stop** on the reply cancels it too ("Cancelled — chat stopped").
 
-The card can be approved only while that reply is still running. Once its session is gone the card says **Chat session ended**; nothing is sent, so ask the chat again. These cards have no **Retry** and are not part of **Approve all**. They wait in the Inbox while the reply runs. A card that says **Chat session ended — outcome unknown** and offers **Dismiss** stays on the Inbox badge until clicked: the call may or may not have reached the connector, so check there first. (The button appears once the chat starts again after the session that ran the call ended.)
+The card works only while that reply runs, and waits in the Inbox meanwhile. These cards have no **Retry** and are not part of **Approve all**.
 
 ## When it's empty or wrong
 
-- **The send fails with "sign in again to grant send".** Your Slack workspace was connected before send existed. Click **Reconnect Slack** on the card, approve Slack's page in the browser, then **Retry**. If your workspace connects through its own Watchtower app, the card says to finish in Connections → Slack instead: Watchtower opens that pane, where you finish connecting (or paste your workspace's connect link), then come back and click **Retry**.
+- **The send fails with "sign in again to grant send".** Your Slack workspace was connected before send existed. Click **Reconnect Slack** on the card, approve Slack's page in the browser, then **Retry**. If your workspace connects through its own Watchtower app, the card says to finish in Connections → Slack: finish connecting there (or paste your workspace's connect link), then click **Retry**.
 - **The assistant says it cannot edit Confluence.** The site needs **Allow editing** in its **Confluence** section on **Connections → Jira → Accounts**. If Confluence sync is off, that section says "Confluence sync is turned off"; click its **Enable** button first.
 - **An archived page.** It can be read but not edited; restore it in Confluence first.
 - **A Confluence card says the edit "may have been saved".** The page moved one version but not to this edit. Ask the assistant to read the page again before trying again.
 - **A connector card says "Chat session ended".** The chat stopped, quit or restarted before the call ran, so it was not sent. Ask again.
-- **A connector card says "Chat session ended — outcome unknown".** The chat ended while the call was running. Check the connector to see whether it ran, then click **Dismiss** to take the card off the Inbox badge.
+- **A connector card says "Chat session ended — outcome unknown".** The chat ended while the call was running. Check the connector to see whether it ran, then click **Dismiss** to take the card off the Inbox badge. The button appears once the chat starts again.
 - **The chat says a connector is switched off or not connected.** Turn it on, or click **Connect on claude.ai**, in **Settings → Profile → claude.ai tools**, then ask again.
 - **A chat offers no proposals.** You are in a draft-only chat. Use the main chat or the target's chat.
 
