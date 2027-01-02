@@ -30,6 +30,7 @@ A model never writes. A write tool records a proposal, the owner approves it, an
 
 - A chat's card is an ordinary chat proposal: it joins the reply's **Approve all** on the Mac, not an Inbox group.
 - **A create is guarded.** The proposal stores `was_parents`, the parent of every target it moves. A target moved since fails the whole card before the first write, and **Retry** does not help. An update compares the old values of the fields it names, a delete the sub-targets. Only these tools compare: the app, the CLI and task blocks do not.
+- **In a chat tied to a workbench** `get_action` leaves out what Watchtower added to such a proposal from the personal list (titles, old values, parents, sub-targets, `tools.HidePersonalTargetFacts`) and says so in `note`. The stored row and the card keep it.
 - The prompt only names the tools (`PromptBudgetChars`), so the rules for using them are in their descriptions. `list_targets` takes `brief` for short rows.
 
 ## MCP modes

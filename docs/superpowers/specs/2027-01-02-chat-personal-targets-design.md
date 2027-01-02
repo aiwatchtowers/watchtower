@@ -22,7 +22,7 @@ The owner asked the main chat to sort a few dozen personal goals into a tree, an
 
 ## Goals
 
-1. In a full chat the owner can ask to create, nest, move, rename, change, close and delete personal targets. Each change is a card, written only after **Approve**. On the Mac **Approve all** under the reply takes the turn's cards together. The iPhone chat has no Approve all: there each card is approved on its own, or all of them on the Mac. One create card can hold 30 new targets with 30 moves each, so most sorting needs few cards.
+1. In a full chat the owner can ask to create, nest, move, rename, change, close and delete personal targets. Each change is a card, written only after **Approve**. On the Mac **Approve all** under the reply takes the turn's cards together. The iPhone chat has no Approve all: there each card is approved on its own, or all of them on the Mac. One create card can hold 30 new targets with 30 moves each, so most sorting needs few cards. A card whose arguments pass 4,000 characters (`tools.MaxArgsDisplay`) has no Approve on the iPhone, which cannot show it whole; it is approved on the Mac.
 2. The chat's standing context grows by one short line, not by the tools' schemas, wherever the harness loads tools on demand.
 3. The owner sets up and chooses nothing.
 
@@ -55,6 +55,8 @@ Limits, checks and the stored `titles`/`was`/`children` do not change. One thing
 ### A chat bound to a workbench
 
 The chat of a workbench's target, automation or ask reads that workbench's board only: `list_targets` and `get_target` never show it a personal target (PROJ-01, ask #2118). This does not change. The tools are mounted there too, and a new personal target can be proposed, but the chat finds no ids to move or change. An id it got another way (the owner typed it, or an applied create returned it) is accepted like in any full chat, and waits for Approve. A board target's id is refused ("is on a workbench board; these tools change personal targets only"). The tool descriptions tell the chat to send the owner to the main chat for that.
+
+A proposal stores what Watchtower read from the personal list for the card (`titles`, `was`, `children`, `chats`, `was_parents`), and `get_action` returns stored arguments. In a bound chat, or when its workbench cannot be read, `get_action` leaves those values out in every status and says so in `note`; what the agent sent stays. The stored row, its hash, the card and the apply do not change.
 
 ### Approval and trust
 
@@ -107,6 +109,7 @@ Personal targets (`targets` with no workbench) are written by: the owner in the 
 | F6a | A chat bound to a workbench tries to reorganise | `list_targets` gives the board only; a board id is refused; a plain create is accepted | new `TestPersonalTargets_InAChatBoundToAWorkbench` |
 | F6b | A target's chat proposes one change both as a block and as a card, and both are approved | The later block wins; a sub-target is doubled. Not prevented, only told not to | the added sentence is asserted in `TestActionsContract_ListsEveryWriteToolOfTheSurface` (target only) |
 | F6c | The owner has 200 targets with long notes (Latin or Cyrillic titles) | The brief list, as the MCP server sends it, stays under 60,000 bytes, so the harness does not cut it | new `TestListTargetsBriefAnswerStaysSmall` in `internal/mcp` |
+| F6d | A bound chat reads its own proposal back with `get_action`, or its workbench cannot be read | The values Watchtower took from the personal list are left out, with a note; the row is untouched and still applies | new `TestAgent08_GetActionInABoundChatLeavesOutPersonalTargetFacts`, `TestAgent08_GetActionLeavesOutPersonalTargetFactsWhenTheWorkbenchIsUnknown` |
 | F7 | A stray `execute` trust row exists for a chat | Still pending, nothing written | `TestPersonalTargets_ProposeWritesNoTargetEvenWithExecuteTrust`, extended to every chat surface |
 | F8 | One turn proposes moving the sub-targets out of a parent and deleting that parent | Whichever is approved second fails on its stored value; the agent proposes it again | existing `children` guard; the description of `delete_personal_target` gives the order |
 

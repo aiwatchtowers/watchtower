@@ -1,6 +1,6 @@
 # Writing and changing things from Chats
 
-The assistant in [Chats](ai-chat.md) can do more than answer: it can create a task, comment on a Jira issue, send a Slack message, edit a Confluence page or draft an automation. Most of these wait for your approval first.
+The assistant in [Chats](ai-chat.md) can do more than answer: it can create a task, comment on a Jira issue, send a Slack message, edit a Confluence page or draft an automation. Most wait for your approval first.
 
 ## Why use it
 
@@ -85,7 +85,7 @@ requires: source:confluence
 2. The card shows a word-by-word diff: removed words struck through, added words in green.
 3. **Approve** saves it as a new version, "Edited via Watchtower". The page is written only if nobody changed it since the preview; otherwise the card fails with "the page was edited after the preview" and nothing is written. Ask for a fresh edit.
 
-Everything the edit does not touch stays byte for byte as it was. A block whose formatting a chat edit cannot carry (an aligned paragraph, a table with column widths, a titled code block) is refused rather than flattened.
+Everything else stays byte for byte as it was. A block whose formatting a chat edit cannot carry (an aligned paragraph, a table with column widths, a titled code block) is refused rather than flattened.
 
 ### Organise your targets
 <!-- learn
@@ -107,11 +107,12 @@ The limits:
 - A chat tied to a workbench sees only that board. Use the main chat.
 - To delete a parent you emptied, approve the moves first.
 - A list over 200 targets is read in parts.
-- If you moved a target, or edited what a card changes, while it waited, the card fails. **Retry** will not help: ask for a new proposal.
+- A card fails if, while it waited, you edited a field it changes, moved a target it moves, changed the sub-targets of one it deletes, or deleted its target. **Retry** will not help: ask for a new proposal.
+- A very long card can be approved only on your Mac.
 
 ### Draft an automation
 
-Describe the routine ("every weekday at 9, summarise the mail that needs a reply"). The assistant drafts a recipe, dry-runs it without writing anything and shows what it would have done. When you are happy it proposes **Save automation <name>**, with **Show the whole recipe**. Approving saves and confirms it.
+Describe the routine ("every weekday at 9, summarise the mail that needs a reply"). The assistant drafts a recipe, dry-runs it and shows what it would have done. Then it proposes **Save automation <name>**, with **Show the whole recipe**. Approving saves and confirms it.
 
 A new recipe stays off until you turn it on in the Automations tab. See [Automations](automations.md).
 
@@ -144,12 +145,12 @@ The card works only while that reply runs, and waits in the Inbox meanwhile. The
 
 ## When it's empty or wrong
 
-- **The send fails with "sign in again to grant send".** Your Slack workspace was connected before send existed. Click **Reconnect Slack** on the card, approve Slack's page in the browser, then **Retry**. If your workspace connects through its own Watchtower app, the card says to finish in Connections → Slack: finish connecting there (or paste your workspace's connect link), then click **Retry**.
+- **The send fails with "sign in again to grant send".** Your Slack workspace was connected before send existed. Click **Reconnect Slack** on the card, approve Slack's page in the browser, then **Retry**. If your workspace has its own Watchtower app, Watchtower opens **Connections → Slack**: connect there (or paste your workspace's connect link), then click **Retry**.
 - **The assistant says it cannot edit Confluence.** The site needs **Allow editing** in its **Confluence** section on **Connections → Jira → Accounts**. If Confluence sync is off, that section says "Confluence sync is turned off"; click its **Enable** button first.
 - **An archived page.** It can be read but not edited; restore it in Confluence first.
-- **A Confluence card says the edit "may have been saved".** The page moved one version but not to this edit. Ask the assistant to read the page again before trying again.
-- **A connector card says "Chat session ended".** The chat stopped, quit or restarted before the call ran, so it was not sent. Ask again.
-- **A connector card says "Chat session ended — outcome unknown".** The chat ended while the call was running. Check the connector to see whether it ran, then click **Dismiss** to take the card off the Inbox badge. The button appears once the chat starts again.
+- **A Confluence card says the edit "may have been saved".** The page moved one version but not to this edit. Ask the assistant to read the page again first.
+- **A connector card says "Chat session ended".** The chat stopped, quit or restarted before the call ran, so nothing was sent. Ask again.
+- **A connector card says "Chat session ended — outcome unknown".** The chat ended while the call was running. Check the connector to see whether it ran. The card stays on the Inbox badge until you click **Dismiss**, which appears once the chat starts again.
 - **The chat says a connector is switched off or not connected.** Turn it on, or click **Connect on claude.ai**, in **Settings → Profile → claude.ai tools**, then ask again.
 - **A chat offers no proposals.** You are in a draft-only chat. Use the main chat or the target's chat.
 

@@ -69,6 +69,50 @@ func TargetsGroupRow(surface, tool, contextType, contextID string) bool {
 		slices.Contains(personalTargetToolNames, tool)
 }
 
+// personalTargetFacts names, per tool, the stored args NormalizeBound fills
+// from the owner's personal list, for the card and for Execute's checks. The
+// other two keys Watchtower sets, client and proposal_id, say nothing of the
+// list; a new stored key that does goes here.
+var personalTargetFacts = map[string][]string{
+	"create_personal_targets": {"titles", "was_parents"},
+	"update_personal_target":  {"titles", "was"},
+	"delete_personal_target":  {"titles", "children", "chats"},
+}
+
+// PersonalTargetFactsNote tells the agent why HidePersonalTargetFacts left
+// values out of a proposal it reads back.
+const PersonalTargetFactsNote = "The titles, earlier values, parents and sub-targets Watchtower added to this " +
+	"proposal are left out: this chat is tied to a workbench and reads only its board. The owner sees them on the card."
+
+// HidePersonalTargetFacts drops personalTargetFacts from a proposal a chat
+// under b reads back, and reports whether it did: a chat tied to a workbench
+// reads that board only, never the personal list (AGENT-08). A workbench that
+// cannot be resolved hides them too. It changes the row in memory, never the
+// stored one.
+func HidePersonalTargetFacts(a *db.AgentAction, b Binding) bool {
+	facts, ok := personalTargetFacts[a.Tool]
+	if !ok {
+		return false
+	}
+	if live, err := b.live(); err == nil && live.WorkbenchID == 0 {
+		return false
+	}
+	var args map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(a.ArgsJSON), &args); err != nil {
+		a.ArgsJSON = `"` + HiddenText + `"`
+		return true
+	}
+	for _, key := range facts {
+		delete(args, key)
+	}
+	kept, err := json.Marshal(args)
+	if err != nil {
+		kept = []byte(`"` + HiddenText + `"`)
+	}
+	a.ArgsJSON = string(kept)
+	return true
+}
+
 // agentTargetStatuses are the statuses an agent may set: never in_review
 // (workbench only) and never snoozed (the owner's own gesture, ask #1311).
 var agentTargetStatuses = []string{"todo", "in_progress", "blocked", "done", "dismissed"}
@@ -128,7 +172,8 @@ func NewCreatePersonalTargets() *Tool {
 			"all-or-nothing call of at most 30 items. Nest an item under an existing personal target (parent_id) or " +
 			"an earlier item of the call (parent_key); move existing personal targets under a new item with " +
 			"move_ids (at most 30 per item) — e.g. create a folder and fill it in one proposal. Nothing changes " +
-			"until the owner approves; read the created ids with get_action afterwards. " + personalListRules,
+			"until the owner approves; the created ids come with the outcome of the approval, and from get_action " +
+			"where you have it. " + personalListRules,
 		InputSchema: mustSchema[createPersonalTargetsArgs]("create_personal_targets"),
 		Access:      AccessWrite,
 		AlwaysAsk:   true,

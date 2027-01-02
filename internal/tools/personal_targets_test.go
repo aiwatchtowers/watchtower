@@ -989,3 +989,36 @@ func TestPersonalTargets_DescriptionsCarryTheRules(t *testing.T) {
 	}
 	assert.Contains(t, NewDeletePersonalTarget().Description, "To delete a parent you are emptying, call this only after its moves are applied.")
 }
+
+// Every key the schemas call "set by Watchtower" is a fact a chat tied to a
+// workbench never reads back, or is known to say nothing of the list. A new
+// one fails here until it is sorted.
+func TestPersonalTargetFacts_CoverEveryKeyWatchtowerSets(t *testing.T) {
+	for _, tool := range []*Tool{NewCreatePersonalTargets(), NewUpdatePersonalTarget(), NewDeletePersonalTarget()} {
+		var set []string
+		for name, prop := range tool.InputSchema.Properties {
+			if strings.HasPrefix(prop.Description, "set by Watchtower") && name != "client" && name != "proposal_id" {
+				set = append(set, name)
+			}
+		}
+		assert.ElementsMatch(t, personalTargetFacts[tool.Name], set, tool.Name)
+	}
+	assert.Len(t, personalTargetFacts, len(personalTargetToolNames))
+}
+
+func TestHidePersonalTargetFacts(t *testing.T) {
+	bound := Binding{WorkbenchID: 7}
+	row := db.AgentAction{Tool: "delete_personal_target",
+		ArgsJSON: `{"reason":"r","target_id":3,"children":[4],"chats":2,"titles":{"3":"Offer letter"},"client":"Claude Code"}`}
+	require.True(t, HidePersonalTargetFacts(&row, bound))
+	assert.JSONEq(t, `{"reason":"r","target_id":3,"client":"Claude Code"}`, row.ArgsJSON)
+
+	torn := db.AgentAction{Tool: "update_personal_target", ArgsJSON: `{"titles":{"3":"Offer`}
+	require.True(t, HidePersonalTargetFacts(&torn, bound))
+	assert.Equal(t, `"hidden"`, torn.ArgsJSON, "args that do not parse are hidden whole")
+
+	const other = `{"text":"x","titles":"the agent's own"}`
+	row = db.AgentAction{Tool: "create_target", ArgsJSON: other}
+	assert.False(t, HidePersonalTargetFacts(&row, bound))
+	assert.Equal(t, other, row.ArgsJSON, "another tool's args stay")
+}
