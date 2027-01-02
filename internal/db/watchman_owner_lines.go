@@ -323,6 +323,7 @@ func (db *DB) pruneOwnerLines(ctx context.Context, now time.Time, between func()
 			if err != nil {
 				return err
 			}
+			// #nosec G202 -- twinsApprovalSQL takes a column name of this file
 			if _, err := tx.ExecContext(ctx, `DELETE FROM watchman_owner_reads WHERE session_id IN (SELECT value FROM json_each(?))
 				AND NOT (workbench_id IN (SELECT value FROM json_each(?)) AND NOT `+twinsApprovalSQL("watchman_owner_reads.round_id")+`)`,
 				string(list), string(benches)); err != nil {
