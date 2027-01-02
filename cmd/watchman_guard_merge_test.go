@@ -38,7 +38,7 @@ func (r *guardRepo) allowMerge(id int64, head string) {
 	require.NoError(r.t, err)
 	require.NoError(r.t, r.d.WithTx(func(tx *sql.Tx) error {
 		ok, err := r.d.AllowGuardMergeTx(tx, id, lease, watchmanact.MergePassKey(pinnedMerge48+head),
-			db.GuardPR{Repo: "acme/x", Number: 48, Method: "squash", Head: head}, 1, db.WatchmanOutcome{Outcome: "answered"}, now)
+			db.GuardPR{Repo: "acme/x", Number: 48, Method: "squash", Head: head, Branch: "feature/x"}, 1, db.WatchmanOutcome{Outcome: "answered"}, now)
 		assert.True(r.t, ok)
 		return err
 	}))

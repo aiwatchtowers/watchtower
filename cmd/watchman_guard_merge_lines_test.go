@@ -206,6 +206,34 @@ func TestGuardMerge_ReadsTheTranscript(t *testing.T) {
 	assert.Equal(t, mergeWrote, r.ask(pinnedMerge48+guardHead))
 }
 
+// The pull request's branch is not known: the sessions of the work cannot be
+// found, and one of them (here the docs', which Watchman does not read) may hold
+// a line of his. The pass stays and is not taken; once the branch is known, the
+// docs session stops the merge.
+func TestGuardMerge_BranchNotKnown(t *testing.T) {
+	r := newGitHubGuardRepo(t)
+	res, err := r.d.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, branch)
+		VALUES ('The export', 'custom', 'project', '2026-12-31', '2026-12-31', 'chat', 1, 'feature/x')`)
+	require.NoError(t, err)
+	target, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = r.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, target_id, agent_state, agent_state_at)
+		VALUES (1, 'claude', 'The docs', ?, ?, 'waiting', ?)`, r.work, target, db.AgentStateStamp(time.Now()))
+	require.NoError(t, err)
+	r.ask("gh pr merge 48")
+	item := r.lastItem().ID
+	r.allowMerge(item, guardHead)
+	_, err = r.d.Exec(`UPDATE watchman_items SET merge_pr = json_remove(merge_pr, '$.branch') WHERE id = ?`, item)
+	require.NoError(t, err)
+	assert.Equal(t, mergeUnread, r.ask(pinnedMerge48+guardHead))
+	assert.Nil(t, r.itemByID(item).PassUsedAt)
+	assert.Equal(t, db.GuardByWatchman, r.itemByID(item).PassBy)
+
+	_, err = r.d.Exec(`UPDATE watchman_items SET merge_pr = json_set(merge_pr, '$.branch', 'feature/x') WHERE id = ?`, item)
+	require.NoError(t, err)
+	assert.Contains(t, r.ask(pinnedMerge48+guardHead), "“The docs” is not handed to Watchman")
+}
+
 // slowStore is a database whose read of Watchman's pass takes its time.
 type slowStore struct {
 	*countingGuardStore

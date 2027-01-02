@@ -91,8 +91,12 @@ func (j *job) approvedPlace(ctx context.Context) (of ownerlines.Place, owners bo
 // runs itself, which may have no approval to count from
 // (ownerlines.Reader.SinceMergeMoment). Its sessions are those of pr's branch and
 // runner. The daemon asks before it gives a pass, the guard hook before the pass
-// is taken. It runs no git but the reader's own.
+// is taken. It runs no git but the reader's own. Without pr's branch the other
+// sessions of the work cannot be found, so that is a failed read.
 func OwnerWroteBeforeMerge(ctx context.Context, d *db.DB, lines *ownerlines.Reader, runner int64, pr db.GuardPR) (bool, error) {
+	if strings.TrimSpace(pr.Branch) == "" {
+		return false, errors.New("the branch of the pull request is not known")
+	}
 	session, err := d.GetTerminalSession(runner)
 	if err != nil {
 		return false, fmt.Errorf("reading session %d: %w", runner, err)
