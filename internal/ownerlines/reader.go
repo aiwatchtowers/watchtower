@@ -58,12 +58,26 @@ type Source interface {
 }
 
 type transcripts struct {
-	db  *db.DB
-	env harness.Env
+	db         *db.DB
+	env        harness.Env
+	noPrograms bool
 }
 
+// SourceOption changes how a NewSource reads.
+type SourceOption func(*transcripts)
+
+// NoPrograms is for a caller with no time for an agent's CLI (the guard's hook):
+// a transcript that only the CLI could complete is a failed read.
+func NoPrograms() SourceOption { return func(s *transcripts) { s.noPrograms = true } }
+
 // NewSource reads the agents' own transcripts, under their homes in e.
-func NewSource(d *db.DB, e harness.Env) Source { return transcripts{d, e} }
+func NewSource(d *db.DB, e harness.Env, opts ...SourceOption) Source {
+	s := transcripts{db: d, env: e}
+	for _, o := range opts {
+		o(&s)
+	}
+	return s
+}
 
 func (s transcripts) Conversations(ctx context.Context, sessionID int64) ([]sessionfeed.Conversation, error) {
 	sess, err := sessionagent.LoadSession(s.db, sessionID)
@@ -78,6 +92,10 @@ func (s transcripts) Conversations(ctx context.Context, sessionID int64) ([]sess
 }
 
 func (s transcripts) Read(ctx context.Context, c sessionfeed.Conversation, after *sessionfeed.Cursor) (*sessionfeed.Result, error) {
+	c.LogEnough = true
+	if s.noPrograms {
+		c.Env = nil
+	}
 	defer c.Drop("") // nobody reads on from what the module keeps in memory
 	res, err := sessionfeed.ReadMainFrom(ctx, c, after)
 	// A PulledFeed says "nothing yet" or "in part" also of a file that is gone.

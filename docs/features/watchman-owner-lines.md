@@ -130,6 +130,7 @@ What is not noticed:
 - Words typed at a refused tool call are read in Claude Code's main conversation only.
 - When an agent's message and the owner's comment after it arrive as one record, the comment is left out.
 - A session deleted in the middle of a turn loses the lines of that turn.
+- OpenCode's plugin that stopped in the middle leaves a log that looks whole; lines after that are not seen.
 - A check-in compares the number of lines, and does not list finished sessions.
 
 What the owner may have to do by hand:

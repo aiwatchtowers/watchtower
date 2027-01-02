@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/logredact"
+	"watchtower/internal/ownerlines"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
@@ -159,7 +160,8 @@ func defaultWatchmanGuardDeps() watchmanGuardDeps {
 				return nil, err
 			}
 			ownerWrote = func(ctx context.Context, sessionID int64, pr db.GuardPR) (bool, error) {
-				lines := ownerLinesReader(d, func(ctx context.Context) (map[int64]time.Time, error) { return checkinRunStarts(ctx, cfg) })
+				lines := ownerLinesReader(d, func(ctx context.Context) (map[int64]time.Time, error) { return checkinRunStarts(ctx, cfg) },
+					ownerlines.NoPrograms())
 				return watchmanact.OwnerWroteBeforeMerge(ctx, d, lines, sessionID, pr)
 			}
 			return d, nil

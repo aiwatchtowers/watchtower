@@ -17,6 +17,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/rollout"
 	"watchtower/internal/sessionfeed"
 )
@@ -412,12 +413,14 @@ func TestSession_UnreadableCompressedRollout(t *testing.T) {
 // wholeAndInParts compares, for raw cut after every record, the lines of a
 // read up to the cut and one on from it with the lines of one whole read.
 func wholeAndInParts(t *testing.T, kind harness.ID, raw []byte) {
+	cli, env := opencodeCLI(t, opencodetest.Step{Exit: 1}) // as the daemon reads: a CLI may be started
+	defer func() { assert.Empty(t, opencodetest.Calls(t, cli), "a whole log needs none") }()
 	lines := func(cuts ...int) []db.OwnerLine {
 		path := filepath.Join(t.TempDir(), "transcript.jsonl")
 		f := newFixture(t, "claude")
 		f.open("conformance")
 		f.state("waiting")
-		f.src.Source = oneFile{NewSource(f.d, harness.Env{}), sessionfeed.Conversation{AgentSessionID: "conformance", Path: path, Harness: kind}}
+		f.src.Source = oneFile{NewSource(f.d, harness.Env{}), sessionfeed.Conversation{AgentSessionID: "conformance", Path: path, Harness: kind, Env: env}}
 		f.exec(`UPDATE watchman_arming SET armed_at = '2020-01-01T00:00:00.000000000Z'`)
 		var read Read
 		for _, cut := range cuts {
