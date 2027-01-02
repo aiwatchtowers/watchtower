@@ -1,13 +1,17 @@
 package watchman
 
 import (
+	"math"
 	"math/rand/v2"
 	"regexp"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRunsProgram(t *testing.T) {
@@ -150,21 +154,60 @@ func TestRunsProgram(t *testing.T) {
 }
 
 // The guard has a few seconds for a call, and an agent writes its length: a
-// text of any shape is read in one pass. The bound is far above that.
+// text of any shape is read in one pass. Linear is measured as scaling, not
+// as a wall-clock bound: the CPU time of one call on a text against that of
+// growth calls on texts growth times shorter, the same bytes in all. Linear
+// work costs about the same both ways, quadratic work growth times more for
+// the long text. Each side keeps its cheapest of interleaved samples, more of
+// them while the ratio looks too high. The long text stays under
+// maxCommandBytes, so every reader runs on both.
 func TestRunsProgramLongText(t *testing.T) {
 	programs := []string{"apply_patch", "applypatch"}
-	const bound = 2 * time.Second
+	const (
+		growth                 = 8
+		maxRatio               = 3 // growth is what quadratic work reads
+		minSamples, maxSamples = 3, 7
+		longBytes              = 60_000
+	)
 	for _, unit := range []string{"|cat", ";ls 'a'", "{a,b}", "{a,", "$(", "echo $?;", "<<A\n", "cat <<'A'\nA\n", "'", "`", "> a ", " apply_patch", "\\\n"} {
-		start := time.Now()
-		RunsProgram("rg apply_patch ."+strings.Repeat(unit, 60_000/len(unit)), programs)
-		assert.Less(t, time.Since(start), bound, unit)
+		text := func(size int) string { return "rg apply_patch ." + strings.Repeat(unit, size/len(unit)) }
+		short, long := text(longBytes/growth), text(longBytes)
+		require.LessOrEqual(t, len(long), maxCommandBytes)
+		bestShort, bestLong := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+		for i := 0; i < maxSamples && (i < minSamples || bestLong > maxRatio*bestShort); i++ {
+			bestShort = min(bestShort, cpuTime(t, func() {
+				for range growth {
+					RunsProgram(short, programs)
+				}
+			}))
+			bestLong = min(bestLong, cpuTime(t, func() { RunsProgram(long, programs) }))
+		}
+		t.Logf("%q: %v long, %v short", unit, bestLong, bestShort)
+		if bestLong > maxRatio*bestShort {
+			t.Fatalf("%q: %d bytes took %v of CPU, %d texts of 1/%d of them %v: not linear", unit, longBytes, bestLong, growth, growth, bestShort)
+		}
 
-		long := strings.Repeat(unit, 500_000/len(unit))
-		start = time.Now()
-		assert.False(t, RunsProgram("apply_patch p;"+long, nil), unit)
-		assert.True(t, RunsProgram("rg apply_patch ."+long, programs), unit)
-		assert.Less(t, time.Since(start), bound, unit)
+		// Past maxCommandBytes the text is still read for the names.
+		longer := strings.Repeat(unit, maxCommandBytes/len(unit)+1)
+		assert.False(t, RunsProgram("apply_patch p;"+longer, nil), unit)
+		assert.True(t, RunsProgram("rg apply_patch ."+longer, programs), unit)
 	}
+}
+
+// cpuTime is the user plus system CPU time the process spends running f.
+// Unlike the wall clock it does not grow while other processes have the
+// machine.
+func cpuTime(t *testing.T, f func()) time.Duration {
+	t.Helper()
+	used := func() time.Duration {
+		var ru syscall.Rusage
+		require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &ru))
+		return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
+	}
+	runtime.GC() // a collection owed by an earlier run is not f's
+	before := used()
+	f()
+	return used() - before
 }
 
 // One form of each kind that the plain syntax does not have, outside quotes
