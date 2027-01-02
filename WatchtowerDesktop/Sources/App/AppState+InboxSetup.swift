@@ -188,7 +188,7 @@ extension AppState {
         await observedProviderConnection?.cancelAndWait()
         // An embedded chat's reply keeps all it streamed: its writes
         // await the writer (board #670), so the quit waits for them.
-        await embeddedChatCenter.finishAllAsPartialForQuit()
+        await embeddedChats.finishAllForQuit()
         // The engine ends every chat turn (partial kept) and reaps the
         // sessions (`chat_shutdown`), else `watchtower chat shutdown`.
         await shutdownChat()

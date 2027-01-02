@@ -28,7 +28,7 @@ struct HelpChatPanel: View {
                         .padding(.horizontal, Spacing.medium)
                 }
                 if !chatVM.composer.visibleQueued.isEmpty {
-                    QueuedMessagesView(messages: chatVM.composer.visibleQueued, caption: chatVM.composer.queueCaption,
+                    QueuedMessagesView(messages: chatVM.composer.visibleQueued.map(\.row), caption: chatVM.composer.queueCaption,
                                        onEdit: { chatVM.composer.editQueued($0) },
                                        onRemove: { chatVM.composer.removeQueued($0) })
                 }

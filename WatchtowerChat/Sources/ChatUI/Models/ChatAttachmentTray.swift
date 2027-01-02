@@ -22,6 +22,8 @@ public final class ChatAttachmentTray {
     /// A send waits for the files attached just before it.
     public private(set) var isWaitingForAttachments = false
 
+    /// Files a message waiting for its turn took out of the draft (`setAside`), still attached.
+    @ObservationIgnored private var aside: [ChatComposerAttachment] = []
     @ObservationIgnored private let client: any ChatClient
     @ObservationIgnored private var importWaiters: [CheckedContinuation<Void, Never>] = []
     /// The last import refused while a send waited for its files.
@@ -63,6 +65,11 @@ public final class ChatAttachmentTray {
 
     /// Attaches a file: the Mac passes a path, the phone a sealed upload.
     public func attach(_ source: ChatAttachSource) async {
+        _ = await upload(source)
+    }
+
+    /// Whether the engine took this file: the draft's own list may change while it uploads.
+    private func upload(_ source: ChatAttachSource) async -> Bool {
         let name: String = switch source {
         case .path(let path): URL(fileURLWithPath: path).lastPathComponent
         case .sealedUpload(let upload): upload.name
@@ -72,7 +79,7 @@ public final class ChatAttachmentTray {
         guard let conversationID = await ensureConversation() else {
             // No chat to attach to: the creation's own reason (a refused chat_new or first turn), naming the file.
             refuseImport(name, creationFailure() ?? ChatConversationModel.couldNotSend)
-            return
+            return false
         }
         let (mime, size) = Self.facts(of: source)
         do {
@@ -80,6 +87,7 @@ public final class ChatAttachmentTray {
             case .applied(.attachment(let id)):
                 attachments.append(ChatComposerAttachment(id: id, name: name, mime: mime, size: size))
                 setNotice(nil)
+                return true
             case .applied:
                 break
             case let .refused(code, message):
@@ -89,6 +97,7 @@ public final class ChatAttachmentTray {
             // The host went away before it answered: the file is not attached; nothing else failed.
             refuseImport(name, Self.attachUnreachableLine)
         }
+        return false
     }
 
     /// Drops an attachment from the draft (the engine deletes the stored file).
@@ -108,7 +117,29 @@ public final class ChatAttachmentTray {
     /// even when the turn carried none.
     public func turnStarted(_ sent: [Int64]) {
         attachments.removeAll { sent.contains($0.id) }
+        aside.removeAll { sent.contains($0.id) }
         setNotice(nil)
+    }
+
+    /// A message waiting for its turn took these files: their chips go, the files stay attached.
+    public func setAside(_ ids: [Int64]) {
+        aside += attachments.filter { ids.contains($0.id) }
+        attachments.removeAll { ids.contains($0.id) }
+    }
+
+    /// Files set aside come back to the draft in this order, behind `sent` (the files of a turn that has not started)
+    /// and ahead of the draft's own.
+    public func takeBack(_ ids: [Int64], behind sent: [Int64]) {
+        let returned = ids.compactMap { id in aside.first { $0.id == id } }
+        aside.removeAll { ids.contains($0.id) }
+        attachments = attachments.filter { sent.contains($0.id) } + returned + attachments.filter { !sent.contains($0.id) }
+    }
+
+    /// The owner dropped the waiting message that held these files: the engine deletes them (best-effort).
+    public func discardAside(_ ids: [Int64]) {
+        let dropped = aside.filter { ids.contains($0.id) }
+        aside.removeAll { ids.contains($0.id) }
+        discardStored(dropped)
     }
 
     /// The turn was refused because a file it carried is gone: the refusal names no id, so every file of that turn
@@ -117,13 +148,16 @@ public final class ChatAttachmentTray {
     public func filesExpired(_ sent: [Int64]) {
         let dropped = attachments.filter { sent.contains($0.id) }
         attachments.removeAll { sent.contains($0.id) }
-        if let conversationID = currentConversation() {
-            let client = client
-            for file in dropped {
-                Task { _ = try? await client.send(.attachDiscard(conversationID: conversationID, attachmentID: file.id)) }
-            }
-        }
+        discardStored(dropped)
         setNotice(Self.expiredLine)
+    }
+
+    private func discardStored(_ files: [ChatComposerAttachment]) {
+        guard let conversationID = currentConversation() else { return }
+        let client = client
+        for file in files {
+            Task { _ = try? await client.send(.attachDiscard(conversationID: conversationID, attachmentID: file.id)) }
+        }
     }
 
     /// A paste (or an Inbox card) as a file: written to a private temp folder (`attach` takes a path, spec §5.2),
@@ -137,9 +171,7 @@ public final class ChatAttachmentTray {
         try fileManager.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try data.write(to: file, options: .atomic)
         try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        let before = attachments.count
-        await attach(.path(file.path))
-        return attachments.count > before
+        return await upload(.path(file.path))
     }
 
     /// The line of a paste whose temp file could not be written.

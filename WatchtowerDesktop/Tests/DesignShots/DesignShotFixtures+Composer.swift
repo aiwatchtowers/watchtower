@@ -108,6 +108,7 @@ enum ComposerShotFixtures {
             DesignShot(name: "composer-embedded-error", size: NSSize(width: 460, height: 0)) {
                 embedded(status: .error("Couldn't send: the conversation could not be saved"), text: "Try again", busy: false)
             },
+            DesignShot(name: "composer-embedded-waiting", size: NSSize(width: 460, height: 0)) { embeddedWaiting() },
             DesignShot(name: "composer-help-panel", size: NSSize(width: 420, height: 0)) { helpPanel() },
             DesignShot(name: "composer-target-brief", size: NSSize(width: 560, height: 0)) { targetBrief() },
             DesignShot(name: "composer-workchat-attachments", size: wide) { workchatAttachments() },
@@ -228,6 +229,28 @@ enum ComposerShotFixtures {
         .padding(.vertical, Spacing.medium)
         .macChatStyle(hooks: ChatMacArtifactHooks(), look: .embedded)
         .detailBackground())
+    }
+
+    /// Messages sent while another device holds the turn: the rows above the field, and Stop over the empty field.
+    private static func embeddedWaiting() -> AnyView {
+        let spec = ChatSurfaceSpec(
+            key: EmbeddedChatKey(contextType: "shot", contextID: "waiting", conversationID: nil),
+            persistence: .memory, toolAccess: .draftOnly, ownerInstructions: false, systemPrompt: { "S" },
+            emptyHint: "", starterPrompts: [])
+        let engine = EmbeddedChatEngine(
+            spec: spec, store: MemoryEmbeddedChatStore(), aiService: ScriptedAIService(),
+            gate: EmbeddedStreamGate(limit: 1))
+        engine.setTurnHeldElsewhere(true)
+        for text in [typed, "Then draft a comment for the owner of the session store"] {
+            engine.draft = text
+            _ = engine.sendDraft()
+        }
+        held.append(engine)
+        return AnyView(EmbeddedChatComposer(engine: engine, placeholder: "Ask about this task")
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.vertical, Spacing.medium)
+            .macChatStyle(hooks: ChatMacArtifactHooks(), look: .embedded)
+            .detailBackground())
     }
 
     /// The field of a provider that reads no images or PDFs (U1): the paperclip picks text files only.

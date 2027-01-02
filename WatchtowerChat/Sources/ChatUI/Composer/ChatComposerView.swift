@@ -119,7 +119,7 @@ public struct ChatComposerView: View {
                 onRemoveSkill: { picker.clearSkill() }
             )
             if !model.visibleQueued.isEmpty {
-                QueuedMessagesView(messages: model.visibleQueued, caption: model.queueCaption, onEdit: { model.editQueued($0) },
+                QueuedMessagesView(messages: model.visibleQueued.map(\.row), caption: model.queueCaption, onEdit: { model.editQueued($0) },
                                    onRemove: { model.removeQueued($0) })
             }
             ChatComposerBar(status: status, input: input) {

@@ -177,9 +177,13 @@ func TestChat03Go_PoolBound(t *testing.T) {
 // and never waits for a slot.
 func TestChatengine_IdleEvictedForNewTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		g := newRig(t, fakeOpts{})
+		// Every turn waits for its finish, so the new one is still the
+		// engine's when Live is asked about it, however fast its session runs.
+		g := newRig(t, fakeOpts{block: true})
 		for i := range MaxLive {
 			g.send(t, newConversation(t, g.d), "warm "+strconv.Itoa(i), nil)
+			synctest.Wait()
+			g.f.all()[i].finish()
 			synctest.Wait()
 			time.Sleep(time.Second)
 		}
@@ -200,6 +204,8 @@ func TestChatengine_IdleEvictedForNewTurn(t *testing.T) {
 		assert.Equal(t, st.TurnID, procs[MaxLive].turnCommands()[0].TurnID)
 		_, maxAlive := g.f.aliveNow()
 		assert.Equal(t, MaxLive, maxAlive)
+		procs[MaxLive].finish()
+		synctest.Wait()
 		r, _ := readRow(t, g.d, st.AssistantMessageID)
 		assert.Equal(t, chatstore.StatusComplete, r.status)
 	})

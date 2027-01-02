@@ -76,8 +76,8 @@ final class TargetAssistantCenter {
     }
 
     /// Trims to `limit`, oldest first, skipping any container with a streaming
-    /// VM and the most recently used one. Iterating the array copy is safe:
-    /// Swift arrays are values, so removing from `usage` inside the loop does
+    /// VM or unsent words in a tab, and the most recently used one. Iterating
+    /// the array copy is safe: Swift arrays are values, so removing from `usage` inside the loop does
     /// not disturb the iteration.
     private func evictIfNeeded() {
         guard containers.count > limit else { return }
@@ -86,7 +86,7 @@ final class TargetAssistantCenter {
             guard containers.count > limit else { return }
             guard targetID != mostRecent,
                   let container = containers[targetID],
-                  !container.isAnyWorking else { continue }
+                  !container.isAnyWorking, !container.hasUnsentInput else { continue }
             // Idle by the guard above, so this only ends the tabs' GRDB
             // observations — nothing in flight is interrupted.
             container.stop()

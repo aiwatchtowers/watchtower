@@ -335,11 +335,17 @@ struct AutomationsView: View {
                     onSaved: { vm.showCard($0) },
                     onDiscardDraft: discardHandler(target)
                 )
-                .id(target)
+                .id(editorPanelID(target))
             } else {
                 placeholder("The editor is not available yet.")
             }
         }
+    }
+
+    /// The panel opens its chat once, so it is made anew when a saved draft's chat replaced that one.
+    private func editorPanelID(_ target: AutomationEditorTarget) -> [AnyHashable] {
+        guard case let .existing(id, _) = target else { return [target] }
+        return [target, vm.movedChats[id] ?? 0]
     }
 
     // MARK: - The recipe in git

@@ -1138,7 +1138,7 @@ struct TargetDetailView: View {
     private func handleNextStepAction(_ action: TargetNextStepAction) {
         switch action.kind {
         case "assistant":
-            sendToAssistant(action.prompt ?? action.label)
+            sendToAssistant(action.prompt ?? action.label, queues: false)
         case "open_links":
             selectedTab = .links
         case "mark_done":
@@ -1154,7 +1154,7 @@ struct TargetDetailView: View {
         let text = assistantInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         assistantInput = ""
-        sendToAssistant(text)
+        sendToAssistant(text, queues: true)
     }
 
     /// Resolves this target's assistant tab container from the app-wide center
@@ -1177,14 +1177,15 @@ struct TargetDetailView: View {
     /// Routes a prompt into the ACTIVE assistant tab, creating the container if
     /// needed, and switches to the Assistant tab so the user sees the reply.
     /// A target's first tab is written on first use: the prompt goes out once
-    /// it landed (board #670).
-    private func sendToAssistant(_ prompt: String) {
+    /// it landed (board #670). `queues`: during a turn the owner's own words
+    /// wait for it, a prompt the app wrote is refused and stays in the field.
+    private func sendToAssistant(_ prompt: String, queues: Bool) {
         guard let container = ensureAssistant() else { return }
         Task {
             guard let chat = await container.readyChat() else { return }
             selectedTab = .assistant
             chat.inputText = prompt
-            chat.send()
+            chat.send(queues: queues)
         }
     }
 

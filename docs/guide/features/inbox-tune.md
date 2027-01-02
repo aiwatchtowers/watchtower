@@ -94,8 +94,8 @@ In the Inbox, **Tune** (top left) opens the **Tune Inbox** sheet on your newest 
 - **No Tune on the iPhone.** Tune needs what the phone's chat needs: Relay, an up-to-date Watchtower on your Mac, and **Chat** allowed for this phone (Settings → Mobile on the Mac). See [iPhone: AI chat](iphone-chat.md#availability).
 - **"Tuning tools need Claude, Codex, OpenCode, Antigravity or GitHub Copilot — pick one in Settings → System → AI".** With another provider the chat can talk but can't read the Inbox or propose. **Open Settings**.
 - **"A reply is already running in this chat. Wait for it or stop it."** The Mac or a phone is answering in this chat. Your text stays; send again when it ends.
-- **"Answering from your iPhone…"** A reply runs from your phone. The Mac has no **Stop** or **Retry** for it; it shows the answer when it ends.
-- **"Waiting for your Mac…"** on the iPhone. **Send** is off and your text stays. If you had not sent it yet, your Mac is away: press **Send** once the chat opens. If your message is already on its way, wait: the line clears when your Mac takes or refuses it. A reply that ends after you closed the sheet sends no notification; open Tune again to read it.
+- **"Answering from your iPhone…"** A reply runs from your phone. The Mac has no **Stop** or **Retry** for it, and shows the answer when it ends. What you send meanwhile waits, and goes next while Tune is open.
+- **"Waiting for your Mac…"** on the iPhone. **Send** is off and your text stays. Not sent yet: press **Send** once the chat opens. Already on its way: wait, the line clears when your Mac takes or refuses it. A reply that ends after you closed the sheet sends no notification; read it in Tune.
 - **"This reply runs on the Mac — stop it there".** Each device stops only the replies it started.
 - **"The recipe changed since this proposal. Decline it and ask the assistant for a new one."** The automation was edited after the proposal; nothing was saved.
 - **"This proposal is gone. It was removed before you decided."** It was deleted, for example with its automation.

@@ -337,6 +337,9 @@ func TestRunLoop_SleepCancelsRunningCycleAndStartsAFreshOne(t *testing.T) {
 
 		restartedAt := recv(t, h.probe.started, "a fresh cycle after the wake")
 		assert.Equal(t, settle, restartedAt.Sub(wokeAt), "the fresh cycle waits out the settle delay, on the bubble clock")
+		// The fresh cycle runs to its end first: stopped inside its source
+		// syncs it would skip its pipelines too, for the shutdown.
+		synctest.Wait()
 		h.stop(t)
 
 		assert.Equal(t, 1, h.logs.count("sleep detected (slept ~20m0s), "+logSleepCancels))

@@ -20,17 +20,27 @@ public enum ChatComposerStatus: Equatable {
 public struct ChatComposerBar<Accessory: View>: View {
     var status: ChatComposerStatus?
     var onCancelQueued: () -> Void
+    /// Set: a small Stop stands in the status line (not beside `queued`, whose Cancel is that). For a host whose Esc
+    /// is not Stop, where the round button is Send once the field has text. While the round button is Stop the small
+    /// one only keeps its place, so the composer does not move at the first typed letter.
+    var onStop: (() -> Void)?
+    /// The field and the accessory take nothing; the status line's Cancel and Stop still work.
+    var inputDisabled: Bool
     let input: ChatComposerField
     let accessory: Accessory
 
     public init(
         status: ChatComposerStatus?,
         onCancelQueued: @escaping () -> Void = {},
+        onStop: (() -> Void)? = nil,
+        inputDisabled: Bool = false,
         input: ChatComposerField,
         @ViewBuilder accessory: () -> Accessory
     ) {
         self.status = status
         self.onCancelQueued = onCancelQueued
+        self.onStop = onStop
+        self.inputDisabled = inputDisabled
         self.input = input
         self.accessory = accessory()
     }
@@ -38,8 +48,11 @@ public struct ChatComposerBar<Accessory: View>: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
             statusLine
-            input
-            accessory
+            Group {
+                input
+                accessory
+            }
+            .disabled(inputDisabled)
         }
     }
 
@@ -77,20 +90,50 @@ public struct ChatComposerBar<Accessory: View>: View {
             }
             .padding(.horizontal, ComposerMetrics.inset)
         case .error(let message):
-            Label(message, systemImage: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(.red)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, ComposerMetrics.inset)
-                .padding(.top, Spacing.small)
+            HStack(spacing: Spacing.compact) {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                stopButton
+            }
+            .padding(.horizontal, ComposerMetrics.inset)
+            .padding(.top, Spacing.small)
         case nil:
-            EmptyView()
+            if onStop != nil {
+                HStack {
+                    Spacer()
+                    stopButton
+                }
+                .padding(.horizontal, ComposerMetrics.inset)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var stopButton: some View {
+        if let onStop {
+            // The round Stop is off with the field.
+            let shows = !input.showsStop || inputDisabled
+            Button("Stop", action: onStop)
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .disabled(!shows)
+                .opacity(shows ? 1 : 0)
+                .accessibilityHidden(!shows)
         }
     }
 }
 
 extension ChatComposerBar where Accessory == EmptyView {
-    public init(status: ChatComposerStatus? = nil, onCancelQueued: @escaping () -> Void = {}, input: ChatComposerField) {
-        self.init(status: status, onCancelQueued: onCancelQueued, input: input) { EmptyView() }
+    public init(
+        status: ChatComposerStatus? = nil,
+        onCancelQueued: @escaping () -> Void = {},
+        onStop: (() -> Void)? = nil,
+        inputDisabled: Bool = false,
+        input: ChatComposerField
+    ) {
+        self.init(status: status, onCancelQueued: onCancelQueued, onStop: onStop, inputDisabled: inputDisabled,
+                  input: input) { EmptyView() }
     }
 }

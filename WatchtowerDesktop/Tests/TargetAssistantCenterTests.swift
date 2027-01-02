@@ -110,6 +110,30 @@ final class TargetAssistantCenterTests: XCTestCase {
         XCTAssertNotNil(center.loaded(third.id))
     }
 
+    /// Words that stand only in a tab's field (a queue restored after a restart) keep the container.
+    func testNeverEvictsAContainerWithUnsentWords() async throws {
+        let (manager, path) = try makeManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let targets = TargetsViewModel(dbManager: manager, tower: manager.fakeTower)
+        let center = makeCenter(limit: 1)
+        let typed = try makeTarget(manager, text: "typed")
+        let other = try makeTarget(manager, text: "other")
+        let third = try makeTarget(manager, text: "third")
+
+        let container = center.container(for: typed, viewModel: targets, dbManager: manager)
+        let ready = await container.readyChat()
+        let chat = try XCTUnwrap(ready)
+        chat.engine.draft = "not sent yet"
+        XCTAssertFalse(container.isAnyWorking, "words in a field are no work")
+        _ = await center.container(for: other, viewModel: targets, dbManager: manager).readyChat()
+        XCTAssertNotNil(center.loaded(typed.id))
+        XCTAssertEqual(chat.engine.draft, "not sent yet")
+
+        chat.engine.draft = " \n"
+        _ = center.container(for: third, viewModel: targets, dbManager: manager)
+        XCTAssertNil(center.loaded(typed.id), "blank is nothing to keep")
+    }
+
     func testDropRemovesTheContainer() throws {
         let (manager, path) = try makeManager()
         defer { TestDatabase.cleanup(path: path) }

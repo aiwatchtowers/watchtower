@@ -212,7 +212,7 @@ struct CodeQuestionPopover: View {
                 // From the stored messages: not while an answer streams.
                 Button("Hand to Session", systemImage: "terminal") { questions.handToClaude(workbenchID: workbenchID) }
                     .keyboardShortcut(.return, modifiers: [.command, .option])
-                    .disabled(engine == nil || engine?.isBusy == true || deleting)
+                    .disabled(engine?.allowsHandOff != true || deleting)
                     .help("Continue this in an agent session of the workbench (⌥⌘↩)")
             }
             Spacer()
