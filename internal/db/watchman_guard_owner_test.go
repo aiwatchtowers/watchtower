@@ -80,6 +80,21 @@ func TestAllowGuardStop(t *testing.T) {
 	assert.False(t, allowStop(t, d, other, "other", now.Add(31*time.Minute)))
 }
 
+// A yes is for one run: the pass Watchman gave for the same call before ends with
+// it, and the next call is checked anew.
+func TestAllowGuardStop_EndsWatchmansPass(t *testing.T) {
+	d := ownerStopDB(t)
+	wmGuardCheck(t, d, 1, "k1", true, "", wmGuardNow)
+	wmGuardCheck(t, d, 1, "k2", true, "", wmGuardNow)
+	wmGuardCheck(t, d, 2, "k1", true, "", wmGuardNow)
+	require.False(t, allowStop(t, d, ownerStop(t, d, 1, "k1", wmGuardNow, nil), "k1", wmGuardNow))
+	later := wmGuardNow.Add(time.Minute)
+	assert.True(t, wmTakePass(t, d, 1, GuardByOwner, later, "k1").Passed)
+	assert.Equal(t, GuardState{}, wmTakePass(t, d, 1, GuardByWatchman, later, "k1"), "the second run")
+	assert.True(t, wmTakePass(t, d, 1, GuardByWatchman, later, "k2").Passed, "another call")
+	assert.True(t, wmTakePass(t, d, 2, GuardByWatchman, later, "k1").Passed, "another session")
+}
+
 func TestAllowGuardStop_Refuses(t *testing.T) {
 	d := ownerStopDB(t)
 	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
