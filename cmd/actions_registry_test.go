@@ -160,9 +160,11 @@ func TestBuildToolRegistry_PinsWriteToolsReadToolsAndSurfaces(t *testing.T) {
 }
 
 // pinTargetsSurface pins the personal target tools (spec
-// 2026-12-20-personal-target-hierarchy): the targets surface — mounted only
-// by `watchtower mcp --targets` — carries exactly these three writes, each
-// AlwaysAsk with no trust level, and no other surface offers them.
+// 2026-12-20-personal-target-hierarchy; the chats: spec
+// 2027-01-02-chat-personal-targets): the targets surface — mounted only by
+// `watchtower mcp --targets` — carries exactly these three writes; every full
+// chat offers them too, and no other surface does. Each is AlwaysAsk; a trust
+// level is listed for the chats only.
 func pinTargetsSurface(t *testing.T, reg *tools.Registry) {
 	t.Helper()
 	personal := []string{"create_personal_targets", "update_personal_target", "delete_personal_target"}
@@ -171,9 +173,13 @@ func pinTargetsSurface(t *testing.T, reg *tools.Registry) {
 	for _, name := range personal {
 		tool, ok := reg.Get(name)
 		require.True(t, ok, "%s missing", name)
-		assert.Equal(t, []string{tools.TargetsSurface}, tool.Surfaces, name)
+		want := []string{"main", "target", "automation_editor", "inbox_tuning", "targets"}
+		assert.Equal(t, want, tool.Surfaces, name)
 		assert.True(t, tool.AlwaysAsk, "%s always waits for the owner's Approve", name)
-		assert.Empty(t, tools.TrustSurfaces(tool), "%s keeps no trust level", name)
+		assert.Equal(t, want[:4], tools.TrustSurfaces(tool), name)
+		for _, s := range []string{"reaction", tools.AutomationSurface, tools.InboxSurface, tools.WorkbenchSurface, tools.SurfaceWatchman} {
+			assert.NotContains(t, surfaceNamesOf(reg, s, tools.AccessWrite), name, "not on %s", s)
+		}
 		for _, rt := range tools.ReadTools() {
 			assert.NotEqual(t, name, rt.Name, "dev-mode MCP never mounts %s (DEV-01)", name)
 		}

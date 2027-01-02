@@ -15,8 +15,9 @@ import (
 )
 
 // The personal target tools (spec 2026-12-20-personal-target-hierarchy):
-// AlwaysAsk proposals on the targets surface; Execute applies one write
-// transaction after the owner's Approve and re-checks the tree.
+// AlwaysAsk proposals from a full chat or the targets surface; Execute
+// applies one write transaction after the owner's Approve and re-checks the
+// tree.
 
 type personalFixture struct {
 	d   *db.DB
@@ -26,15 +27,27 @@ type personalFixture struct {
 func newPersonalFixture(t *testing.T) personalFixture {
 	t.Helper()
 	d := openDB(t)
+	return personalFixture{d: d, reg: personalRegistry(t, d)}
+}
+
+// personalRegistry is a fresh registry on d with the three tools, as a new
+// process builds it.
+func personalRegistry(t *testing.T, d *db.DB) *Registry {
+	t.Helper()
 	reg := New(d)
 	for _, tool := range []*Tool{NewCreatePersonalTargets(), NewUpdatePersonalTarget(), NewDeletePersonalTarget()} {
 		require.NoError(t, reg.Register(tool))
 	}
-	return personalFixture{d: d, reg: reg}
+	return reg
 }
 
 func targetsBinding() Binding {
 	return Binding{Surface: TargetsSurface, ContextType: "mcp_targets", ContextID: "conn-1", ClientName: "Claude Code"}
+}
+
+// fullChatBinding is a full chat's binding on surface, tied to no workbench.
+func fullChatBinding(surface string) Binding {
+	return Binding{Surface: surface, ConversationID: 1, ContextType: surface, ContextID: "1"}
 }
 
 // target adds a personal target under parent (0 = top level).
@@ -58,7 +71,12 @@ func (f personalFixture) boardTarget(t *testing.T) int64 {
 
 func (f personalFixture) propose(t *testing.T, tool, args string) int64 {
 	t.Helper()
-	rc, err := f.reg.Propose(context.Background(), tool, json.RawMessage(args), targetsBinding())
+	return f.proposeAs(t, targetsBinding(), tool, args)
+}
+
+func (f personalFixture) proposeAs(t *testing.T, b Binding, tool, args string) int64 {
+	t.Helper()
+	rc, err := f.reg.Propose(context.Background(), tool, json.RawMessage(args), b)
 	require.NoError(t, err)
 	require.Equal(t, "pending", rc.Status)
 	return rc.ActionID
@@ -66,8 +84,13 @@ func (f personalFixture) propose(t *testing.T, tool, args string) int64 {
 
 func (f personalFixture) refused(t *testing.T, tool, args, want string) {
 	t.Helper()
+	f.refusedAs(t, targetsBinding(), tool, args, want)
+}
+
+func (f personalFixture) refusedAs(t *testing.T, b Binding, tool, args, want string) {
+	t.Helper()
 	before := f.count(t, "agent_actions")
-	_, err := f.reg.Propose(context.Background(), tool, json.RawMessage(args), targetsBinding())
+	_, err := f.reg.Propose(context.Background(), tool, json.RawMessage(args), b)
 	var verr *ValidationError
 	require.ErrorAs(t, err, &verr, "args %s", args)
 	assert.Contains(t, verr.Msg, want)
@@ -104,6 +127,30 @@ func (f personalFixture) parentOf(t *testing.T, id int64) int64 {
 	return f.get(t, id).ParentID.Int64
 }
 
+// ownerMoves is the owner's Move to: id under parent (0 = top level).
+func (f personalFixture) ownerMoves(t *testing.T, id, parent int64) {
+	t.Helper()
+	require.NoError(t, f.d.WithTx(func(tx *sql.Tx) error {
+		return f.d.MovePersonalTargetTx(tx, id, sql.NullInt64{Int64: parent, Valid: parent != 0})
+	}))
+}
+
+// parents is every target's parent (0 = top level), by target id.
+func (f personalFixture) parents(t *testing.T) map[int64]int64 {
+	t.Helper()
+	rows, err := f.d.Query(`SELECT id, COALESCE(parent_id, 0) FROM targets`)
+	require.NoError(t, err)
+	defer rows.Close()
+	out := map[int64]int64{}
+	for rows.Next() {
+		var id, parent int64
+		require.NoError(t, rows.Scan(&id, &parent))
+		out[id] = parent
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
 func (f personalFixture) storedArgs(t *testing.T, id int64) map[string]any {
 	t.Helper()
 	row, err := f.d.GetAgentAction(id)
@@ -120,17 +167,20 @@ func personalResult(t *testing.T, row *db.AgentAction) map[string]any {
 	return out
 }
 
-func TestAgent08_PersonalTargetsAreAlwaysAskOnTheTargetsSurfaceOnly(t *testing.T) {
+func TestAgent08_PersonalTargetsAreAlwaysAskOnTheChatsAndTargets(t *testing.T) {
 	f := newPersonalFixture(t)
 	for _, name := range []string{"create_personal_targets", "update_personal_target", "delete_personal_target"} {
 		tool, ok := f.reg.Get(name)
 		require.True(t, ok)
 		assert.Equal(t, AccessWrite, tool.Access, name)
 		assert.True(t, tool.AlwaysAsk, name)
-		assert.Equal(t, []string{TargetsSurface}, tool.Surfaces, name)
-		assert.Empty(t, TrustSurfaces(tool), "%s keeps no trust level", name)
+		want := []string{"main", "target", "automation_editor", "inbox_tuning", "targets"}
+		assert.Equal(t, want, tool.Surfaces, name)
+		assert.Equal(t, want[:4], TrustSurfaces(tool), name)
+		for _, s := range want {
+			assert.ErrorIs(t, f.reg.SetTrust(name, s, TrustExecute), ErrAlwaysAsk, "%s on %s", name, s)
+		}
 		assert.ErrorIs(t, f.reg.SetTrust(name, TargetsSurface, TrustAsk), ErrSurfaceNotOffered, name)
-		assert.ErrorIs(t, f.reg.SetTrust(name, TargetsSurface, TrustExecute), ErrAlwaysAsk, name)
 	}
 }
 
@@ -154,44 +204,260 @@ func TestAgent08_PersonalTargetsSetTrustRefusesTheTargetsSurface(t *testing.T) {
 }
 
 func TestPersonalTargets_ProposeWritesNoTargetEvenWithExecuteTrust(t *testing.T) {
+	bindings := []Binding{targetsBinding()}
+	for _, chat := range AllChatSurfaces() {
+		bindings = append(bindings, fullChatBinding(chat))
+	}
+	for _, b := range bindings {
+		t.Run(b.Surface, func(t *testing.T) {
+			f := newPersonalFixture(t)
+			a := f.target(t, "Offer letter", "todo", 0)
+			for _, name := range []string{"create_personal_targets", "update_personal_target", "delete_personal_target"} {
+				require.NoError(t, f.d.SetToolTrust(name, b.Surface, "execute"))
+			}
+			before := f.count(t, "targets")
+
+			ids := []int64{
+				f.proposeAs(t, b, "create_personal_targets", `{"reason":"r","items":[{"text":"Hiring","move_ids":[`+fmt.Sprint(a)+`]}]}`),
+				f.proposeAs(t, b, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"text":"Renamed","status":"done"}`, a)),
+				f.proposeAs(t, b, "delete_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d}`, a)),
+			}
+			for _, id := range ids {
+				row, err := f.d.GetAgentAction(id)
+				require.NoError(t, err)
+				assert.Equal(t, "pending", row.Status)
+				assert.Equal(t, "ask", row.TrustAtCreate)
+				assert.Equal(t, b.Surface, row.Surface)
+				assert.Equal(t, b.ContextType, row.ContextType)
+				assert.Equal(t, b.ContextID, row.ContextID)
+			}
+			assert.Equal(t, before, f.count(t, "targets"))
+			got := f.get(t, a)
+			assert.Equal(t, "Offer letter", got.Text)
+			assert.Equal(t, "todo", got.Status)
+			assert.False(t, got.ParentID.Valid)
+		})
+	}
+}
+
+// Every full chat proposes each of the three changes; only the owner's
+// Approve writes it.
+func TestAgent08_PersonalTargetsFromAChatWaitForApprove(t *testing.T) {
+	type seeded struct{ moved, folder int64 }
+	cases := []struct {
+		tool string
+		args func(seeded) string
+		want func(*testing.T, personalFixture, seeded, *db.AgentAction)
+	}{
+		{"create_personal_targets",
+			func(s seeded) string {
+				return fmt.Sprintf(`{"reason":"r","items":[{"key":"h","text":"Hiring","move_ids":[%d]}]}`, s.moved)
+			},
+			func(t *testing.T, f personalFixture, s seeded, row *db.AgentAction) {
+				created := personalResult(t, row)["created"].(map[string]any)
+				hiring := int64(created["h"].(float64))
+				assert.Equal(t, "Hiring", f.get(t, hiring).Text)
+				assert.Equal(t, hiring, f.parentOf(t, s.moved))
+			}},
+		{"update_personal_target",
+			func(s seeded) string {
+				return fmt.Sprintf(`{"reason":"r","target_id":%d,"text":"Signed offer","parent_id":%d}`, s.moved, s.folder)
+			},
+			func(t *testing.T, f personalFixture, s seeded, _ *db.AgentAction) {
+				assert.Equal(t, "Signed offer", f.get(t, s.moved).Text)
+				assert.Equal(t, s.folder, f.parentOf(t, s.moved))
+			}},
+		{"delete_personal_target",
+			func(s seeded) string { return fmt.Sprintf(`{"reason":"r","target_id":%d}`, s.moved) },
+			func(t *testing.T, f personalFixture, s seeded, _ *db.AgentAction) {
+				_, err := f.d.GetTargetByID(int(s.moved))
+				assert.ErrorIs(t, err, sql.ErrNoRows)
+			}},
+	}
+	for _, chat := range AllChatSurfaces() {
+		for _, tc := range cases {
+			t.Run(chat+"/"+tc.tool, func(t *testing.T) {
+				f := newPersonalFixture(t)
+				s := seeded{moved: f.target(t, "Offer letter", "todo", 0), folder: f.target(t, "Folder", "todo", 0)}
+				before := f.parents(t)
+
+				id := f.proposeAs(t, fullChatBinding(chat), tc.tool, tc.args(s))
+				row, err := f.d.GetAgentAction(id)
+				require.NoError(t, err)
+				assert.Equal(t, "pending", row.Status)
+				assert.Equal(t, "ask", row.TrustAtCreate)
+				assert.Equal(t, chat, row.Surface)
+				assert.Equal(t, before, f.parents(t), "nothing created, moved or deleted before Approve")
+				assert.Equal(t, "Offer letter", f.get(t, s.moved).Text)
+
+				row = f.approveApply(t, id)
+				require.Equal(t, "applied", row.Status, row.Error)
+				tc.want(t, f, s, row)
+			})
+		}
+	}
+}
+
+// The chat or the Mac closed after the proposal: the row waits in the
+// database, and a new process approves and applies it.
+func TestPersonalTargets_ChatProposalAppliesAfterRestart(t *testing.T) {
+	f := newPersonalFixture(t)
+	id := f.proposeAs(t, fullChatBinding("main"), "create_personal_targets", `{"reason":"r","items":[{"text":"Hiring"}]}`)
+
+	restarted := personalFixture{d: f.d, reg: personalRegistry(t, f.d)}
+	row := restarted.approveApply(t, id)
+	require.Equal(t, "applied", row.Status, row.Error)
+	created := personalResult(t, row)["created"].(map[string]any)
+	assert.Equal(t, "Hiring", f.get(t, int64(created["0"].(float64))).Text)
+}
+
+func TestPersonalTargets_ChatProposalLosesToTheOwnersEdit(t *testing.T) {
 	f := newPersonalFixture(t)
 	a := f.target(t, "Offer letter", "todo", 0)
-	for _, name := range []string{"create_personal_targets", "update_personal_target", "delete_personal_target"} {
-		require.NoError(t, f.d.SetToolTrust(name, TargetsSurface, "execute"))
-	}
-	before := f.count(t, "targets")
+	id := f.proposeAs(t, fullChatBinding("main"), "update_personal_target",
+		fmt.Sprintf(`{"reason":"r","target_id":%d,"text":"Signed offer"}`, a))
+	_, err := f.d.Exec(`UPDATE targets SET text = 'The owner''s title' WHERE id = ?`, a)
+	require.NoError(t, err)
 
-	ids := []int64{
-		f.propose(t, "create_personal_targets", `{"reason":"r","items":[{"text":"Hiring","move_ids":[`+fmt.Sprint(a)+`]}]}`),
-		f.propose(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"text":"Renamed","status":"done"}`, a)),
-		f.propose(t, "delete_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d}`, a)),
-	}
-	for _, id := range ids {
-		row, err := f.d.GetAgentAction(id)
-		require.NoError(t, err)
-		assert.Equal(t, "pending", row.Status)
-		assert.Equal(t, "ask", row.TrustAtCreate)
-		assert.Equal(t, TargetsSurface, row.Surface)
-		assert.Equal(t, "mcp_targets", row.ContextType)
-		assert.Equal(t, "conn-1", row.ContextID)
-	}
-	assert.Equal(t, before, f.count(t, "targets"))
-	got := f.get(t, a)
-	assert.Equal(t, "Offer letter", got.Text)
-	assert.Equal(t, "todo", got.Status)
-	assert.False(t, got.ParentID.Valid)
+	row := f.approveApply(t, id)
+	assert.Equal(t, "failed", row.Status)
+	assert.Contains(t, row.Error, "the target changed since the proposal")
+	assert.Equal(t, "The owner's title", f.get(t, a).Text)
+}
+
+// A chat bound to a workbench reads that board only, so it has no personal
+// ids to move; a board id is refused, and a plain create makes a personal
+// target, never a board one.
+func TestPersonalTargets_InAChatBoundToAWorkbench(t *testing.T) {
+	f := newPersonalFixture(t)
+	require.NoError(t, f.reg.Register(NewListTargets()))
+	board := f.boardTarget(t)
+	f.target(t, "Offer letter", "todo", 0)
+	wb := f.get(t, board).WorkbenchID.Int64
+	b := fullChatBinding("main")
+	b.WorkbenchIDFunc = func() (int64, error) { return wb, nil }
+
+	list, err := f.reg.CallRead(context.Background(), "list_targets", json.RawMessage(`{}`), b)
+	require.NoError(t, err)
+	targets, ok := list.([]db.Target)
+	require.True(t, ok, "%T", list)
+	require.Len(t, targets, 1, "the board card only, never the personal target")
+	assert.Equal(t, board, int64(targets[0].ID))
+
+	f.refusedAs(t, b, "create_personal_targets",
+		fmt.Sprintf(`{"reason":"r","items":[{"text":"X","move_ids":[%d]}]}`, board), "is on a workbench board")
+
+	row := f.approveApply(t, f.proposeAs(t, b, "create_personal_targets", `{"reason":"r","items":[{"text":"Hiring"}]}`))
+	require.Equal(t, "applied", row.Status, row.Error)
+	created := personalResult(t, row)["created"].(map[string]any)
+	assert.False(t, f.get(t, int64(created["0"].(float64))).WorkbenchID.Valid, "a personal target")
 }
 
 func TestPersonalTargets_RefuseWorkbenchTargets(t *testing.T) {
-	f := newPersonalFixture(t)
-	board := f.boardTarget(t)
-	mine := f.target(t, "Mine", "todo", 0)
-	const want = "is on a workbench board"
-	f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"X","parent_id":%d}]}`, board), want)
-	f.refused(t, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"X","move_ids":[%d]}]}`, board), want)
-	f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"text":"Y"}`, board), want)
-	f.refused(t, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"parent_id":%d}`, mine, board), want)
-	f.refused(t, "delete_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d}`, board), want)
+	for _, b := range []Binding{targetsBinding(), fullChatBinding("main")} {
+		t.Run(b.Surface, func(t *testing.T) {
+			f := newPersonalFixture(t)
+			board := f.boardTarget(t)
+			mine := f.target(t, "Mine", "todo", 0)
+			const want = "is on a workbench board"
+			f.refusedAs(t, b, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"X","parent_id":%d}]}`, board), want)
+			f.refusedAs(t, b, "create_personal_targets", fmt.Sprintf(`{"reason":"r","items":[{"text":"X","move_ids":[%d]}]}`, board), want)
+			f.refusedAs(t, b, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"text":"Y"}`, board), want)
+			f.refusedAs(t, b, "update_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"parent_id":%d}`, mine, board), want)
+			f.refusedAs(t, b, "delete_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d}`, board), want)
+		})
+	}
+}
+
+// A create compares the parents of its move_ids with the ones stored at the
+// proposal (was_parents): a target moved while the card waited fails the
+// whole create, and the owner's move stays.
+func TestPersonalTargets_CreateLosesToTheOwnersMove(t *testing.T) {
+	// proposeMove proposes a new folder taking ids in.
+	proposeMove := func(t *testing.T, f personalFixture, folder string, ids ...int64) int64 {
+		t.Helper()
+		moves, err := json.Marshal(ids)
+		require.NoError(t, err)
+		return f.proposeAs(t, fullChatBinding("main"), "create_personal_targets",
+			fmt.Sprintf(`{"reason":"r","items":[{"key":"f","text":%q,"move_ids":%s}]}`, folder, moves))
+	}
+	// failsWhole applies proposal id and asserts it wrote nothing, naming moved.
+	failsWhole := func(t *testing.T, f personalFixture, id, moved int64) {
+		t.Helper()
+		before := f.parents(t)
+		row := f.approveApply(t, id)
+		assert.Equal(t, "failed", row.Status)
+		assert.Contains(t, row.Error, "the target changed since the proposal")
+		assert.Contains(t, row.Error, fmt.Sprintf("(target %d)", moved))
+		assert.Contains(t, row.Error, "ask for a new proposal")
+		assert.Equal(t, before, f.parents(t), "no target created, no parent changed")
+	}
+
+	t.Run("moved", func(t *testing.T) {
+		f := newPersonalFixture(t)
+		still := f.target(t, "Interview loop", "todo", 0)
+		a := f.target(t, "Offer letter", "todo", 0)
+		owners := f.target(t, "Owner's folder", "todo", 0)
+		id := proposeMove(t, f, "Hiring", still, a)
+		f.ownerMoves(t, a, owners)
+		failsWhole(t, f, id, a)
+		assert.Equal(t, owners, f.parentOf(t, a), "the owner's move stays")
+	})
+	t.Run("moved_back", func(t *testing.T) {
+		f := newPersonalFixture(t)
+		old := f.target(t, "Old folder", "todo", 0)
+		a := f.target(t, "Offer letter", "todo", old)
+		id := proposeMove(t, f, "Hiring", a)
+		f.ownerMoves(t, a, 0)
+		f.ownerMoves(t, a, old)
+		row := f.approveApply(t, id)
+		require.Equal(t, "applied", row.Status, row.Error)
+		created := personalResult(t, row)["created"].(map[string]any)
+		assert.Equal(t, int64(created["f"].(float64)), f.parentOf(t, a))
+	})
+	t.Run("second_proposal", func(t *testing.T) {
+		f := newPersonalFixture(t)
+		a := f.target(t, "Offer letter", "todo", 0)
+		first, second := proposeMove(t, f, "Hiring", a), proposeMove(t, f, "Paperwork", a)
+		row := f.approveApply(t, first)
+		require.Equal(t, "applied", row.Status, row.Error)
+		failsWhole(t, f, second, a)
+	})
+	t.Run("old_parent_deleted", func(t *testing.T) {
+		f := newPersonalFixture(t)
+		old := f.target(t, "Old folder", "todo", 0)
+		a := f.target(t, "Offer letter", "todo", old)
+		id := proposeMove(t, f, "Hiring", a)
+		del := f.approveApply(t, f.proposeAs(t, fullChatBinding("main"), "delete_personal_target",
+			fmt.Sprintf(`{"reason":"r","target_id":%d}`, old)))
+		require.Equal(t, "applied", del.Status, del.Error)
+		failsWhole(t, f, id, a)
+		assert.Zero(t, f.parentOf(t, a), "at the top level")
+	})
+	t.Run("parent_and_child_in_one_call", func(t *testing.T) {
+		f := newPersonalFixture(t)
+		p := f.target(t, "Hiring", "todo", 0)
+		c := f.target(t, "Offer letter", "todo", p)
+		row := f.approveApply(t, f.proposeAs(t, fullChatBinding("main"), "create_personal_targets", fmt.Sprintf(
+			`{"reason":"r","items":[{"key":"a","text":"Team","move_ids":[%d]},{"key":"b","text":"Paperwork","move_ids":[%d]}]}`, p, c)))
+		require.Equal(t, "applied", row.Status, row.Error)
+		created := personalResult(t, row)["created"].(map[string]any)
+		assert.Equal(t, int64(created["a"].(float64)), f.parentOf(t, p))
+		assert.Equal(t, int64(created["b"].(float64)), f.parentOf(t, c))
+	})
+	t.Run("row_without_was_parents", func(t *testing.T) {
+		f := newPersonalFixture(t)
+		a := f.target(t, "Offer letter", "todo", 0)
+		owners := f.target(t, "Owner's folder", "todo", 0)
+		id := proposeMove(t, f, "Hiring", a)
+		_, err := f.d.Exec(`UPDATE agent_actions SET args_json = json_remove(args_json, '$.was_parents') WHERE id = ?`, id)
+		require.NoError(t, err)
+		f.ownerMoves(t, a, owners)
+		row := f.approveApply(t, id)
+		require.Equal(t, "applied", row.Status, row.Error)
+		created := personalResult(t, row)["created"].(map[string]any)
+		assert.Equal(t, int64(created["f"].(float64)), f.parentOf(t, a))
+	})
 }
 
 func TestPersonalTargets_CreateLimits(t *testing.T) {
@@ -422,6 +688,12 @@ func TestPersonalTargets_StoredDisplayKeysAreWatchtowers(t *testing.T) {
 	args = f.storedArgs(t, crt)
 	assert.Equal(t, map[string]any{fmt.Sprint(a): "Q1 stuff"}, args["titles"])
 	assert.Equal(t, "Claude Code", args["client"])
+
+	// was_parents is a guard: a forged one never reaches Execute.
+	nested := f.target(t, "Offer letter", "todo", a)
+	crt = f.propose(t, "create_personal_targets", fmt.Sprintf(
+		`{"reason":"r","items":[{"text":"F","move_ids":[%d,%d]}],"was_parents":{"1":999}}`, p, nested))
+	assert.Equal(t, map[string]any{fmt.Sprint(p): float64(0), fmt.Sprint(nested): float64(a)}, f.storedArgs(t, crt)["was_parents"])
 
 	del := f.propose(t, "delete_personal_target", fmt.Sprintf(`{"reason":"r","target_id":%d,"children":[999],%s}`, p, forged))
 	args = f.storedArgs(t, del)

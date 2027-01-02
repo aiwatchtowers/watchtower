@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	"watchtower/internal/db"
 )
@@ -19,6 +20,34 @@ type listTargetsArgs struct {
 	// IncludeArchived has no effect outside a workbench session, which never
 	// sees workbench targets (PROJ-01).
 	IncludeArchived bool `json:"include_archived,omitempty" jsonschema:"workbench sessions: also list archived targets (closed long enough ago, or archived with Archive Now); without status, every target"`
+	Brief           bool `json:"brief,omitempty" jsonschema:"only id, text (cut), parent_id, status, priority, due_date: for long lists"`
+}
+
+// briefTargetTextRunes caps a brief row's text, the "…" of a cut one included.
+const briefTargetTextRunes = 60
+
+// briefTarget is one row of list_targets' brief form: 200 of them fit one
+// tool answer, which 200 whole targets do not.
+type briefTarget struct {
+	ID       int    `json:"id"`
+	Text     string `json:"text"`
+	ParentID int64  `json:"parent_id,omitempty"`
+	Status   string `json:"status"`
+	Priority string `json:"priority"`
+	DueDate  string `json:"due_date,omitempty"`
+}
+
+func briefTargets(targets []db.Target) []briefTarget {
+	out := make([]briefTarget, 0, len(targets))
+	for _, t := range targets {
+		text := t.Text
+		if utf8.RuneCountInString(text) > briefTargetTextRunes {
+			text = clipRunes(text, briefTargetTextRunes-1) + "…"
+		}
+		out = append(out, briefTarget{ID: t.ID, Text: text, ParentID: t.ParentID.Int64,
+			Status: t.Status, Priority: t.Priority, DueDate: t.DueDate})
+	}
+	return out
 }
 
 type getTargetArgs struct {
@@ -67,6 +96,9 @@ func NewListTargets() *Tool {
 			})
 			if err != nil {
 				return nil, fmt.Errorf("listing targets: %w", err)
+			}
+			if a.Brief {
+				return briefTargets(targets), nil
 			}
 			if targets == nil {
 				targets = []db.Target{}

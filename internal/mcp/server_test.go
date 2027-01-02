@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -52,6 +53,45 @@ func textContent(t *testing.T, res *mcpsdk.CallToolResult) string {
 		t.Fatalf("first content is not text: %T", res.Content[0])
 	}
 	return tc.Text
+}
+
+// Claude Code cuts a tool answer of about 25,000 tokens, so the longest brief
+// list one call gives must stay well below it, measured as the indented text
+// this server sends.
+func TestListTargetsBriefAnswerStaysSmall(t *testing.T) {
+	database := seedDB(t)
+	// The parent is closed, so the open list is its 200 sub-targets.
+	if _, err := database.Exec(`INSERT INTO targets (id, text, status, period_start, period_end)
+		VALUES (10000, 'Folder', 'done', '2027-01-02', '2027-01-02')`); err != nil {
+		t.Fatalf("seeding the parent: %v", err)
+	}
+	if _, err := database.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+		INSERT INTO targets (id, parent_id, text, intent, notes, status, priority, due_date, period_start, period_end)
+		SELECT 10000 + i, 10000, ?, ?, ?, 'in_progress', 'medium', '2027-01-02T10:00', '2027-01-02', '2027-01-02' FROM n`,
+		strings.Repeat("ж", 300), strings.Repeat("я", 1000), `[{"text":"`+strings.Repeat("ы", 1000)+`"}]`); err != nil {
+		t.Fatalf("seeding targets: %v", err)
+	}
+	cs := newTestSession(t, database)
+
+	res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: "list_targets",
+		Arguments: map[string]any{"brief": true, "limit": 200}})
+	if err != nil {
+		t.Fatalf("call list_targets: %v", err)
+	}
+	text := textContent(t, res)
+	if res.IsError {
+		t.Fatalf("list_targets failed: %s", text)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(text), &rows); err != nil {
+		t.Fatalf("decoding the list: %v", err)
+	}
+	if len(rows) != 200 {
+		t.Errorf("rows = %d, want 200", len(rows))
+	}
+	if len(text) >= 60_000 {
+		t.Errorf("the brief list is %d bytes, want under 60,000", len(text))
+	}
 }
 
 func TestToolsList(t *testing.T) {

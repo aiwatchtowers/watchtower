@@ -16,21 +16,23 @@ import (
 	"watchtower/internal/db"
 )
 
-// The personal target tools (spec 2026-12-20-personal-target-hierarchy):
+// The personal target tools (specs 2026-12-20-personal-target-hierarchy and
+// 2027-01-02-chat-personal-targets):
 // create_personal_targets, update_personal_target and delete_personal_target
 // change the owner's personal targets (project_id NULL) — never a workbench
-// target (PROJ-01). They live on the targets surface only (TargetsSurface,
-// mounted by `watchtower mcp --targets`), are AlwaysAsk, and every proposal
-// waits for the owner's Approve.
+// target (PROJ-01). They live on every full chat and on the targets surface
+// (TargetsSurface, mounted by `watchtower mcp --targets`), are AlwaysAsk, and
+// every proposal waits for the owner's Approve.
 //
 // NormalizeBound rewrites the stored args: "titles" names every existing
-// target the call refers to, "was" (update) holds the current value of every
+// target the call refers to, "was_parents" (create) the current parent of
+// every target the call moves, "was" (update) the current value of every
 // field the update names, "children" (delete) the target's direct
 // sub-targets, and "client" the MCP client's name — all overwriting whatever
 // the agent sent. The Inbox card (inboxfeed.ApprovalTextOf and its Swift
 // twin) reads only these stored args. "titles" and "client" are display
-// only; "was" and "children" are guards too: Execute fails the row when the
-// live target no longer matches them.
+// only; "was_parents" is a guard only, "was" and "children" are guards too:
+// Execute fails the row when the live target no longer matches them.
 
 const (
 	// maxPersonalTargetItems caps create_personal_targets' items, and
@@ -90,18 +92,22 @@ type createPersonalTargetsArgs struct {
 	Titles     any                  `json:"titles,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
 	Client     any                  `json:"client,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
 	ProposalID any                  `json:"proposal_id,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
+	WasParents any                  `json:"was_parents,omitempty" jsonschema:"set by Watchtower; any value sent is replaced"`
 }
 
 // storedCreatePersonalTargets is the args NormalizeBound stores. ProposalID
 // is a random UUID made at propose: the proposal's identity on every host
 // (the args ship as they are, the row id does not), keying its items'
-// source (db.PersonalItemSourceID). Not a card line.
+// source (db.PersonalItemSourceID). WasParents maps every target the call
+// moves to its parent at propose (0 = top level), the guard checkMoveParents
+// reads. Neither is a card line.
 type storedCreatePersonalTargets struct {
 	Reason     string               `json:"reason"`
 	Items      []personalTargetItem `json:"items"`
 	Titles     map[string]string    `json:"titles,omitempty"`
 	Client     string               `json:"client,omitempty"`
 	ProposalID string               `json:"proposal_id,omitempty"`
+	WasParents map[string]int64     `json:"was_parents,omitempty"`
 }
 
 // NewCreatePersonalTargets builds create_personal_targets: up to 30 new
@@ -119,7 +125,7 @@ func NewCreatePersonalTargets() *Tool {
 		InputSchema: mustSchema[createPersonalTargetsArgs]("create_personal_targets"),
 		Access:      AccessWrite,
 		AlwaysAsk:   true,
-		Surfaces:    []string{TargetsSurface},
+		Surfaces:    append(AllChatSurfaces(), TargetsSurface),
 		Validate: func(_ context.Context, d *db.DB, raw json.RawMessage) error {
 			var a createPersonalTargetsArgs
 			if err := decodeStrict(raw, &a); err != nil {
@@ -135,15 +141,17 @@ func NewCreatePersonalTargets() *Tool {
 			if err := json.Unmarshal(raw, &a); err != nil {
 				return nil, fmt.Errorf("decoding create_personal_targets args: %w", err)
 			}
-			titles := personalTitles{}
-			for _, it := range a.Items {
+			titles, wasParents := personalTitles{}, map[string]int64{}
+			for i, it := range a.Items {
 				if err := titles.add(d, it.ParentID); err != nil {
 					return nil, err
 				}
 				for _, id := range it.MoveIDs {
-					if err := titles.add(d, id); err != nil {
+					t, err := personalTarget(d, fmt.Sprintf("items[%d].move_ids", i), id)
+					if err != nil {
 						return nil, err
 					}
+					titles[idKey(id)], wasParents[idKey(id)] = t.Text, t.ParentID.Int64
 				}
 			}
 			proposal, err := newUUIDv4()
@@ -151,7 +159,7 @@ func NewCreatePersonalTargets() *Tool {
 				return nil, fmt.Errorf("making the proposal id: %w", err)
 			}
 			return json.Marshal(storedCreatePersonalTargets{Reason: a.Reason, Items: a.Items,
-				Titles: titles.orNil(), Client: clientName(b), ProposalID: proposal})
+				Titles: titles.orNil(), Client: clientName(b), ProposalID: proposal, WasParents: wasParents})
 		},
 		Execute: executeCreatePersonalTargets,
 	}
@@ -334,10 +342,11 @@ func (o *treeOverlay) under(node, id int64) (bool, error) {
 	return false, nil
 }
 
-// executeCreatePersonalTargets inserts every item in order (a parent_key
-// resolved to the earlier item's new id), then moves every item's move_ids
-// under it, in one transaction: a failure anywhere leaves no created and no
-// moved row. Each item carries its proposal's source
+// executeCreatePersonalTargets checks that no target to move has changed its
+// parent since the proposal (checkMoveParents), inserts every item in order
+// (a parent_key resolved to the earlier item's new id), then moves every
+// item's move_ids under it, in one transaction: a failure anywhere leaves no
+// created and no moved row. Each item carries its proposal's source
 // (db.PersonalItemSourceID, the stored proposal_id), and a reclaim of an apply that committed
 // before its process died (AGENT-05, `actions apply --force`) finds them
 // and answers the first apply's ids — creating nothing and moving nothing
@@ -359,6 +368,9 @@ func executeCreatePersonalTargets(_ context.Context, d *db.DB, call Call) (any, 
 			}
 			return nil
 		}
+		if err := checkMoveParents(d, tx, a); err != nil {
+			return err
+		}
 		ids, err := insertPersonalItems(d, tx, a.Items, a.ProposalID)
 		if err != nil {
 			return err
@@ -378,6 +390,33 @@ func executeCreatePersonalTargets(_ context.Context, d *db.DB, call Call) (any, 
 		return nil, err
 	}
 	return map[string]any{"created": created}, nil
+}
+
+// checkMoveParents refuses the create when a target it moves no longer has the
+// parent stored at the proposal: the owner's move, or another applied card's,
+// stays. Read before the first write, so a move of this call is no change. A
+// row stored before was_parents existed has none and is not checked; a target
+// that is gone is left to MovePersonalTargetTx's refusal.
+func checkMoveParents(d *db.DB, tx *sql.Tx, a storedCreatePersonalTargets) error {
+	if a.WasParents == nil {
+		return nil
+	}
+	for i, it := range a.Items {
+		for _, id := range it.MoveIDs {
+			t, err := d.GetTargetByIDTx(tx, id)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if t.ParentID.Int64 != a.WasParents[idKey(id)] {
+				return &ValidationError{Msg: fmt.Sprintf("items[%d].move_ids: %s (target %d); ask for a new proposal",
+					i, errTargetChangedMsg, id)}
+			}
+		}
+	}
+	return nil
 }
 
 // isIndexHandle reports whether key reads as an item index ("0", "12"):
@@ -545,7 +584,7 @@ func NewUpdatePersonalTarget() *Tool {
 		InputSchema: mustSchema[updatePersonalTargetArgs]("update_personal_target"),
 		Access:      AccessWrite,
 		AlwaysAsk:   true,
-		Surfaces:    []string{TargetsSurface},
+		Surfaces:    append(AllChatSurfaces(), TargetsSurface),
 		Validate: func(_ context.Context, d *db.DB, raw json.RawMessage) error {
 			var a updatePersonalTargetArgs
 			if err := decodeStrict(raw, &a); err != nil {
@@ -804,7 +843,7 @@ func NewDeletePersonalTarget() *Tool {
 		InputSchema: mustSchema[deletePersonalTargetArgs]("delete_personal_target"),
 		Access:      AccessWrite,
 		AlwaysAsk:   true,
-		Surfaces:    []string{TargetsSurface},
+		Surfaces:    append(AllChatSurfaces(), TargetsSurface),
 		Validate: func(_ context.Context, d *db.DB, raw json.RawMessage) error {
 			var a deletePersonalTargetArgs
 			if err := decodeStrict(raw, &a); err != nil {

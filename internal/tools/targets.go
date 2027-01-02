@@ -105,10 +105,9 @@ func ownerLocalDueToUTC(due string) (string, error) {
 
 // NewCreateTarget builds the create_target write tool: a new top-level task
 // (a reminder is a task with a due date) in the `watchtower remind` shape.
-// Never on the target chat — its mandate forbids creating work outside the
-// target's vertical line (TGT-BRIEF-01). On the inbox surface (an Inbox
-// card's target button, never trusted) it may take a parent_id and creates
-// the task under that personal task.
+// It makes a top-level task only (a chat nests with create_personal_targets),
+// except on the inbox surface (an Inbox card's target button, never trusted):
+// there it may take a parent_id and creates the task under that personal task.
 func NewCreateTarget() *Tool {
 	schema, err := jsonschema.For[createTargetArgs](nil)
 	if err != nil {
