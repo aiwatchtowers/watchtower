@@ -49,7 +49,7 @@ Task 1 is first, because Task 2's prompt line names the `brief` argument it adds
 - Modify: `internal/inboxfeed/approvaltext_targets.go:8` (comment "`mcp --targets` only")
 - Modify: `cmd/actions_registry_test.go` (`pinTargetsSurface`), `cmd/testdata/tool_schemas.golden.json` (by `-update`)
 - Modify: `internal/tools/targets_read.go` (`list_targets` `brief`)
-- Test: `internal/tools/personal_targets_test.go`, `internal/tools/targets_read_test.go`
+- Test: `internal/tools/personal_targets_test.go`, `internal/tools/targets_read_test.go`, `internal/mcp/server_test.go`
 
 **Interfaces:**
 - Consumes: `AllChatSurfaces() []string`, `TrustSurfaces(*Tool) []string`, `idKey(int64) string`, `d.GetTargetByID(int)`, `d.GetTargetByIDTx(tx, int64)`, `errTargetChangedMsg`.
@@ -95,13 +95,14 @@ Keep its `AccessWrite` and `AlwaysAsk` assertions. In `pinTargetsSurface` make t
 
 - [ ] **Step 5: Extend `TestPersonalTargets_StoredDisplayKeysAreWatchtowers`:** a forged `"was_parents":{"1":999}` is replaced by the real parents.
 
-- [ ] **Step 5a: Write the brief list tests** in `targets_read_test.go`:
-  - `TestListTargets_BriefStaysSmall` (F6c): 200 targets, each with a parent, a due date, a 300-character Cyrillic text, a long intent and notes. `{"brief":true,"limit":200}` returns 200 rows whose `json.Marshal` is under 60,000 bytes; a text has 100 characters with "…" last; a row's keys are exactly `id`, `text`, `parent_id`, `status`, `priority`, `due_date`.
-  - `TestListTargets_BriefKeepsFiltersAndScope`: with personal and workbench targets, `brief` returns the same ids in the same order as the full list, for a personal binding, a workbench binding and a `priority` filter; with no match it returns `[]`.
+- [ ] **Step 5a: Write the brief list tests.**
+  - `TestListTargetsBriefAnswerStaysSmall` (F6c) in `internal/mcp/server_test.go`, through `newTestSession` and `textContent`, so it measures the indented text the agent gets. Seed 200 personal targets with five-digit ids, each with a parent, status `in_progress`, priority `medium`, due date `2027-01-02T10:00`, a 300-character Cyrillic text, a long intent and notes. Calling `list_targets` with `{"brief":true,"limit":200}` returns 200 rows and `len(text) < 60_000` (about 55,400 expected).
+  - `TestListTargets_BriefRow` in `internal/tools/targets_read_test.go`: a text of 61 characters comes back as 60 with "…" last, one of 60 comes back whole; the keys are exactly `id`, `text`, `parent_id`, `status`, `priority`, `due_date`, and without a parent and a date those two are absent.
+  - `TestListTargets_BriefKeepsFiltersAndScope`, same file: with personal and workbench targets, `brief` returns the same ids in the same order as the full list, for a personal binding, a workbench binding and a `priority` filter; with no match it returns `[]`.
 
 - [ ] **Step 6: Run and see them fail.**
 
-Run: `go test ./internal/tools -run 'PersonalTarget|ListTargets_Brief' 2>&1 | tail -40`
+Run: `go test ./internal/tools ./internal/mcp -run 'PersonalTarget|ListTargets_?Brief' 2>&1 | tail -40`
 Expected: FAIL — the surfaces differ, chat proposals are refused, and `moved` ends `applied`.
 
 - [ ] **Step 7: Implement.**
@@ -111,7 +112,7 @@ Expected: FAIL — the surfaces differ, chat proposals are refused, and `moved` 
   - `func checkMoveParents(d *db.DB, tx *sql.Tx, a storedCreatePersonalTargets) error`, called in `executeCreatePersonalTargets` after the `len(done) > 0` return and before `insertPersonalItems`. A nil map returns nil (a row from before this change). A target that no longer exists is skipped, so `MovePersonalTargetTx` gives its present error. A parent that differs returns a `*ValidationError` with the text `items[<i>].move_ids: the target changed since the proposal (target <id>); ask for a new proposal`. The last words matter: the stored parents never change, so **Retry** on that card fails again until the target is back under its old parent.
   - Comments: the file header names the chats as well as `mcp --targets`, and says `was_parents` is a guard; correct the two other comments listed under Files.
 
-- [ ] **Step 7a: Implement `brief`.** Add `Brief bool` (`json:"brief,omitempty"`, schema text "only id, text (cut), parent_id, status, priority, due_date: for long lists") to `listTargetsArgs`. After the query, map the rows to a new `briefTarget` struct. The query does not change, and without `brief` the tool returns what it returns today.
+- [ ] **Step 7a: Implement `brief`.** Add `Brief bool` (`json:"brief,omitempty"`, schema text "only id, text (cut), parent_id, status, priority, due_date: for long lists") to `listTargetsArgs`. After the query, map the rows to a new `briefTarget` struct, its text cut to 60 characters by `clipRunes` if that function gives the result the test wants. The query does not change, and without `brief` the tool returns what it returns today.
 
 - [ ] **Step 8: Run the touched packages.**
 

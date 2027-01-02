@@ -80,7 +80,7 @@ The cards, their text and their titles exist on both sides (`ActionSummaryLines`
 
 ### A brief list
 
-`list_targets` takes `brief: true`. Each row then has only `id`, `text` (cut to 100 characters, the last one "…"), `parent_id`, `status`, `priority` and `due_date`; an empty parent or date is left out. Filters, order, limits and workbench scoping are the same code. Without `brief` the answer does not change. 200 brief rows stay under 60,000 bytes even when every title is cut Cyrillic text; a test pins this. The agent opens one target with `get_target` when it needs the rest. It is a read: it writes nothing, and a failure in it leaves nothing behind.
+`list_targets` takes `brief: true`. Each row then has only `id`, `text` (cut to 60 characters, the last one "…"), `parent_id`, `status`, `priority` and `due_date`; an empty parent or date is left out. Filters, order, limits and workbench scoping are the same code. Without `brief` the answer does not change. The size that counts is the text the MCP server sends, which is indented JSON. With cut Cyrillic titles, five-digit ids, status `in_progress` and a due date with a time, 200 rows are about 55,400 bytes there; a test on the MCP answer pins a limit of 60,000. The agent opens one target with `get_target` when it needs the rest. It is a read: it writes nothing, and a failure in it leaves nothing behind.
 
 ## Writers of the same rows, and who wins
 
@@ -99,7 +99,7 @@ Personal targets (`targets` with no workbench) are written by: the owner in the 
 | F6 | The agent names a workbench target | Refused at the proposal, no row | new chat case in `TestPersonalTargets_RefuseWorkbenchTargets` |
 | F6a | A chat bound to a workbench tries to reorganise | `list_targets` gives the board only; a board id is refused; a plain create is accepted | new `TestPersonalTargets_InAChatBoundToAWorkbench` |
 | F6b | A target's chat proposes one change both as a block and as a card, and both are approved | The later block wins; a sub-target is doubled. Not prevented, only told not to | the added sentence is asserted in `TestActionsContract_ListsEveryWriteToolOfTheSurface` (target only) |
-| F6c | The owner has 200 targets with long notes | The brief list stays under 60,000 bytes, so the harness does not cut it | new `TestListTargets_BriefStaysSmall` |
+| F6c | The owner has 200 targets with long notes | The brief list, as the MCP server sends it, stays under 60,000 bytes, so the harness does not cut it | new `TestListTargetsBriefAnswerStaysSmall` in `internal/mcp` |
 | F7 | A stray `execute` trust row exists for a chat | Still pending, nothing written | `TestPersonalTargets_ProposeWritesNoTargetEvenWithExecuteTrust`, extended to every chat surface |
 | F8 | One turn proposes moving the sub-targets out of a parent and deleting that parent | Whichever is approved second fails on its stored value; the agent proposes it again | existing `children` guard; the prompt line gives the order |
 
