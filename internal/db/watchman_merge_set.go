@@ -28,11 +28,11 @@ type MergeSetOf struct {
 // id, finished, closed, deleted and deleting ones too: its session and the one
 // that runs the merge; every session on a target that carries it or under one,
 // whatever goal it has; the sessions started to fix or merge the branch; the
-// helpers whose approved work waits for one of these; and of each of them its
-// sub-sessions, the sessions above it that worked on the branch too
-// (branchWorkers) with theirs, and the session Watchman restarted as it or that
-// it was restarted from. A deleted one is known by its saved row, and no more by
-// its branches: one above counts then.
+// covered ones that worked on it (branchWorkers), related or not; the helpers
+// whose approved work waits for one of these; and of each of them its
+// sub-sessions, the whole chain of its restarts (restartChains), and the
+// sessions above it that worked on the branch too, with theirs (mergeSetAbove).
+// A deleted one is known by its saved row.
 func WatchmanMergeSet(ctx context.Context, db *DB, of MergeSetOf) ([]int64, error) {
 	ids, err := db.watchmanMergeSet(ctx, of)
 	if err != nil {
@@ -51,24 +51,20 @@ func (db *DB) watchmanMergeSet(ctx context.Context, of MergeSetOf) ([]int64, err
 	for id, p := range places {
 		links[p.parent] = append(links[p.parent], id)
 	}
-	replaced, err := ownerPairs(ctx, db, `SELECT session_id, replaces_session_id FROM watchman_starts WHERE session_id <> 0 AND replaces_session_id <> 0
-		UNION SELECT replaced_by_session_id, ref_id FROM watchman_arming WHERE scope = 'session' AND replaced_by_session_id <> 0`)
+	chains, err := db.restartChains(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range replaced {
-		links[p[0]], links[p[1]] = append(links[p[0]], p[1]), append(links[p[1]], p[0])
+	for id, chain := range chains {
+		links[id] = append(links[id], chain...)
 	}
 	workers, err := db.branchWorkers(ctx, of)
 	if err != nil {
 		return nil, err
 	}
-	for id := range places {
-		for seen, above := map[int64]bool{id: true}, places[id].parent; workers != nil && above != 0 && !seen[above]; above = places[above].parent {
-			seen[above] = true
-			if workers[above] || !places[above].live {
-				links[id] = append(links[id], above)
-			}
+	if workers != nil { // else the branch tells nothing
+		for id := range places {
+			links[id] = append(links[id], mergeSetAbove(id, places, chains, workers)...)
 		}
 	}
 	waiting, err := db.WaitingHelperMerges(ctx)
@@ -82,6 +78,17 @@ func (db *DB) watchmanMergeSet(ctx context.Context, of MergeSetOf) ([]int64, err
 	}
 
 	todo := []int64{of.SessionID, of.RunnerID}
+	if len(workers) > 0 {
+		covered, err := ownerPairs(ctx, db, ownerSinceCTE("")+` SELECT DISTINCT id, 0 FROM covered`)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range covered {
+			if workers[c[0]] {
+				todo = append(todo, c[0])
+			}
+		}
+	}
 	if of.Branch != "" {
 		fixes, err := ownerPairs(ctx, db, `SELECT s.session_id, 0 FROM watchman_starts s JOIN watchman_items i ON i.id = s.item_id
 			WHERE s.cause = '`+WatchmanStartFix+`' AND s.session_id <> 0 AND i.kind = 'merge' AND i.workbench_id = ? AND TRIM(i.question) = ?`,
@@ -119,6 +126,93 @@ func (db *DB) watchmanMergeSet(ctx context.Context, of MergeSetOf) ([]int64, err
 		return !known
 	})
 	return slices.Sorted(maps.Keys(in)), nil
+}
+
+// restartChains is, for each session that was restarted or is a restart, all the
+// sessions of its chain, itself too. What is known of one of them holds for all: a
+// restart takes the rows of the worktree along (handOverWorktreeTx), while the
+// sub-sessions keep the stopped session as their parent.
+func (db *DB) restartChains(ctx context.Context) (map[int64][]int64, error) {
+	replaced, err := ownerPairs(ctx, db, `SELECT session_id, replaces_session_id FROM watchman_starts WHERE session_id <> 0 AND replaces_session_id <> 0
+		UNION SELECT replaced_by_session_id, ref_id FROM watchman_arming WHERE scope = 'session' AND replaced_by_session_id <> 0`)
+	if err != nil {
+		return nil, err
+	}
+	chains := map[int64][]int64{}
+	for _, p := range replaced {
+		a, b := chainOf(chains, p[0]), chainOf(chains, p[1])
+		if slices.Contains(a, p[1]) {
+			continue
+		}
+		whole := slices.Concat(a, b)
+		for _, id := range whole {
+			chains[id] = whole
+		}
+	}
+	return chains, nil
+}
+
+// chainOf is the chain of restarts of session id: itself alone when it has none.
+func chainOf(chains map[int64][]int64, id int64) []int64 {
+	if chain := chains[id]; chain != nil {
+		return chain
+	}
+	return []int64{id}
+}
+
+// mergeSetAbove lists the sessions above id, at any height, whose work on the
+// branch of workers id's lands with. A chain of restarts is one session. It
+// counts when any of it worked on the branch; when the row of any of it is gone,
+// and the row's branches with it; and when a later session that worked on the
+// branch stands where it stood, on the same target under the same parent: the
+// chat's restart_session takes the rows along too and stores no link.
+func mergeSetAbove(id int64, places map[int64]mergeSetPlace, chains map[int64][]int64, workers map[int64]bool) (out []int64) {
+	above := func(of int64) (parents []int64) {
+		for _, one := range chainOf(chains, of) {
+			if p := places[one].parent; p != 0 {
+				parents = append(parents, p)
+			}
+		}
+		return parents
+	}
+	sameParent := func(a, b int64) bool {
+		x, y := above(a), above(b)
+		return len(x) == 0 && len(y) == 0 || slices.ContainsFunc(x, func(p int64) bool {
+			return slices.ContainsFunc(y, func(q int64) bool { return slices.Contains(chainOf(chains, p), q) })
+		})
+	}
+	counts := func(one int64) bool {
+		p := places[one]
+		if workers[one] || !p.live {
+			return true
+		}
+		for w := range workers {
+			if later := places[w]; w > one && p.target != 0 && later.target == p.target && sameParent(w, one) {
+				return true
+			}
+		}
+		return false
+	}
+	seen := map[int64]bool{}
+	for _, one := range chainOf(chains, id) {
+		seen[one] = true
+	}
+	for todo := above(id); len(todo) > 0; {
+		next := todo[0]
+		todo = todo[1:]
+		if seen[next] {
+			continue
+		}
+		chain := chainOf(chains, next)
+		for _, one := range chain {
+			seen[one] = true
+		}
+		if slices.ContainsFunc(chain, counts) {
+			out = append(out, chain...)
+		}
+		todo = append(todo, above(next)...)
+	}
+	return out
 }
 
 // branchWorkers are the sessions known to have worked on the branch: seen on it,

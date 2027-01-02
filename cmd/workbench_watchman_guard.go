@@ -53,6 +53,10 @@ const (
 // refuses nothing. A var for tests.
 var watchmanGuardMergeLimit = 3500 * time.Millisecond
 
+// watchmanGuardCardLimit is the time from the hook's start by which what follows a
+// merge's refusal, the owner's card above all, is given up. A var for tests.
+var watchmanGuardCardLimit = 4500 * time.Millisecond
+
 // What the agent reads instead of a call of class review (spec
 // 2026-12-25-watchman-fewer-handoffs "What the agent reads", "When something
 // fails"; the rewrite texts are watchman.RewriteText).
@@ -426,8 +430,10 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 
 // answerMerge is answer within watchmanGuardMergeLimit: past it the call is
 // refused for the moment, whatever step of it hangs. The process then ends with
-// that step. It is for every call that main_ref stops, as only the steps tell a
-// merge from a push.
+// that step. A call refused by then gets until watchmanGuardCardLimit to write
+// what goes with the refusal: an agent told that the merge waits for the owner
+// must not be the only one who knows. It is for every call that main_ref stops, as
+// only the steps tell a merge from a push.
 func (s guardStop) answerMerge() {
 	type end struct{ panicked any }
 	ended := make(chan end, 1)
@@ -435,16 +441,23 @@ func (s guardStop) answerMerge() {
 		defer func() { ended <- end{recover()} }()
 		s.answer()
 	}()
-	over := time.NewTimer(s.run.left())
-	defer over.Stop()
-	select {
-	case e := <-ended:
-		if e.panicked != nil {
-			panic(e.panicked) // the run's own recover refuses the call
+	endsBy := func(limit time.Duration) bool {
+		over := time.NewTimer(limit - time.Since(s.run.start))
+		defer over.Stop()
+		select {
+		case e := <-ended:
+			if e.panicked != nil {
+				panic(e.panicked) // the run's own recover refuses the call
+			}
+			return true
+		case <-over.C:
+			return false
 		}
-	case <-over.C:
-		s.run.denyOver(guardCannotCheck)
 	}
+	if endsBy(watchmanGuardMergeLimit) || s.run.isDenied() && endsBy(watchmanGuardCardLimit) {
+		return
+	}
+	s.run.denyOver(guardCannotCheck)
 }
 
 // lateToTake refuses a call that has no time left to take a pass: taken after

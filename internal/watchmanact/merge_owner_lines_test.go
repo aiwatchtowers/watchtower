@@ -964,12 +964,34 @@ func TestMergeOwnerWrote_AStopWhileItReads(t *testing.T) {
 	})
 }
 
+// restart is a finished session that took the place of old, with the rows of its
+// worktrees, handed over as old is, as a stall restart leaves it.
+func (e *twinEnv) restart(old int64) int64 {
+	e.t.Helper()
+	id := e.addSession("claude", e.target, 0)
+	for _, q := range []string{
+		`UPDATE terminal_sessions SET agent_session_id = NULL, agent_state = NULL, agent_state_at = NULL, finished_at = '2026-12-31T10:00:00Z' WHERE id = ?1 AND ?2`,
+		`INSERT INTO watchman_starts (target_id, cause, session_id, replaces_session_id, started_at, ok) SELECT target_id, 'restart', ?1, ?2, '2026-12-31T10:00:00Z', 1 FROM terminal_sessions WHERE id = ?1`,
+		`UPDATE terminal_session_worktrees SET session_id = ?1 WHERE session_id = ?2`,
+	} {
+		_, err := e.db.Exec(q, id, old)
+		e.must(err)
+	}
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: id, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	return id
+}
+
 // The approved session is a helper whose parent, on the same branch, is over: a
 // line in the parent or in another helper of his stops the merge too.
 func TestMergeOwnerWrote_InTheParentOfAHelper(t *testing.T) {
-	for name, where := range map[string]func(lead, other int64) int64{
-		"the parent":     func(lead, _ int64) int64 { return lead },
-		"another helper": func(_, other int64) int64 { return other },
+	for name, c := range map[string]struct {
+		where     func(lead, other int64) int64
+		restarted bool
+	}{
+		"the parent":                             {func(lead, _ int64) int64 { return lead }, false},
+		"another helper":                         {func(_, other int64) int64 { return other }, false},
+		"the restarted parent":                   {func(lead, _ int64) int64 { return lead }, true},
+		"another helper of the restarted parent": {func(_, other int64) int64 { return other }, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			newWroteEnv(t, func(t *testing.T, e *wroteEnv) {
@@ -982,8 +1004,11 @@ func TestMergeOwnerWrote_InTheParentOfAHelper(t *testing.T) {
 				e.s.converse(lead, "lead-1")
 				e.s.converse(other, "other-1")
 				e.exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), lead)
+				if c.restarted {
+					e.restart(lead)
+				}
 				e.approve(false)
-				e.s.writes(where(lead, other), "do not merge yet")
+				e.s.writes(c.where(lead, other), "do not merge yet")
 				e.run()
 				e.wantWrote()
 			})

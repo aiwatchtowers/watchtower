@@ -289,3 +289,44 @@ func TestGuardMerge_AllowedMeanwhile(t *testing.T) {
 	assert.NotNil(t, r.itemByID(item).PassUsedAt)
 	assert.Len(t, guardItems(t), items)
 }
+
+// slowCard is a database whose write of the owner's card takes its time.
+type slowCard struct {
+	*countingGuardStore
+	takes time.Duration
+}
+
+func (s slowCard) ParkWatchmanGuard(it db.WatchmanItem, at time.Time) error {
+	time.Sleep(s.takes)
+	return s.countingGuardStore.ParkWatchmanGuard(it, at)
+}
+
+// The agent heard that the merge is parked for the owner: the card gets more time
+// than the answer, as without it he sees nothing, but no endless one.
+func TestGuardMerge_TheCardOutlivesTheAnswersLimit(t *testing.T) {
+	limit, card := watchmanGuardMergeLimit, watchmanGuardCardLimit
+	t.Cleanup(func() { watchmanGuardMergeLimit, watchmanGuardCardLimit = limit, card })
+	assert.LessOrEqual(t, card, 4500*time.Millisecond)
+	for name, tc := range map[string]struct {
+		takes time.Duration
+		cards int
+	}{"in time": {1200 * time.Millisecond, 1}, "never": {4 * time.Second, 0}} {
+		t.Run(name, func(t *testing.T) {
+			r := newGitHubGuardRepo(t)
+			setAutoMerge(t, r.d, "umbrella")
+			open := r.deps.open
+			r.deps.open = func() (watchmanGuardStore, error) {
+				s, err := open()
+				if err != nil {
+					return nil, err
+				}
+				return slowCard{s.(*countingGuardStore), tc.takes}, nil
+			}
+			watchmanGuardMergeLimit, watchmanGuardCardLimit = time.Second, 2*time.Second
+			start := time.Now()
+			assert.Equal(t, watchmanGuardReason(watchman.LimitMainRef), r.ask("gh pr merge 48"))
+			assert.Less(t, time.Since(start), 2600*time.Millisecond)
+			assert.Len(t, guardItems(t), tc.cards)
+		})
+	}
+}

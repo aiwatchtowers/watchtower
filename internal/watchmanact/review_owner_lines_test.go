@@ -197,6 +197,12 @@ func TestMergeReview_ReadsEverySession(t *testing.T) {
 // The reviewed session is a helper on its parent's branch: what he wrote in the
 // parent and in another helper goes to the review too.
 func TestMergeReview_ReadsTheParentOfAHelper(t *testing.T) {
+	t.Run("the parent", func(t *testing.T) { reviewOfAHelper(t, false) })
+	t.Run("restarted", func(t *testing.T) { reviewOfAHelper(t, true) })
+}
+
+func reviewOfAHelper(t *testing.T, restarted bool) {
+	t.Helper()
 	newSetEnv(t, func(t *testing.T, e *setEnv) {
 		e.exec(`UPDATE targets SET branch = '' WHERE id = ?`, e.target)
 		lead := e.addSession("claude", e.target, 0)
@@ -208,6 +214,9 @@ func TestMergeReview_ReadsTheParentOfAHelper(t *testing.T) {
 		e.writes(lead, "do not merge yet")
 		e.writes(e.docs, "mention the export")
 		e.exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), lead)
+		if restarted {
+			e.restart(lead)
+		}
 		e.review()
 		assert.Equal(t, []string{"do not merge yet", sessionfeed.DoubtMark + "mention the export"}, e.ownerTexts(0))
 	})

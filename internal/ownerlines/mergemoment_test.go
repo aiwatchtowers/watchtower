@@ -146,6 +146,24 @@ func TestSinceMergeMoment_SetsOfBothSessions(t *testing.T) {
 		f.wantWrote(true, approvedBy(8), 7, "the sub-session's")
 		f.wantWrote(true, approvedBy(7), 8, "the sub-session runs it")
 	})
+	t.Run("the restarted parent of the one approved last", func(t *testing.T) {
+		for _, where := range []struct {
+			id   int64
+			conv string
+		}{{7, convA}, {9, convB}, {10, convC}} {
+			f := newFixture(t, "claude")
+			f.target(1, 0, true)
+			f.place(7, 0, 0)
+			f.place(8, 0, 7)
+			f.place(9, 0, 7)
+			f.onBranch(7, taskBranch)
+			f.restarted(7, 10)
+			f.say(where.id, where.conv, wait)
+			p := approvedBy(8)
+			p.TargetID = 0
+			f.wantWrote(true, p, 8, "a line in "+where.conv)
+		}
+	})
 	t.Run("an older session was approved last", func(t *testing.T) {
 		f := setFixture(t, "claude")
 		f.openIn(7, convA)
