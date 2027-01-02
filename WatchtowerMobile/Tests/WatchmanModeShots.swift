@@ -102,7 +102,7 @@ extension ScreenshotTourTests {
     /// it gives back the demo's own Watchman sessions.
     private func captureGoalFold(_ host: ScreenshotHost, demo: DemoHub, env: AppEnvironment) async throws {
         func json(_ id: Int64, _ extra: [String: Any]) -> [String: Any] {
-            ["session_id": id, "target_id": 430, "armed": true,
+            ["session_id": id, "target_id": 430, "armed": true, "umbrella_session_id": 0,
              "goal": ["target_id": 430, "text": "Quiet start is ready to merge", "revision": 1, "criteria": [[String: Any]]()]]
                 .merging(extra) { $1 }
         }
@@ -110,7 +110,7 @@ extension ScreenshotTourTests {
             (10, json(10, ["progress": ["met": 0, "total": 0, "merged": 7, "tasks": 10, "items": [], "timeline": []]])),
             (24, json(24, ["umbrella_session_id": 10])),
             (14, json(14, ["umbrella_session_id": 10, "waits_for_owner": true])),
-            (25, ["session_id": Int64(25), "target_id": 445, "armed": false])
+            (25, ["session_id": Int64(25), "target_id": 445, "armed": false, "umbrella_session_id": 0])
         ]
         let sealing = DemoSeed.hubTransport(inner: demo.transport, seq: DemoSeed.hubSeq(defaults: demo.defaults, now: Date()))
         try await sealing.save(try records.map { try DemoSeed.record(kind: .watchmanSession, id: $0, json: $1, modifiedAt: Date()) })

@@ -48,7 +48,7 @@ extension DemoSeed {
                 // The started session as the tower publishes it: it runs without Watchman.
                 try record(
                     kind: .watchmanSession, id: sessionID,
-                    json: ["session_id": sessionID, "target_id": targetID, "armed": false], modifiedAt: now)
+                    json: ["session_id": sessionID, "target_id": targetID, "armed": false, "umbrella_session_id": 0], modifiedAt: now)
             ]
         }
 

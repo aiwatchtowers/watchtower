@@ -57,10 +57,13 @@ struct SessionScreenContent: View {
 
     /// `seen`: the goal the screen showed last. A session that is over or taken back while its own overview is open opens
     /// its workchat, whoever shows the goal next; an overview that already moved on stays with the goal.
+    /// Records of a tower from before umbrellas, some or all of them, name none to follow: the screen stays with its
+    /// own session.
     static func followedSession(
         own: WatchmanSession?, opened: Int64, seen: GoalOnScreen?, records: [WatchmanSession]
     ) -> Int64? {
         guard let seen, let goal = seen.goal else { return nil }
+        guard own?.knowsUmbrellas ?? true, records.allSatisfy(\.knowsUmbrellas) else { return nil }
         // The goal's sessions: while there is one, the goal is not over.
         let sessions = ([own].compactMap { $0 } + records.filter { $0.sessionID != opened })
             .filter { $0.armed && $0.goal?.targetID == goal }
