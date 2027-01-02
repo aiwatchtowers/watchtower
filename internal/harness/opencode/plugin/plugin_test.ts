@@ -21,8 +21,10 @@ type Call = { hook: string; pid: number; argv: string; input: any }
 // Clock replaces the global timers and performance.now, which is all the
 // plugin uses.
 class Clock {
+  // One count for all clocks: a hook of a closed World may end later, and its
+  // clearTimeout must not hit a timer of the next World.
+  static next = 1
   now = 0
-  next = 1
   timers = new Map<number, { at: number; ms: number; fn: () => void; hook: boolean }>()
   arming: { ms: number; done: () => void }[] = []
   settling: (() => void)[] = []
@@ -40,8 +42,8 @@ class Clock {
   async drained() {
     let hooks: number
     do {
-      await this.settled()
       hooks = this.hooks
+      await this.settled()
       await this.heard()
       await new Promise((r) => setImmediate(r))
       // A hook started since may have ended too, its line still unread.
@@ -55,7 +57,7 @@ class Clock {
   install() {
     performance.now = () => this.now
     globalThis.setTimeout = ((fn: () => void, ms: number) => {
-      const id = this.next++
+      const id = Clock.next++
       const hook = ms === 5_000 || ms === 30_000
       if (hook) this.hooks++
       this.timers.set(id, { at: this.now + ms, ms, fn, hook })
