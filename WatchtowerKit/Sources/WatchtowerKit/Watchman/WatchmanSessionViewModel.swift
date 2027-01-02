@@ -72,6 +72,9 @@ public final class WatchmanSessionViewModel {
         let writeID: String?
         /// The sheet's `handOverSent`: text a kept start filled keeps its link while the sheet is closed.
         var handOverSent: (@MainActor (String) -> Void)?
+
+        /// Not on its way any more.
+        var returned: Self { Self(text: text, writeID: nil, handOverSent: handOverSent) }
     }
 
     private struct Failure {
@@ -156,8 +159,12 @@ public final class WatchmanSessionViewModel {
 
     // MARK: - What the views draw
 
-    /// A session Watchman has without a goal (handed over before goals) stays in the workchat.
-    public var screen: Screen { record?.armed == true && record?.goal != nil ? .watchman : .workchat }
+    /// A session Watchman has without a goal (handed over before goals) stays in the workchat, and so does one whose goal
+    /// another session, its umbrella, shows.
+    public var screen: Screen {
+        guard let record, record.armed, record.goal != nil, record.umbrellaSessionID == 0 else { return .workchat }
+        return .watchman
+    }
     public var showsWatchmanButton: Bool { record?.armed == true }
     /// The tower refuses a session whose agent Watchman cannot take, so none is offered for it, nor before the session's
     /// own record says which agent it runs.
@@ -229,6 +236,16 @@ public final class WatchmanSessionViewModel {
     public func openGoal(targetText: String) {
         guard canEditGoal else { return }
         open(editing: true, targetText: targetText)
+    }
+
+    /// What was typed for this session's goal in a closed sheet of `other`, which showed the goal before: it comes up in
+    /// the next goal sheet here. Text already on its way stays with its save.
+    public func takeTypedGoal(from other: WatchmanSessionViewModel) {
+        guard let record, record.armed, let target = record.goal?.targetID, keptGoals[target] == nil,
+              other.record.map({ $0.armed && $0.goal?.targetID == target }) ?? true,
+              let kept = other.keptGoals[target], kept.writeID == nil else { return }
+        keptGoals[target] = Kept(text: kept.text, writeID: nil)
+        other.keptGoals[target] = nil
     }
 
     public func openInstruction() {
@@ -464,6 +481,11 @@ public final class WatchmanSessionViewModel {
     private func fail(_ failure: Failure, code: String?) {
         writes.removeAll { $0.id == failure.id }
         failures.append(failure)
+        // The text of a closed sheet came back; the Not delivered list can still send an undelivered one.
+        if !failure.undelivered {
+            keptGoals = keptGoals.mapValues { $0.writeID == failure.id ? $0.returned : $0 }
+            if let kept = keptInstruction, kept.writeID == failure.id { keptInstruction = kept.returned }
+        }
         guard let form, form.writeID == failure.id else { return }
         form.refuse(id: failure.id, text: failure.text, code: code)
         if let record { form.follow(record) }

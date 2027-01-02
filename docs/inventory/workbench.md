@@ -3558,6 +3558,14 @@ owner never saw.
   follows the hub's 30 s full tick, so it may still list a hidden row and
   shows an undone one again only on the next tick; a late async hook of the
   killed process may still write the row's state, which Undo then shows.
+  (g) *A goal's fold (#1509, ask #1764):* while Watchman has a goal with
+  several live sessions, all but the one that shows its Watchman view fold
+  under that row by the rules of (a), (b) and (d): closed by default and
+  remembered per goal and workbench, saved order, the session on screen
+  stays visible under a closed fold, ⌘1…⌘9 number the folded rows only
+  while the fold is open, the switcher and Go to… list them all, ↑ ↓ pass
+  over the fold's line. The finished group keeps its rules; a finished
+  session of such a goal goes there even while its parent is at work.
 
 - **Session cleanup (board #535, PROJ-18; spec
   `docs/superpowers/specs/2026-10-12-session-cleanup-design.md` §1).**
@@ -3583,6 +3591,7 @@ owner never saw.
 
 ## Changelog
 
+- 2027-01-02 (Watchman sub-sessions, #1509, spec `docs/superpowers/specs/2026-12-31-watchman-sub-sessions-view-design.md`, **owner approval: ask #1764**): the **Sessions panel** note beside PROJ-11 gains (g), the fold of a goal's other sessions under the row that shows its Watchman view. Additive; no contract text changed, no guard relaxed or renamed.
 - 2027-01-02 (queue in the Mac's embedded chats): **PROJ-02 strengthened**, no guard relaxed or renamed. Deleting a workbench also deletes, in the same transaction, the queued drafts of its spec review threads and reviewer chats (`chat_queued_drafts` under `spec_review_thread.<id>:` and `review_reviewer.<id>:`, exact prefix). Guard: `internal/db/workbenches_test.go::TestDeleteWorkbenchDropsSpecReviewAndReviewerDrafts`.
 - 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **PROJ-11** guard name corrected (`TestResolveCodexHookRow_CodexFromEnv`); no guard relaxed.
 - 2027-01-01 (contract text check, #4178; owner approval: ask #3551): **PROJ-16** and **PROJ-21** name the Go hub's `TestProj16_NeedsApprovalNeverGetsAPhoneLine` where they named its deleted Swift twin; no guard relaxed.

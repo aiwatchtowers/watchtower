@@ -63,6 +63,13 @@ package struct WatchmanArmedState: Equatable, Sendable {
     package let through: Through?
     /// nil without a goal: the session keeps the look it had before goals.
     package let goal: Progress?
+    /// The target whose goal that is; nil without a goal.
+    package let goalTarget: Int64?
+    /// The session that shows the Watchman view of the goal in place of this one, which keeps its terminal and Workchat;
+    /// nil when this one shows it, and without a goal.
+    package let umbrella: Int64?
+    /// The workbench the session is on: a goal has one Watchman view on each. nil without a goal.
+    package let workbench: Int64?
 
     /// Finished, with its own row kept while Watchman still has its handover
     /// or its merge: Take back is offered, the terminal and Workchat stay.
@@ -74,7 +81,10 @@ package struct WatchmanArmedState: Equatable, Sendable {
         targets: [Int64] = [],
         through: Through? = nil,
         goal: Progress? = nil,
-        isFinished: Bool = false
+        isFinished: Bool = false,
+        goalTarget: Int64? = nil,
+        umbrella: Int64? = nil,
+        workbench: Int64? = nil
     ) {
         self.arming = arming
         self.ownRow = ownRow
@@ -82,6 +92,9 @@ package struct WatchmanArmedState: Equatable, Sendable {
         self.through = through
         self.goal = goal
         self.isFinished = isFinished
+        self.goalTarget = goalTarget
+        self.umbrella = umbrella
+        self.workbench = workbench
     }
 
     package init(session id: Int64, in status: WatchmanStatus?) {
@@ -105,10 +118,48 @@ package struct WatchmanArmedState: Equatable, Sendable {
 
     package var isArmed: Bool { arming != .none }
 
+    /// The Watchman view stands in place of its terminal and Workchat: of the sessions that show one goal, exactly one.
+    /// Any other session Watchman has is covered (`isArmed`) and keeps its own modes.
+    package var showsWatchmanView: Bool { goal != nil && umbrella == nil }
+
+    /// The same session, its goal's Watchman view shown by `umbrella`.
+    func under(umbrella: Int64) -> Self {
+        Self(arming: arming, ownRow: ownRow, targets: targets, through: through, goal: goal, isFinished: isFinished,
+             goalTarget: goalTarget, umbrella: umbrella, workbench: workbench)
+    }
+
     /// Who has the session and whether its goal stands, without how far the goal is.
     package var withoutCounts: Self {
         Self(arming: arming, ownRow: ownRow, targets: targets, through: through,
-             goal: goal.map { Progress(met: 0, total: 0, isReached: $0.isReached) }, isFinished: isFinished)
+             goal: goal.map { Progress(met: 0, total: 0, isReached: $0.isReached) }, isFinished: isFinished,
+             goalTarget: goalTarget, umbrella: umbrella, workbench: workbench)
+    }
+
+    /// Each session that showed a goal's Watchman view in `before` and no longer does in `now`, though it is live and
+    /// still Watchman's, with the session that shows it now. One that finished, was taken back or is gone is not in it,
+    /// nor is a goal that shows no view any more. A session in it may show another goal now.
+    package static func movedViews(from before: [Int64: Self], to now: [Int64: Self]) -> [Int64: Int64] {
+        var shown: [View: Int64] = [:]
+        for (id, state) in now { if let view = state.view { shown[view] = id } }
+        var moved: [Int64: Int64] = [:]
+        for (id, state) in before {
+            guard let view = state.view, let current = now[id], !current.isFinished,
+                  let next = shown[view], next != id else { continue }
+            moved[id] = next
+        }
+        return moved
+    }
+
+    /// One Watchman view: a goal's, on a workbench.
+    private struct View: Hashable {
+        let goalTarget: Int64
+        let workbench: Int64?
+    }
+
+    /// The view the session shows; nil when it shows none.
+    private var view: View? {
+        guard showsWatchmanView, let goalTarget else { return nil }
+        return View(goalTarget: goalTarget, workbench: workbench)
     }
 
     package var since: Date? {

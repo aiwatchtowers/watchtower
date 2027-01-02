@@ -12,13 +12,14 @@ package enum SessionNestingPresentation {
     /// level deeper per parent (§6.5). A child whose parent is not among
     /// `rows` (deleted, in another list) stays where it is at depth 0; the
     /// order of siblings is `rows`' own. A parent loop (never written by
-    /// Go) is broken at the first row met again.
-    package static func nest(_ rows: [TerminalSession]) -> [(row: TerminalSession, depth: Int)] {
+    /// Go) is broken at the first row met again. `parents` names, by child,
+    /// the row it stands under in place of its own parent.
+    package static func nest(_ rows: [TerminalSession], parents: [Int64: Int64] = [:]) -> [(row: TerminalSession, depth: Int)] {
         let listed = Set(rows.map(\.id))
         var children: [Int64: [TerminalSession]] = [:]
         var tops: [TerminalSession] = []
         for row in rows {
-            if let parent = row.parentSessionID, parent != row.id, listed.contains(parent) {
+            if let parent = parents[row.id] ?? row.parentSessionID, parent != row.id, listed.contains(parent) {
                 children[parent, default: []].append(row)
             } else {
                 tops.append(row)
@@ -78,6 +79,14 @@ package enum SessionNestingPresentation {
 
     /// The trailing link on a child's strip that opens its parent (§6.5).
     package static func fromParent(title: String) -> String { "↖ from “\(title)”" }
+
+    /// The strip's line of a session whose goal another session, its umbrella, shows in the Watchman view.
+    package static func withWatchman(title: String) -> String { "With Watchman · “\(title)”" }
+
+    /// A session's title in that line; its number while it has none, as an agent's message names it.
+    package static func lineName(_ session: TerminalSession) -> String {
+        session.title.allSatisfy(\.isWhitespace) ? "#\(session.id)" : session.title
+    }
 
     // MARK: - An agent message in the prompt (§6.6)
 

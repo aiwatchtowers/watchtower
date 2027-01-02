@@ -56,6 +56,8 @@ final class AppEnvironment {
     let recordingsSeen: RecordingsSeenStore
     /// The boards' folded groups and lanes, per hub (#1781).
     let boardFolds: BoardFoldStore
+    /// The goals opened in the With Watchman block, per hub.
+    let watchmanFolds: WatchmanFoldStore
     /// Where the reader left each hub's chats.
     let readingPlaces: ChatReadingPlaceStores
     /// The ended sessions the owner marked seen on Now, per hub.
@@ -138,6 +140,7 @@ final class AppEnvironment {
         }
         recordingsSeen = RecordingsSeenStore(defaults: defaults)
         boardFolds = BoardFoldStore(defaults: defaults)
+        watchmanFolds = WatchmanFoldStore(defaults: defaults)
         readingPlaces = ChatReadingPlaceStores(defaults: defaults)
         endedSeen = NowEndedSeenStore(defaults: defaults)
         observeBadge()

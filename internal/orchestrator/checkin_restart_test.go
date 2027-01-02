@@ -550,7 +550,7 @@ func diedBeforeTheLaunch(t *testing.T) diedRestart {
 	require.NoError(t, err)
 	t.Cleanup(func() { d2.Close() })
 	fake := &fakeSessions{d: d2, runs: map[int64]askanswer.LiveRun{}, launch: map[int64]uint64{}, workspace: t.TempDir(), stopExits: true}
-	after := &checkinFx{goalFx: &goalFx{
+	after := &checkinFx{owner: ownerSilent, goalFx: &goalFx{
 		toolFx: &toolFx{t: t, d: d2, file: file, wb: fx.wb, root: fx.root, conv: fx.toolFx.conv, fake: fake, reg: tools.New(d2)},
 		goal:   fx.goal, other: fx.other, conv: fx.conv, in: fx.in, out: fx.out,
 	}, idle: fx.idle}

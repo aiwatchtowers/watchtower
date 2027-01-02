@@ -116,9 +116,10 @@ struct BoardTargetDetailModel {
             more: target.childrenCount - childTargets.count - archivedHeld
         )
         childrenHeader = childCounter.map { "Sub-targets · \($0)" } ?? "Sub-targets"
-        let armed = Set(snapshot.watchmanSessions.filter(\.armed).map(\.sessionID))
+        // Of a goal's sessions only the umbrella has the shield, as in the workbench's list.
+        let withWatchman = Set(snapshot.watchmanSessions.filter { $0.armed && $0.umbrellaSessionID == 0 }.map(\.sessionID))
         sessions = target.sessionIDs.compactMap(snapshot.session).map {
-            SessionRowModel($0, now: now, withWatchman: armed.contains($0.id))
+            SessionRowModel($0, now: now, withWatchman: withWatchman.contains($0.id))
         }
         asks = snapshot.openAsks(in: target.workbenchID)
             .filter { $0.targetID == target.id }

@@ -216,7 +216,7 @@ func startPlan(ctx context.Context, d *db.DB, b Binding, sessionEnv func() strin
 
 // startArgs is the `workbench session start` command line of a sub-session:
 // the folder by id (unambiguous), the parent, the agent (default the
-// parent's), the brief on stdin and the JSON answer.
+// parent's), the brief on stdin, marked as an agent's, and the JSON answer.
 func startArgs(wb int64, parent *db.TerminalSession, folder db.WorkbenchFolder, a startSessionArgs) []string {
 	agent := a.Agent
 	if agent == "" && agentkind.Kind(parent.Kind).LaunchError() == nil {
@@ -228,7 +228,7 @@ func startArgs(wb int64, parent *db.TerminalSession, folder db.WorkbenchFolder, 
 	if agent != "" {
 		args = append(args, "--agent", agent)
 	}
-	args = append(args, "--brief-stdin", "--json")
+	args = append(args, "--brief-stdin", "--agent-brief", "--json")
 	if t := strings.TrimSpace(a.Title); t != "" {
 		args = append(args, "--title", t)
 	}

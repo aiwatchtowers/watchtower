@@ -413,6 +413,16 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(SlackFullLiveShotFixtures.shots)
     }
 
+    /// A goal's sessions in the sessions panel alone (mockup watchman-sub-sessions, 1a–1d).
+    func testGoalFoldShotsRender() throws {
+        try renderShots(GoalFoldShotFixtures.shots)
+    }
+
+    /// The strip's line to the session that shows the goal (mockup watchman-sub-sessions, 2a–2c).
+    func testWithWatchmanLineShotsRender() throws {
+        try renderShots(WithWatchmanLineShotFixtures.shots)
+    }
+
     /// The Watchman spec's mockups (#1824).
     func testWatchmanShotsRender() throws {
         try renderShots(WatchmanShotFixtures.shots)
@@ -606,6 +616,12 @@ final class DesignShotsTests: XCTestCase {
     /// The session's Watchman view (#2732): chat, Progress, goal reached.
     func testWatchmanSessionShotsRender() throws {
         try renderShots(WatchmanSessionShotFixtures.shots)
+    }
+
+    /// The journal after the owner wrote in a session (#1509): a merge his line stopped, and words Watchman could not read.
+    func testWatchmanOwnerLineShotsRender() throws {
+        let names: Set<String> = ["watchman-journal-owner-wrote", "watchman-journal-unread"]
+        try renderShots(WatchmanShotFixtures.shots.filter { names.contains($0.name) })
     }
 
     /// The Targets tab's Move to… sheet (spec 2026-12-20).

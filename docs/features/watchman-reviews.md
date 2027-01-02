@@ -29,6 +29,7 @@ WATCHMAN-09, `twin_review_owner.go`. The setting of the document's type (`review
 - The place comes from `LiveReviewPlace` over `tools.SnapshotReviewSession`, the same snapshot the finish gate reads, so both agree on the tree and on an empty diff. No changes: the item is dropped.
 - The twin reuses an open round without comments (its own from before a restart, or the owner's untouched one) or creates one. An open round with the owner's comments parks; the owner commenting while the twin decides makes the item wait.
 - The model reads the summary, the goal's criteria not met yet, the reviewer's cached overview and the diff stat.
+- Before the decision and again before an Approve, the review reads what the owner wrote in every session whose work the branch carries, and can be left to the owner for it: "Before a merge" in [watchman-owner-lines.md](watchman-owner-lines.md). The Approve's transaction stores what was read.
 - **`changes`** writes one design comment (no path) with the rationale, and sends the round and finishes the item in one transaction. The `review send` line goes into the session.
 - **`approve`** approves the round and queues its merge item in one transaction (`ApproveReviewRoundTx`, `QueueWatchmanMergeTx`), so a crash leaves both or neither. A pull request into the default branch is approved like any other: the merge step gates it.
 - A helper that works on its parent's branch queues no merge while the parent works. The mark keeps the merge owed until the parent lands the branch or goes (`releaseHelperMerges`).

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"watchtower/internal/db"
+	"watchtower/internal/devpack"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness"
 	"watchtower/internal/prompts"
@@ -219,6 +221,11 @@ func collectOwnerLines(d *db.DB, read FeedReader, since time.Time, logf func(str
 // them, not the owner, so they are never mined.
 var appStartPromptPrefixes = []string{"Work on target #", "Work on group #"}
 
+// appStartPrompts are whole lines Watchman starts a session with
+// (watchmanact.umbrellaBrief). Words of the owner's that only begin like one stay.
+var appStartPrompts = regexp.MustCompile(`^Bring the umbrella of #\d+ to \S+\. You are on its branch \S+: pull it from origin, ` +
+	`merge \S+ in if needed, run the gate, push \S+, finish the session\.$`)
+
 const appPlanFirstPrefix = "Plan first: put the plan on the board"
 
 // cleanOwnerText skips a pasted block (a fenced code block, or more than 15
@@ -254,12 +261,48 @@ func StripAppStartPrompts(s string) string {
 	for _, l := range strings.Split(s, "\n") {
 		t := strings.Join(strings.Fields(l), " ")
 		switch {
-		case hasAnyPrefix(t, appStartPromptPrefixes):
+		case hasAnyPrefix(t, appStartPromptPrefixes), appStartPrompts.MatchString(t):
 			startPrompt = true
 			continue
 		case startPrompt && strings.HasPrefix(t, appPlanFirstPrefix):
 			continue
 		}
+		keep = append(keep, l)
+	}
+	return strings.TrimSpace(strings.Join(keep, "\n"))
+}
+
+// appPlanFirst is sessionstart.PlanFirstSuffix, which imports this package
+// (TestStripWholeAppStartPrompts_KnowsWhatIsTyped holds the two together).
+const appPlanFirst = "Plan first: put the plan on the board, then ask me with ask_owner before you change any code."
+
+// appWorkOnPrompt is the whole line a Work on It session starts with
+// (sessionstart.WorkOnPrompt), the plan-first sentence behind it or not.
+var appWorkOnPrompt = regexp.MustCompile(`^Work on (?:target|group) #\d+ using the (?:` + regexp.QuoteMeta(devpack.WorkbenchSkillName) + `|` +
+	regexp.QuoteMeta(devpack.LegacySkillName) + `) skill\.(?: ` + regexp.QuoteMeta(appPlanFirst) + `)?$`)
+
+// appOwnPrompts are the whole lines the Mac app starts its own sessions with
+// (TerminalLaunch.firstRunPrompt, driftFixPrompt and the labels of its findings).
+var appOwnPrompts = regexp.MustCompile(`^(?:Set up this Watchtower workbench using the ` + regexp.QuoteMeta(devpack.WorkbenchSkillName) + ` skill\.` +
+	`|Fix the board drift using the ` + regexp.QuoteMeta(devpack.WorkbenchSkillName) + ` skill: run ` + "`watchtower workbench check --workbench \\d+`" +
+	`, then update the board as each finding says\. Findings now: ` + driftFinding + `(?:; ` + driftFinding + `)*(?:; and \d+ more)?\.)$`)
+
+const driftFinding = `#\d+ (?:merged, still open|done, not merged|branch missing|pR closed unmerged|no movement|folder_removed)`
+
+// StripWholeAppStartPrompts is StripAppStartPrompts for a reader that must not
+// lose a word of the owner's: only a line that is one of the app's prompts from
+// its start to its end goes, and the plan-first sentence on the line after one.
+func StripWholeAppStartPrompts(s string) string {
+	var keep []string
+	workOn := false // the line before was a work-on prompt
+	for _, l := range strings.Split(s, "\n") {
+		t := strings.Join(strings.Fields(l), " ")
+		after := workOn
+		workOn = appWorkOnPrompt.MatchString(t)
+		if workOn || appStartPrompts.MatchString(t) || appOwnPrompts.MatchString(t) || (after && t == appPlanFirst) {
+			continue
+		}
+		workOn = after && t == "" // a blank line between the two
 		keep = append(keep, l)
 	}
 	return strings.TrimSpace(strings.Join(keep, "\n"))

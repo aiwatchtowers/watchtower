@@ -253,6 +253,9 @@ final class WatchmanChats {
         self.make = make
     }
 
+    /// The chat another view has open now: a view that took its goal over shows it from its first frame.
+    func opened(target: Int64) -> WatchmanChat? { open[target]?.chat }
+
     func chat(target: Int64) async throws -> WatchmanChat {
         if let chat = open[target]?.chat { return chat }
         let conversation = try await find(target)

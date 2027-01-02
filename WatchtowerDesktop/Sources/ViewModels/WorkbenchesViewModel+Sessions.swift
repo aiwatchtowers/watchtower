@@ -100,9 +100,7 @@ extension WorkbenchesViewModel {
     /// Watchman view (spec 2026-12-09-watchman-mode §4). While the arming is
     /// not read yet it is as it was saved.
     func layout(projectID: Int64) -> WorkspaceLayout {
-        withWatchman(
-            layouts[projectID] ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
-        )
+        withWatchman(storedLayout(projectID: projectID))
     }
 
     /// Files took another pane's slot: that pane is kept for when its last
@@ -122,13 +120,17 @@ extension WorkbenchesViewModel {
 
     /// The arming moved: each layout saves the Watchman views its reconcile gives. Converted only on read, a
     /// session's Watchman view fell back to its terminal once the goal was reached — and after a restart — though
-    /// the report stays in that view (spec D12).
-    func keepWatchmanPanes() {
-        for projectID in Set(layouts.keys).union(terminalSessions.keys) {
-            let stored = layouts[projectID]
-                ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
+    /// the report stays in that view (spec D12). `before`: the arming this change replaced; an open view whose goal
+    /// another session shows now goes to that session, which only this call can tell.
+    func keepWatchmanPanes(before: [Int64: WatchmanArmedState]? = nil) {
+        let moved = WatchmanArmedState.movedViews(from: before ?? [:], to: watchman?.armings ?? [:])
+        if !moved.isEmpty { followGoals(moved) }
+        // A workbench not opened in this run is in neither list; its stored view moves too.
+        let movedIn = moved.keys.compactMap { before?[$0]?.workbench }
+        for projectID in Set(layouts.keys).union(terminalSessions.keys).union(movedIn) {
+            let stored = storedLayout(projectID: projectID)
             // The layout keeps what the Watchman view replaced (`handedPanes`): Take back puts it back.
-            let shown = layout(projectID: projectID)
+            let shown = withWatchman(stored, moved: moved)
             if (shown.primary, shown.secondary, shown.expanded, shown.handedPanes)
                 != (stored.primary, stored.secondary, stored.expanded, stored.handedPanes) {
                 setLayout(shown, projectID: projectID)
@@ -136,10 +138,28 @@ extension WorkbenchesViewModel {
         }
     }
 
-    private func withWatchman(_ layout: WorkspaceLayout) -> WorkspaceLayout {
-        guard let held = watchman?.heldSessions else { return layout }
+    /// What belongs to an open Watchman view beside the layout goes with it: what the owner reads in it, the pane
+    /// Files stands in for, a pressed notice's task it has not opened yet, and a correction being written over it.
+    private func followGoals(_ moved: [Int64: Int64]) {
+        filesReplacedPanes = filesReplacedPanes.mapValues { WorkspaceLayout.followed($0, moved) }
+        watchmanTasks = watchmanTasks.followed(moved)
+        guard let watchman else { return }
+        watchman.openViews.follow(moved) { WatchmanSessionView.deps(watchman, session: $0) }
+        if let journal = watchman.journal?(), let origin = journal.correcting?.origin, let next = moved[origin] {
+            journal.correcting?.origin = next
+        }
+    }
+
+    private func storedLayout(projectID: Int64) -> WorkspaceLayout {
+        layouts[projectID] ?? WorkspaceLayout.decode(defaults.data(forKey: WorkspaceLayout.key(workbenchID: projectID)))
+    }
+
+    private func withWatchman(_ layout: WorkspaceLayout, moved: [Int64: Int64] = [:]) -> WorkspaceLayout {
+        guard let watchman, let held = watchman.heldSessions else { return layout }
+        // A goal reached under an armed one keeps its sessions Watchman's: one of them shows its view, not each.
+        let reached = watchman.reachedSessions.filter { watchman.armedState(sessionID: $0).umbrella == nil }
         var layout = layout
-        layout.reconcile(watchmanSessions: held, reached: watchman?.reachedSessions ?? [])
+        layout.reconcile(watchmanSessions: held, reached: reached, moved: moved)
         return layout
     }
 

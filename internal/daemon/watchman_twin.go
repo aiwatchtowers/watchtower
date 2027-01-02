@@ -9,6 +9,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/ownerlines"
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
@@ -71,6 +72,16 @@ const watchmanStallTick = 60 * time.Second
 // (the leaf starts are read from the status history each pass).
 const watchmanRelevanceTick = 60 * time.Second
 
+// watchmanLinesTick is how often the sessions are looked at whose owner's lines
+// are due to be saved, without a twin pass.
+const watchmanLinesTick = 60 * time.Second
+
+// OwnerLineSaver keeps what the owner wrote in the sessions Watchman covers
+// (ownerlines.Reader).
+type OwnerLineSaver interface {
+	SaveDue(ctx context.Context) error
+}
+
 // SetWatchmanTwin wires the twin worker (spec 2026-11-16-watchman-design
 // §4) over its own Answerer (its own held-line key; the hub keeps another)
 // and start, the session start of a handover the twin continues. Call it
@@ -81,14 +92,19 @@ const watchmanRelevanceTick = 60 * time.Second
 // session port the Answerer delivers through (the stall watch; nil = off).
 // checkAgent refuses an agent Watchman may not start (TwinDeps.CheckAgent).
 // activity reads the tool call a session has open (the long-call pass; nil = off).
+// lines reads what the owner wrote in a session, for the decisions; its saving
+// runs beside the twin worker (startWatchmanTwin).
 func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
 	start func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error),
 	stop func(ctx context.Context, sessionID int64, launch uint64) error,
 	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
 	checkAgent func(ctx context.Context, agent string) error,
 	feed func(ctx context.Context, sessionID int64, n int) ([]string, error),
-	activity watchmangoal.ActivityFunc) {
-	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, checkAgent, feed, activity))
+	activity watchmangoal.ActivityFunc, lines *ownerlines.Reader) {
+	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, checkAgent, feed, activity, lines))
+	if lines != nil { // a nil *Reader in the interface would not be nil
+		d.watchmanLines = lines
+	}
 }
 
 // watchmanTwinDeps is SetWatchmanTwin's wiring, apart from the Twin it feeds
@@ -99,7 +115,7 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
 	checkAgent func(ctx context.Context, agent string) error,
 	feed func(ctx context.Context, sessionID int64, n int) ([]string, error),
-	activity watchmangoal.ActivityFunc) watchmanact.TwinDeps {
+	activity watchmangoal.ActivityFunc, lines *ownerlines.Reader) watchmanact.TwinDeps {
 	return watchmanact.TwinDeps{
 		DB:       d.db,
 		Answerer: a,
@@ -138,6 +154,7 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 			return watchmanact.LiveRelevance(d.watchmanTwinGenerator(ctx), prompts.New(d.db, nil))(ctx, in)
 		},
 		WakeRelevance: d.wakeWatchmanRelevance,
+		OwnerLines:    lines,
 	}
 }
 
@@ -194,6 +211,12 @@ func (d *Daemon) startWatchmanTwin(ctx context.Context) (stop func()) {
 		defer close(relDone)
 		d.runWatchmanRelevance(runCtx)
 	}()
+	d.watchmanLinesWake = make(chan struct{}, 1)
+	linesDone := make(chan struct{})
+	go func() {
+		defer close(linesDone)
+		d.runWatchmanOwnerLines(runCtx)
+	}()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -210,6 +233,7 @@ func (d *Daemon) startWatchmanTwin(ctx context.Context) (stop func()) {
 		cancel()
 		<-done
 		<-relDone
+		<-linesDone
 		d.watchmanTwin.Wait()
 	}
 }
@@ -227,6 +251,31 @@ func (d *Daemon) runWatchmanRelevance(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-d.watchmanRelWake:
+		case <-tick.C:
+		}
+	}
+}
+
+// runWatchmanOwnerLines saves the owner's lines that are due on its own
+// goroutine, since a read may take long and the twin's loop must not wait for
+// it: once at start, then after every start of a twin pass and every
+// watchmanLinesTick, until ctx ends. It calls no model, so background AI does
+// not gate it. A failed save is tried again by a later pass.
+func (d *Daemon) runWatchmanOwnerLines(ctx context.Context) {
+	if d.watchmanLines == nil {
+		return
+	}
+	tick := time.NewTicker(watchmanLinesTick)
+	defer tick.Stop()
+	for {
+		// The error names sessions and the kinds of failures only (FILES-01).
+		if err := d.watchmanLines.SaveDue(ctx); err != nil && ctx.Err() == nil {
+			d.logger.Printf("watchman twin: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.watchmanLinesWake:
 		case <-tick.C:
 		}
 	}
@@ -311,6 +360,10 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	}
 	if d.routingJob != nil {
 		ctx, _ = d.routingJob(ctx, ctx)
+	}
+	select { // a turn's end wakes the twin, and is when lines are due
+	case d.watchmanLinesWake <- struct{}{}:
+	default:
 	}
 	// A failure is made up for by the next pass.
 	if _, err := d.db.BindArmedChildren(ctx); err != nil {

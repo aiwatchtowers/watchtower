@@ -127,6 +127,9 @@ type mapper struct {
 	calls   map[string]call
 	unknown map[string]int
 	skipped int
+	// passed is where the log's lines start that it could not read, or that
+	// may be a prompt in an unknown form (sessionfeed.Result.Passed).
+	passed []int64
 	// total and bad count an export's messages: those whose fields the mapper
 	// needs are missing or of another shape are bad.
 	total, bad int
@@ -243,8 +246,8 @@ func (m *mapper) marker(child string) (sessionfeed.Entry, bool) {
 	return m.past().marker(child)
 }
 
-// event maps one event of the conversation.
-func (m *mapper) event(l logLine) {
+// event maps one event of the conversation; false is one it could not read.
+func (m *mapper) event(l logLine) bool {
 	newest, known := eventVersions[l.Type]
 	switch l.Type {
 	case stepStarted, "session.step.ended", "session.step.failed":
@@ -270,12 +273,12 @@ func (m *mapper) event(l logLine) {
 		if !slices.Contains(plainEvents, l.Type) {
 			m.unknownKind(l.Type)
 		}
-		return
+		return true
 	}
 	when := at(l.Created)
 	if l.Durable.Version > newest {
 		m.format(when)
-		return
+		return false
 	}
 	ok := true
 	switch l.Type {
@@ -290,6 +293,9 @@ func (m *mapper) event(l logLine) {
 		var msg message
 		if ok = json.Unmarshal(l.Data, &d) == nil && json.Unmarshal(d.Item.Payload, &msg) == nil && feedID.MatchString(d.InboxID); ok {
 			m.message(d.InboxID, d.Item.Type, msg, when)
+			if d.Item.Type != "user" && d.Item.Type != "synthetic" {
+				return false
+			}
 		}
 	case "session.text.ended":
 		var d struct {
@@ -307,6 +313,16 @@ func (m *mapper) event(l logLine) {
 	if !ok {
 		m.skipped++
 	}
+	return ok
+}
+
+// OwnerPart implements sessionfeed.OwnerRecords for a line of the log.
+func (module) OwnerPart(c sessionfeed.Conversation, rec sessionfeed.Part) (sessionfeed.Part, bool) {
+	item := rec.Get("data", "item")
+	if rec.Get("type").Not(inboxEnqueued) || rec.Get("durable", "aggregateID").Not(c.AgentSessionID) || item.Get("type").Is("synthetic") {
+		return sessionfeed.Part{}, false
+	}
+	return item.Get("payload", "text"), true
 }
 
 // toolEvent is the data of every session.tool.* event.

@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/ownerlines"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 )
@@ -462,8 +463,10 @@ func TestWatchmanTwinDeps_Wired(t *testing.T) {
 	feed := func(context.Context, int64, int) ([]string, error) { return nil, nil }
 	d.SetWatchmanClose(func(context.Context, watchmanact.CloseRequest) error { return nil })
 	deps := d.watchmanTwinDeps(nil, live, start, stop, startIn, checkAgent, feed,
-		func(context.Context, int64) watchmangoal.Activity { return watchmangoal.Activity{} })
+		func(context.Context, int64) watchmangoal.Activity { return watchmangoal.Activity{} },
+		ownerlines.New(d.db, nil, nil, time.Now))
 	for name, wired := range map[string]bool{
+		"OwnerLines":   deps.OwnerLines != nil,
 		"CloseSession": deps.CloseSession != nil,
 		"ReadRun":      deps.ReadRun != nil, "BranchWorktree": deps.BranchWorktree != nil, "PRBase": deps.PRBase != nil,
 		"ReviewPlace": deps.ReviewPlace != nil, "Live": deps.Live != nil, "LiveForTarget": deps.LiveForTarget != nil,

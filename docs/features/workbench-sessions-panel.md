@@ -8,8 +8,17 @@ Contracts: PROJ-11 and PROJ-17 in [the inventory](../inventory/workbench.md). Sp
 
 - `SessionPanelSections` (WatchtowerCore, pure) splits the rows: the main list in the saved drag order, and **▸ N finished** for sessions finished with no open ask, newest first. The fold is kept in `projects.finishedSessionsExpanded.<id>`.
 - **The session on screen never jumps.** One that finishes in view keeps its place until another is shown. One shown from a folded group appears as a pinned row under the header. A resumed one returns to the main list.
-- ⌘1…⌘9 number the main list, then the group's rows only while it is open; a pinned row has no number. The switcher and Go to… always list every finished session, after the others.
+- ⌘1…⌘9 number the main list, with the folded rows of a goal only while that fold is open, then the group's rows only while it is open; a pinned row has no number. The switcher and Go to… always list every session, the finished ones after the others.
 - A row's second line comes from the [session report](workbench-session-report.md).
+
+### A goal's other sessions
+
+- While Watchman has a goal with several live sessions, all but the one that shows the view ([watchman-view.md](watchman-view.md)) fold under its row: `▸ 3 sessions · 1 waiting for you` (`GoalFold`). Closed by default; kept per goal and workbench in `projects.openGoalFolds.<id>`.
+- The fold is flat and in the saved order, whatever session started which. Rows can be dragged inside an open fold. ↑ and ↓ pass over the line itself.
+- **The session on screen stays visible** under a closed fold, as in the finished group. It has no number.
+- The umbrella's row shows no count of sub-sessions. A finished session of the goal goes to **N finished**, not under its parent.
+- A session whose umbrella is not listed has a row of its own. Nothing folds before the arming was read.
+- **Limit**: in a split of two folded sessions, a closed fold shows only the one the panel highlights.
 
 ## Delete with Undo (PROJ-17)
 

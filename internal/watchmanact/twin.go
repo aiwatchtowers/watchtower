@@ -1,6 +1,7 @@
 package watchmanact
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/logredact"
+	"watchtower/internal/ownerlines"
 	"watchtower/internal/prompts"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmangoal"
@@ -129,6 +131,10 @@ type TwinDeps struct {
 	// WakeRelevance asks for a RelevancePass soon (non-blocking; nil = the
 	// next tick): relevance work was enqueued.
 	WakeRelevance func()
+	// OwnerLines reads what the owner wrote in an item's session before the item
+	// is decided, and again before the decision is applied (owner_lines.go);
+	// nil reads none.
+	OwnerLines *ownerlines.Reader
 }
 
 // ErrRunChanged is StopSession's answer for a run that is no longer the one
@@ -505,6 +511,12 @@ type job struct {
 	folderMoved bool
 	// place is what a merge item works on, nil until it was read.
 	place *mergePlace
+	// ownerRead is what the owner had written when the item was decided
+	// (ownerLines).
+	ownerRead ownerlines.Read
+	// ownerSet is the same for a review of code: of every session of the work
+	// (ownerSetLines).
+	ownerSet ownerlines.SetRead
 }
 
 func (j *job) now() time.Time { return j.t.d.Clock() }
@@ -621,7 +633,8 @@ func (j *job) finishAlone(o db.WatchmanOutcome) bool {
 	return err == nil
 }
 
-// finishParked finishes the item with the park o without an answer, in a
+// finishParked finishes the item with o, a park or a document review handed
+// back (handBack), without an answer, in a
 // transaction that first checks the review is still the twin's
 // (parkStillOwnTx), and settles it (parkSettled): once finished, a review's
 // session is told (tellReviewPark).
@@ -683,7 +696,11 @@ func (j *job) parkStillOwnTx(tx *sql.Tx) error {
 func (j *job) parkSettled(ctx context.Context, err error, o db.WatchmanOutcome) {
 	switch {
 	case err == nil:
-		j.tellReviewPark(ctx, o.ParkReason)
+		reason := o.ParkReason
+		if o.Outcome == OutcomeHanded {
+			reason = cmp.Or(watchman.OneLine(o.Rationale, errorTextLimit), "only they can decide it")
+		}
+		j.tellReviewPark(ctx, reason)
 	case errors.Is(err, errAskClosed):
 		j.lostRace(o)
 	case errors.Is(err, errReviewKeyMoved):
@@ -828,8 +845,13 @@ func loggedFailure(err error) string {
 // leasable again after ReleaseBackoff (a wake is scheduled for then).
 func (j *job) release() {
 	log.Printf("watchman twin: item %d: released", j.it.ID)
+	j.releaseUntil(j.now().Add(ReleaseBackoff))
+}
+
+// releaseUntil gives the item back with the attempt unspent, leasable from
+// notBefore on.
+func (j *job) releaseUntil(notBefore time.Time) {
 	// The released attempt's calls stay on the item's cost.
-	notBefore := j.now().Add(ReleaseBackoff)
 	if _, err := j.t.d.DB.ReleaseWatchmanItem(j.it.ID, j.lease, j.outcome("").CostUSD, notBefore, j.it.OwnerMergeAsk, j.now()); err != nil {
 		log.Printf("watchman twin: %v", err)
 		return
@@ -851,8 +873,12 @@ func (j *job) requeue(notBefore time.Time, errText string) {
 // errorTextLimit caps an error kept on an item or in a park reason.
 const errorTextLimit = 400
 
-// failedReason is the park reason of an item that failed MaxAttempts times.
+// failedReason is the park reason of an item that failed MaxAttempts times: a
+// last failure to read the owner's lines is told in its own words.
 func failedReason(lastErr string) string {
+	if lastErr == reasonOwnerUnread {
+		return lastErr
+	}
 	reason := fmt.Sprintf("Watchman could not decide this in %d attempts", MaxAttempts)
 	if lastErr = strings.TrimSpace(lastErr); lastErr == "" {
 		return reason + ": every attempt ran out of time"

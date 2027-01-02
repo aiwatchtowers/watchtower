@@ -1450,3 +1450,44 @@ func TestMergeCacheFoldersOwnerOffBeatsAgentAdd(t *testing.T) {
 	assert.Equal(t, db.CacheFolderOff, s.Rows[0].State)
 	assert.Equal(t, db.CacheAddedByOwner, s.Rows[0].AddedBy)
 }
+
+// What the owner wrote in a session, how far it was read, and what an approval
+// had read follow the session to the other bench.
+func TestMergeMovesTheOwnersLines(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	session, err := d.CreateTerminalSession(ctx, db.NewTerminalSession{WorkbenchID: b, Kind: "claude", Title: "Export", FolderPath: "/tmp", AgentSessionID: "aaaaaaaa-0000-0000-0000-000000000001"})
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-12-31T11:00:00Z' WHERE id = ?`, session) // a live one refuses the merge
+	require.NoError(t, err)
+	at := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	wrote := db.OwnerLine{Conv: "c1", EntryID: "u1", At: at, Text: "do not merge yet"}
+	saved, err := d.SaveOwnerLines(db.OwnerSession{SessionID: session, WorkbenchID: b, Title: "Export", Since: at.Add(-time.Hour), ReadTo: at,
+		FirstSavedAt: at, SavedAt: at}, nil, []db.OwnerLine{wrote})
+	require.NoError(t, err)
+	require.True(t, saved)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		return db.SaveOwnerReadsTx(tx, 1, b, "/tmp", "task/export", map[int64]time.Time{session: at})
+	}))
+	_, err = d.Exec(`INSERT INTO watchman_items (kind, ref_kind, ref_id, session_id, workbench_id, question, state, outcome, round_id, created_at)
+		VALUES ('review_code', 'session', ?, ?, ?, '', 'done', 'approved', 1, '2026-12-31T10:00:00Z')`, session, session, b)
+	require.NoError(t, err)
+
+	_, err = Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+
+	got, lines, err := d.OwnerSessionSaved(session)
+	require.NoError(t, err)
+	assert.Equal(t, a, got.WorkbenchID)
+	assert.True(t, got.ReadTo.Equal(at), got.ReadTo)
+	require.Len(t, lines, 1)
+	assert.Equal(t, wrote.Text, lines[0].Text)
+	read, _, err := d.OwnerApprovals(ctx, a, "/tmp", "task/export")
+	require.NoError(t, err)
+	assert.True(t, read[session].Equal(at), read)
+	set, err := db.WatchmanMergeSet(ctx, d, db.MergeSetOf{WorkbenchID: a, SessionID: session, Branch: "task/export"})
+	require.NoError(t, err)
+	assert.Equal(t, []int64{session}, set)
+}

@@ -208,6 +208,7 @@ final class DeviceSettings {
         // A link made again starts with a silent first fetch.
         defaults.removeObject(forKey: SharedAlertPoster.postedDefaultsKey(hubID: hubID))
         defaults.removeObject(forKey: BoardFoldStore.key(hubID: hubID))
+        defaults.removeObject(forKey: WatchmanFoldStore.key(hubID: hubID))
         defaults.removeObject(forKey: ChatReadingPlaceStore.defaultsKey(scope: hubID))
         defaults.removeObject(forKey: InboxFreshStartClosed.key(hubID: hubID))
     }

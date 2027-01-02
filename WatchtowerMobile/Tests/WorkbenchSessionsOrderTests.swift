@@ -124,6 +124,22 @@ final class WorkbenchSessionsOrderTests: XCTestCase {
         XCTAssertFalse(menu.sections.first { $0.title == "Working" }?.rows.contains { $0.id == 33 } ?? false)
     }
 
+    /// A goal's sessions under their umbrella are in no section, whatever their state (#1509); the others stay in place.
+    func testSessionsUnderAnUmbrellaAreInNoSection() throws {
+        var snapshot = try demoSnapshot(now: now)
+        snapshot.watchmanSessions = [(10, 0), (11, 10), (13, 10), (17, 10)].map { id, umbrella in
+            WatchmanSession(
+                sessionID: id, targetID: 430, armed: true, umbrellaSessionID: umbrella,
+                goal: .init(targetID: 430, text: "Export settings", revision: 1, criteria: []))
+        }
+        let menu = try XCTUnwrap(WorkbenchMenuModel(workbenchID: DemoSeed.acmeID, snapshot: snapshot, now: now, asOf: nil))
+        XCTAssertEqual(menu.watchman.map(\.id), [10])
+        XCTAssertEqual(menu.watchman.first?.folded.map(\.id), [11, 13, 17], "the list's order: newest activity first")
+        XCTAssertEqual(menu.sections.map { $0.rows.map(\.id) }, [[12, 14], [24, 25], [15, 16]])
+        XCTAssertNil(menu.olderLabel)
+        XCTAssertFalse(menu.unattachedAsks.contains { $0.id == .ask(109) }, "a folded session's ask is not one without a session")
+    }
+
     func testEmptySectionsAreLeftOut() throws {
         var snapshot = try demoSnapshot(now: now)
         snapshot.sessions.removeAll { $0.workbenchID == DemoSeed.acmeID && $0.id != 10 }

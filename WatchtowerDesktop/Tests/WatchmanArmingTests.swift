@@ -1461,6 +1461,41 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertThrowsError(try control(h).inspect().find(button: Copy.takeBack))
     }
 
+    /// Taken back here while another session shows the goal: the button gives way to the line, and the answer stands
+    /// beside it until the line goes.
+    func testTakeBackUnderAnUmbrellaKeepsItsAnswerBesideTheLine() async throws {
+        let h = try await held()
+        let umbrella = try await h.pool.write { db -> Int64 in
+            let project = try XCTUnwrap(try Int64.fetchOne(db, sql: "SELECT project_id FROM targets WHERE id = ?",
+                                                           arguments: [h.target]))
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: h.target)
+            let umbrella = try TerminalSessionQueries.create(db, .init(
+                projectID: project, kind: .claude, title: "main", folderPath: "/tmp/acme",
+                agentSessionID: UUID().uuidString.lowercased())).id
+            try TestDatabase.setSessionTarget(db, session: umbrella, target: h.target)
+            try TestDatabase.setSessionTarget(db, session: h.session, target: task)
+            try TestDatabase.armWatchman(db, "target", h.target)
+            try TestDatabase.armWatchman(db, "session", umbrella)
+            return umbrella
+        }
+        await untilObserved { h.center.armedState(sessionID: h.session).umbrella == umbrella }
+        func strip() -> WatchmanArmControl {
+            WatchmanArmControl(center: h.center, scope: .session(h.session), workbench: "acme", style: .strip,
+                               umbrella: WatchmanUmbrellaLine(words: "With Watchman · “main”") {})
+        }
+        XCTAssertNoThrow(try strip().inspect().find(button: Copy.takeBack))
+        h.runner.reply("disarm", #"{"ok":true,"taken_at":"\#(Self.takenAt)","released":[12]}"#)
+        try await h.center.takeBack(sessionID: h.session)
+        XCTAssertEqual(h.center.armedState(sessionID: h.session).umbrella, umbrella)
+        XCTAssertThrowsError(try strip().inspect().find(button: Copy.takeBack))
+        XCTAssertNoThrow(try strip().inspect().find(WithWatchmanLink.self))
+        XCTAssertNoThrow(try strip().inspect().find(text: "Released with it: session 12"))
+
+        try await h.pool.write { try Self.disarmTarget($0, h.target) }
+        await untilObserved { !h.center.armedState(sessionID: h.session).isArmed }
+        XCTAssertNil(h.center.armNotice(.session(h.session)), "no old answer beside the button")
+    }
+
     /// Undo armed the session again but its guard may be missing: the strip
     /// says what the reply warns of, as after any hand-over.
     func testUndoShowsTheRepliesWarnings() async throws {
@@ -1705,6 +1740,111 @@ final class WatchmanArmingTests: XCTestCase {
         }
         XCTAssertEqual(width("Watchman · 88/188 tasks · 59 min"), width("Watchman · 88/188 tasks"))
         XCTAssertGreaterThan(width("Watchman · 7/10 tasks · 10 h"), width("Watchman · 7/10 tasks"))
+    }
+
+    /// The target handed over, with the session on it and two of its sub-sessions on a task: one shows the view.
+    private func heldWithSubSessions() async throws -> (held: Held, subs: [Int64]) {
+        let h = try await held(viaTarget: true)
+        let subs = try await h.pool.write { db -> [Int64] in
+            let project = try XCTUnwrap(try Int64.fetchOne(db, sql: "SELECT project_id FROM targets WHERE id = ?",
+                                                           arguments: [h.target]))
+            let task = try TestDatabase.insertWorkbenchTarget(db, projectID: project, parentID: h.target)
+            return try (0..<2).map { _ in
+                let sub = try TerminalSessionQueries.create(db, .init(
+                    projectID: project, kind: .claude, title: "sub", folderPath: "/tmp/acme",
+                    agentSessionID: UUID().uuidString.lowercased())).id
+                try TestDatabase.setSessionTarget(db, session: sub, target: task)
+                try db.execute(sql: "UPDATE terminal_sessions SET parent_session_id = ? WHERE id = ?", arguments: [h.session, sub])
+                return sub
+            }
+        }
+        await untilObserved { (subs + [h.session]).allSatisfy { h.center.armedState(sessionID: $0).goal != nil } }
+        return (h, subs)
+    }
+
+    /// One goal, one Watchman view: the others keep their own modes and are still Watchman's.
+    func testSubSessionIsCoveredButShowsItsOwnModes() async throws {
+        let (h, subs) = try await heldWithSubSessions()
+        XCTAssertEqual(h.center.heldSessions, [h.session])
+        XCTAssertNotNil(h.center.heldState(sessionID: h.session))
+        for sub in subs {
+            let state = h.center.armedState(sessionID: sub)
+            XCTAssertTrue(state.isArmed)
+            XCTAssertEqual(state.umbrella, h.session)
+            XCTAssertEqual(state.goalTarget, h.target)
+            XCTAssertNil(h.center.heldState(sessionID: sub))
+        }
+    }
+
+    /// The umbrella finishes: the next session of the goal takes the view (D7).
+    func testHeldMovesToTheNextSessionWhenTheUmbrellaFinishes() async throws {
+        let (h, subs) = try await heldWithSubSessions()
+        try await h.pool.write {
+            try $0.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-12-09T03:00:00Z' WHERE id = ?",
+                           arguments: [h.session])
+        }
+        await untilObserved { h.center.heldSessions == [subs[0]] }
+        XCTAssertFalse(h.center.armedState(sessionID: h.session).isArmed)
+        XCTAssertNil(h.center.armedState(sessionID: subs[0]).umbrella)
+        XCTAssertEqual(h.center.armedState(sessionID: subs[1]).umbrella, subs[0])
+    }
+
+    /// The owner is typing when the view moves to that session: the line in its terminal, the Workchat's draft and the
+    /// one in the goal's own chat all stay, and the view says a line waits in the terminal.
+    func testDraftsSurviveTheMoveOfTheView() async throws {
+        let (h, subs) = try await heldWithSubSessions()
+        let sub = subs[0]
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wt-move-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let (project, session) = try await h.pool.write { db -> (Int64, TerminalSession) in
+            try db.execute(sql: "UPDATE terminal_sessions SET folder_path = ? WHERE id = ?", arguments: [folder.path, sub])
+            let session = try XCTUnwrap(try TerminalSessionQueries.fetch(db, id: sub))
+            return (try XCTUnwrap(session.projectID), session)
+        }
+        let suite = "WatchmanArmingTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        let process = FakeTerminalSession()
+        let terminals = TerminalCenter(
+            makeProcess: { process },
+            signaller: ProcessGroupSignaller(signal: { _, _ in }, isAlive: { _ in false }, sleep: { _ in })
+        )
+        terminals.start(session, fresh: true)
+        let delivery = SessionLineDelivery(terminalCenter: terminals)
+        let control = SessionControl(dbPool: h.pool, terminalCenter: terminals, lineDelivery: delivery) { _ in nil }
+        let vm = WorkbenchesViewModel(dbPool: h.pool, cli: nil, defaults: defaults, terminalCenter: terminals,
+                                      lineDelivery: delivery, sessionControl: control)
+        vm.watchman = h.center
+        await vm.loadSessions(projectID: project)
+        let pool = h.pool
+        let engines = EmbeddedChatCenter { makeSurfaceEngine($0, dbPool: pool, ai: ScriptedAIService(), gate: $1) }
+        let chats = WatchmanChats(find: { _ in 1 }, make: { target, conversation in
+            WatchmanChat(targetID: target, conversationID: conversation, dbPool: pool, center: engines, writes: .fake(pool),
+                         decide: { _, _ in nil }, lockHeld: { _ in false })
+        })
+        var layout = WorkspaceLayout.default
+        layout.show(.session(h.session))
+        layout.split(with: .sessionChat(sub))
+        vm.setLayout(layout, projectID: project)
+        XCTAssertEqual(vm.layout(projectID: project).slots, [.sessionWatchman(h.session), .sessionChat(sub)])
+        try XCTUnwrap(vm.workchat(sessionID: sub)).typedDraft = "Keep the old name"
+        terminals.pasteHints.insert(sub)
+        let inputs = process.inputs
+        try await chats.chat(target: h.target).engine.typedDraft = "How far is it?"
+
+        try await h.pool.write { try TestDatabase.armWatchman($0, "session", sub) }
+        await untilObserved { h.center.heldSessions == [sub] }
+
+        XCTAssertEqual(vm.layout(projectID: project).slots, [.sessionWatchman(sub)])
+        let view = SessionWatchmanView(vm: vm, projectID: project, sessionID: sub)
+        let line = OwnerAsksViewModel.sentNote(into: session.kind.agent)
+        XCTAssertNoThrow(try view.inspect().find(text: Copy.takeBackFirst(h.center.armedState(sessionID: sub), note: line)))
+        XCTAssertEqual(terminals.states[sub], .running)
+        XCTAssertEqual(process.inputs, inputs, "nothing is typed over the line")
+        XCTAssertEqual(vm.workchat(sessionID: sub)?.draft, "Keep the old name")
+        let reopened = try await chats.chat(target: h.target).engine.draft
+        XCTAssertEqual(reopened, "How far is it?", "the goal's chat is the same one")
     }
 
     func testTargetArmedSessionHasNoTakeBack() async throws {

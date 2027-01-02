@@ -3,7 +3,7 @@ import Foundation
 /// A merge that waits for the owner (#3058): a queued `watchman_items` merge
 /// with `owner_merge_since` set, on a session or target still armed. The
 /// Inbox journal draws it first under Waiting for you, Home counts it.
-/// `card` is Go's stored `owner_merge_card` (api.OrchestratorMergeCard's
+/// `card` is Go's stored `owner_merge_card` (db.OwnerMergeCard's
 /// keys); nil when it is not JSON (an older writer), drawn as the
 /// placeholder card. `folder` is the checkout the merge was queued in (the
 /// item's pinned folder, else the workbench's home); empty when that folder
@@ -20,9 +20,11 @@ package struct WatchmanOwnerMerge: Identifiable, Equatable, Sendable {
         /// The pending "Settle anyway" waits: git could not read the umbrella
         /// task's repository. Go tries again.
         package let settleHeld: Bool
+        /// Why the merge is the owner's though the setting leaves it to Watchman (`WatchmanMergeReason`); "" = the setting.
+        package let reason: String
 
         enum CodingKeys: String, CodingKey {
-            case pr, base, branch, title
+            case pr, base, branch, title, reason
             case prURL = "pr_url"
             case hasCI = "has_ci"
             case notLandedAt = "not_landed_at"
@@ -37,7 +39,8 @@ package struct WatchmanOwnerMerge: Identifiable, Equatable, Sendable {
             title: String,
             hasCI: Bool,
             notLandedAt: Date?,
-            settleHeld: Bool = false
+            settleHeld: Bool = false,
+            reason: String = ""
         ) {
             self.pr = pr
             self.prURL = prURL
@@ -47,6 +50,7 @@ package struct WatchmanOwnerMerge: Identifiable, Equatable, Sendable {
             self.hasCI = hasCI
             self.notLandedAt = notLandedAt
             self.settleHeld = settleHeld
+            self.reason = reason
         }
 
         package init(from decoder: Decoder) throws {
@@ -61,6 +65,8 @@ package struct WatchmanOwnerMerge: Identifiable, Equatable, Sendable {
             notLandedAt = try box.decodeIfPresent(String.self, forKey: .notLandedAt)
                 .flatMap { $0.isEmpty ? nil : AutomationDates.parse($0) ?? .distantPast }
             settleHeld = try box.decodeIfPresent(Bool.self, forKey: .settleHeld) ?? false
+            // Only a string is a reason: another type must not cost the owner the card.
+            reason = (try? box.decodeIfPresent(String.self, forKey: .reason)) ?? ""
         }
 
         /// The stored JSON, or nil when it does not decode.

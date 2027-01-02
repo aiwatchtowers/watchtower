@@ -47,12 +47,14 @@ struct SessionRowModel: Equatable, Identifiable {
     /// `from #<id>` on a sub-session (the list is flat); nil on a top-level
     /// session.
     let fromParent: String?
+    /// The session it came from; nil on a top-level session.
+    let parentID: Int64?
     /// `SessionRowView`'s icon: the state dot, or Watchman's shield in its place.
     let dot: FlatRowIcon
 
     /// `asOf`: the Mac's data's time while it is asleep; a live session's
     /// time then reads "as of …" instead of counting on. `withWatchman`:
-    /// Watchman has it, as in the list's own block.
+    /// Watchman has it and it is not under an umbrella: the one session of its goal with the shield.
     init(_ session: TerminalSessionState, now: Date, asOf: Date? = nil, withWatchman: Bool = false) {
         let since = session.live ? session.stateAt : session.lastActiveAt
         let stateCaption = session.isStartInFlight ? "Starting" : session.stateCaption
@@ -72,6 +74,7 @@ struct SessionRowModel: Equatable, Identifiable {
 
         folderLabel = session.folder.flatMap { $0.isEmpty ? nil : $0 }
         fromParent = session.parentSessionID.map { "from #\($0)" }
+        parentID = session.parentSessionID
         var items = [MetaItem(text: caption, tone: tone, role: .session(isWaiting: isWaiting))]
         dot = withWatchman ? .watchman : .session(tone: tone, isRing: session.isRing)
         if withWatchman {
@@ -313,8 +316,8 @@ struct WorkbenchMenuModel {
     /// The branch, "detached", or nil when the Mac has none yet.
     let branch: String?
     let boardCounts: [BoardCountItem]
-    /// The sessions Watchman has, whatever their state, newest activity first: the With Watchman block. A session is
-    /// here or in its state's section, never in both.
+    /// The sessions Watchman has, whatever their state, newest activity first: the With Watchman block, a row a goal
+    /// with its other sessions folded under it. A session is here or in its state's section, never in both.
     let watchman: [WatchmanListRow]
     /// The non-empty sections, in the panel's order; rows newest first.
     let sections: [SessionSection]
@@ -348,12 +351,11 @@ struct WorkbenchMenuModel {
             .sorted { $0.lastActiveAt != $1.lastActiveAt ? $0.lastActiveAt > $1.lastActiveAt : $0.id > $1.id }
         var bySection: [Group: [TerminalSessionState]] = [:]
         let armed = Dictionary(snapshot.watchmanSessions.filter(\.armed).map { ($0.sessionID, $0) }) { first, _ in first }
-        var watchman: [WatchmanListRow] = []
+        var covered: [(record: WatchmanSession, session: TerminalSessionState)] = []
         for session in sessions {
             var group = Group(session, continues: SessionInputModel.waitsToContinue(session, in: snapshot, typing: typing))
             if let record = armed[session.id] {
-                watchman.append(WatchmanListRow(
-                    record, session: session, now: now, asOf: asOf, publishedAt: snapshot.watchmanPublishedAt[session.id]))
+                covered.append((record, session))
                 continue
             }
             if group == .ended, now.timeIntervalSince(Self.endedAt(session)) > Self.endedWindow {
@@ -361,7 +363,7 @@ struct WorkbenchMenuModel {
             }
             bySection[group, default: []].append(session)
         }
-        self.watchman = watchman
+        watchman = Self.watchmanRows(covered, snapshot: snapshot, now: now, asOf: asOf)
         // Ended and older read newest end first; the rest keep the panel's last-activity order.
         for group in [Group.ended, .older] {
             bySection[group]?.sort {
@@ -384,6 +386,22 @@ struct WorkbenchMenuModel {
             .sorted(by: WorkbenchReplicaSnapshot.newestFirst)
         closedLabel = closedAsks.isEmpty ? nil : "\(closedAsks.count) closed"
         sessionsEmptyText = sessions.isEmpty ? "No sessions yet" : nil
+    }
+
+    /// A row for each session without an umbrella, the sessions that name it folded under it. One whose umbrella has no
+    /// such row here (not published, in another workbench, or its own record is not here yet) keeps a row of its own.
+    private static func watchmanRows(
+        _ covered: [(record: WatchmanSession, session: TerminalSessionState)], snapshot: WorkbenchReplicaSnapshot, now: Date, asOf: Date?
+    ) -> [WatchmanListRow] {
+        let umbrellas = Set(covered.filter { $0.record.umbrellaSessionID == 0 }.map(\.session.id))
+        let under = Dictionary(grouping: covered.filter { umbrellas.contains($0.record.umbrellaSessionID) }) { $0.record.umbrellaSessionID }
+        return covered.filter { !umbrellas.contains($0.record.umbrellaSessionID) }.map { record, session in
+            let others = under[session.id] ?? []
+            return WatchmanListRow(
+                record, session: session, now: now, asOf: asOf, publishedAt: snapshot.watchmanPublishedAt[session.id],
+                folded: others.map { SessionRowModel($0.session, now: now, asOf: asOf) },
+                foldWaiting: others.count { $0.record.waitsForOwner })
+        }
     }
 
     /// Where a session sits in the list, by the Mac's state (#1788, Now's

@@ -22,7 +22,9 @@ func orchestratorTime(t time.Time) string { return t.UTC().Format(time.RFC3339) 
 // OrchestratorTurnAccess is what a console turn's tools may do, as its
 // starter said: Origin (orchestrator.OriginMac, OriginPhone, or anything else
 // = reads only), Grants (the phone's JSON grants) and SentAt (RFC 3339, the
-// phone's send time). The turn's MCP child reads it from the turn's row.
+// phone's send time). A check-in's Grants say how many of the owner's lines its
+// prompt read in each session (orchestrator.CheckinGrants). The turn's MCP child
+// reads it from the turn's row.
 // PickDropped says the chat's (or the message's) model pick was not offered
 // and the turn ran on Auto; the phone's feed marks the message with it.
 type OrchestratorTurnAccess struct {
@@ -51,6 +53,18 @@ func InsertOrchestratorTurnTx(tx *sql.Tx, turnID string, conv, ownerMessageID in
 	return nil
 }
 
+// RenewOrchestratorTurnTx gives turn turnID of conversation conv the access and
+// the time of a new run of it, under the same owner message: a check-in's slot
+// reruns with its turn id, and the new run reads the owner's lines anew.
+func RenewOrchestratorTurnTx(tx *sql.Tx, turnID string, conv int64, access OrchestratorTurnAccess, at time.Time) error {
+	if _, err := tx.Exec(`UPDATE orchestrator_turns SET created_at = ?, origin = ?, grants = ?, sent_at = ?, pick_dropped = ?
+		WHERE conversation_id = ? AND turn_id = ?`, at.UTC().Format(time.RFC3339Nano),
+		access.Origin, access.Grants, access.SentAt, access.PickDropped, conv, turnID); err != nil {
+		return fmt.Errorf("renewing orchestrator turn %q: %w", turnID, err)
+	}
+	return nil
+}
+
 // OrchestratorTurn finds turn turnID of conversation conv.
 func OrchestratorTurn(q Querier, conv int64, turnID string) (OrchestratorTurnRecord, bool, error) {
 	var r OrchestratorTurnRecord
@@ -68,7 +82,8 @@ func OrchestratorTurn(q Querier, conv int64, turnID string) (OrchestratorTurnRec
 // OrchestratorTurnRecordedAt is when turn turnID of conversation conv was
 // recorded: the moment its `ai query` composed it, so the turn's MCP child
 // judges a phone turn's age (orchestrator.TurnOrigin) on the same clock
-// reading as the prompt's stale note. found is false without the row; an
+// reading as the prompt's stale note. For a check-in it is the moment before
+// its prompt's owner lines were read (orchestrator.CheckinOwner.Since). found is false without the row; an
 // unreadable time is an error.
 func OrchestratorTurnRecordedAt(q Querier, conv int64, turnID string) (at time.Time, found bool, err error) {
 	var raw string

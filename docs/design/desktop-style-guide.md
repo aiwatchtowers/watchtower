@@ -42,7 +42,7 @@ Shadows exist only on floating buttons (`FloatingButtonLabel`).
 |---|---|---|
 | `.buttonStyle(.kitPrimary)` | `.borderedProminent` | the one prominent action of a screen or popover |
 | `.kitSecondary` | `.bordered` | ordinary actions: card fill, hover fill. `KitButtonMetrics` is the size table shared by the soft and destructive buttons |
-| `.kitQuiet` | `.borderless`, `.plain` text buttons | low-emphasis text actions. By convention (no lint rule) new code uses `.kitQuiet` / `.kitSecondary` instead of `.borderless` / `.plain` |
+| `.kitQuiet` | `.borderless`, `.plain` text buttons | low-emphasis text actions; `KitQuietButtonStyle(truncates: true)` where a long name may be cut. By convention (no lint rule) new code uses `.kitQuiet` / `.kitSecondary` instead of `.borderless` / `.plain` |
 | `.kitDestructive` | red bordered buttons | delete, discard; confirm first |
 | `.kitIcon(isOn:)` | icon buttons | header and toolbar icon buttons, toggled or not |
 | `ScreenHelpButton` | — | the menu's "?": help with the tab beside it. There is one, in the window's menu column; a tab never adds its own, only its questions in `ScreenHelpTable` |

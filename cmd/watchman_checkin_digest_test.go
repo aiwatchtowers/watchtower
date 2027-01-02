@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
+	"watchtower/internal/ownerlines"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/watchmangoal"
 )
@@ -198,6 +199,34 @@ func TestCheckinDigest_UnreadReplyKeepsTheSlotQuiet(t *testing.T) {
 	turn("the reply can be read now")
 	quiet("nothing new")
 	assert.NotContains(t, strings.Join(f.logs, "\n"), "secret", "ids only (FILES-01)")
+}
+
+// What the owner wrote in a session is an event: the slot is not quiet. A
+// session that stays unread is one fixed mark, and the same lines are none.
+func TestCheckinDigest_OwnerLineChangesIt(t *testing.T) {
+	f := newDigestFixture(t)
+	digest := func(err error, texts ...string) string {
+		t.Helper()
+		h := f.digestHost()
+		h.lines = func(_ context.Context, id int64) (ownerlines.Read, error) {
+			r := ownerlines.Read{SessionID: id}
+			for i, text := range texts {
+				r.Lines = append(r.Lines, db.OwnerLine{At: checkinRunNow.Add(time.Duration(i) * time.Second), Text: text})
+			}
+			return r, err
+		}
+		got, derr := checkinDigest(context.Background(), f.d, h, f.goal, checkinRunNow)
+		require.NoError(t, derr)
+		return got
+	}
+	none, one := digest(nil), digest(nil, "do not merge yet")
+	assert.NotEqual(t, none, one)
+	assert.Equal(t, one, digest(nil, "do not merge yet"))
+	assert.NotEqual(t, one, digest(nil, "do not merge yet", "merge it now"))
+	unread := digest(ownerlines.ErrUnread)
+	assert.NotEqual(t, none, unread, "a failed read is never no lines")
+	assert.Equal(t, unread, digest(ownerlines.ErrGone, "left of another conversation"))
+	assert.NotNil(t, watchmanCheckinHost(&config.Config{}, f.d, "", nil).lines, "the daemon reads them")
 }
 
 // Two sessions on one task take turns: the block names the one active last,

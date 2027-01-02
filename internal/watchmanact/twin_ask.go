@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchman"
 	"watchtower/internal/workbenchfolders"
 )
@@ -36,6 +37,9 @@ const (
 	HandedPrefix = db.WatchmanHandedPrefix
 	// CheckAnswerText answers a check the twin cannot run.
 	CheckAnswerText = "The owner is away — verify what you can yourself (tests, screenshots, make desktop-shots) and continue"
+	// checkOwnerWrote follows it in a session the owner wrote in since its
+	// hand-over.
+	checkOwnerWrote = ". What the owner wrote in this session comes first: if they said to wait with this, wait."
 	// LearningReason parks a permission prompt of a workbench Watchman is
 	// still learning; its other items wait queued (RunOnce).
 	LearningReason = "Watchman is still learning this workbench"
@@ -79,7 +83,7 @@ const (
 	// longer armed.
 	startTakenBack    = "Next session not started: Watchman was taken back"
 	startFailedPrefix = "starting the next session: "
-	handoverBriefHead = "The previous session on this target handed its work over to a new session:\n\n"
+	handoverBriefHead = sessionfeed.WatchmanPrefix + "The previous session on this target handed its work over to a new session:\n\n"
 )
 
 // limitReasons are the park reasons of the hard limits: the ask-text table's
@@ -184,7 +188,19 @@ func (t *Twin) handle(ctx context.Context, it db.WatchmanItem) {
 	}
 	switch it.Kind {
 	case "check":
-		j.answerText(ctx, p, CheckAnswerText, j.outcome(OutcomeAnswered))
+		// No model weighs the owner's lines here: the agent is told to.
+		lines, ok := j.ownerLines(ctx)
+		if !ok {
+			return
+		}
+		text := CheckAnswerText
+		if len(lines) > 0 {
+			text += checkOwnerWrote
+		}
+		if !j.ownerQuietSince(ctx) {
+			return
+		}
+		j.answerText(ctx, p, text, j.outcome(OutcomeAnswered))
 	case "review_doc":
 		j.decideReviewDoc(ctx, p)
 	case "handover":
@@ -385,6 +401,9 @@ func (j *job) decideHandover(ctx context.Context, p asks.Payload) {
 // the item's Fact: it leads the model's situation, never the label call's
 // text or the precedent search; with it the owner choice — the whole reply,
 // or one question's answer of several — parks the item before any mapping.
+// The model reads what the owner wrote in the session (ownerLines), and nothing
+// it chose is applied once he wrote more (ownerQuietSince); a hard limit parks
+// whatever he wrote.
 // It returns true with j.dec set when the caller answers with the choice;
 // false when the item was parked, handed, queued again or lost.
 func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact string) bool {
@@ -403,6 +422,11 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact
 	it.WorkbenchID, it.DecidedBefore = j.it.WorkbenchID, j.now()
 	it.Fact, it.Contract = fact, fact != ""
 	it.ItemID, it.SessionID, it.TargetID = j.it.ID, j.it.SessionID, j.it.TargetID
+	lines, ok := j.ownerLines(ctx)
+	if !ok {
+		return false
+	}
+	it.OwnerLines = lines
 	dec, err := j.t.d.Decide(ctx, it)
 	if err != nil {
 		j.decideFailed(ctx, err)
@@ -410,7 +434,9 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact
 	}
 	j.dec = &dec
 	if fact != "" && (isOwner(dec.Choice) || answersOwner(p, dec.Choice)) {
-		j.park(ctx, reasonGoalLeavesToOwner)
+		if j.ownerQuietSince(ctx) {
+			j.park(ctx, reasonGoalLeavesToOwner)
+		}
 		return false
 	}
 	if l, ok := watchman.AskParkedBy(text + "\n" + dec.Choice); ok {
@@ -419,15 +445,30 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact
 	}
 	// The label after the model sees the whole situation, options included,
 	// with the choice.
-	if j.labelParks(ctx, situation+"\n"+watchman.Redact(dec.Choice)) {
+	if j.labelParks(ctx, situation+"\n"+watchman.Redact(dec.Choice)) || !j.ownerQuietSince(ctx) {
 		return false
 	}
 	if dec.Handoff == watchman.HandoffOwnerOnly {
-		o := j.outcome(OutcomeHanded)
-		j.answerText(ctx, p, HandedPrefix+watchman.Clip(strings.TrimSpace(dec.Rationale), errorTextLimit), o)
+		j.handBack(ctx, p, dec)
 		return false
 	}
 	return true
+}
+
+// handBack leaves the step to the owner: the ask is answered with what he must
+// do. A document review takes no text answer, so it is left as park leaves it:
+// its ask open and its session told, the item released while its loop runs.
+func (j *job) handBack(ctx context.Context, p asks.Payload, dec watchman.Decision) {
+	o := j.outcome(OutcomeHanded)
+	if j.it.Kind != "review_doc" {
+		j.answerText(ctx, p, HandedPrefix+watchman.Clip(strings.TrimSpace(dec.Rationale), errorTextLimit), o)
+		return
+	}
+	if j.loopReopened() {
+		j.release()
+		return
+	}
+	j.finishParked(ctx, o)
 }
 
 // labelParks runs the light-tier check on text and parks when it says so,
@@ -453,13 +494,13 @@ func (j *job) labelParks(ctx context.Context, text string) bool {
 }
 
 // decideFailed handles a Decide error: a provider refusal is retried once
-// after ProviderRetry, then parked with the provider's reason; anything
-// else is a failed attempt.
+// after ProviderRetry, then parked with the provider's reason, as is one of the
+// MaxAttempts-th attempt; anything else is a failed attempt.
 func (j *job) decideFailed(ctx context.Context, err error) {
 	var f *providers.Failure
 	if ctx.Err() == nil && errors.As(err, &f) && providerRefused(f) {
 		reason := refusedPrefix + watchman.Clip(f.Error(), errorTextLimit)
-		if strings.HasPrefix(j.it.Error, refusedPrefix) {
+		if strings.HasPrefix(j.it.Error, refusedPrefix) || j.it.Attempts >= MaxAttempts {
 			j.park(ctx, reason)
 			return
 		}
@@ -492,13 +533,17 @@ func providerRefused(f *providers.Failure) bool {
 // meanwhile, or a spec or plan review with questions, which parks before
 // decideReviewDoc's busy check) is released instead (loopReopened), every
 // ReleaseBackoff, and decided again once the loop ends.
-func (j *job) park(ctx context.Context, reason string) {
+func (j *job) park(ctx context.Context, reason string) { j.parkAs(ctx, reason, "") }
+
+// parkAs is park with errText as the item's error, by which a reader knows
+// this kind of park.
+func (j *job) parkAs(ctx context.Context, reason, errText string) {
 	if j.it.Kind == "review_doc" && j.loopReopened() {
 		j.release()
 		return
 	}
 	o := j.outcome(OutcomeParked)
-	o.ParkReason = reason
+	o.ParkReason, o.Error = reason, errText
 	j.parked = &o
 	if j.perm != nil {
 		j.closePermission(ctx, false, o, "")

@@ -4139,3 +4139,19 @@ Entry format:
 - rule-gap (candidate, dim 6): *a fix that hangs on a text view's change notification lists every writer of its text (typing, storage edit, `string =`, undo, picker accept, outside write) and says for each whether the notification fires.*
 - rule-gap (candidate, dim 7): *a test's doc comment names only the cases the test asserts.*
 - outcome: TBD
+
+## 2027-01-02 — wt/session-4-4 (#1509, 9b6a977625: sub-sessions open as themselves, one Watchman view per goal on the Mac and the iPhone, the owner's lines read before Watchman's decisions, merges and check-ins; panel: two prosecutors (Go 7, Swift 5) + codex (14) + silent-failure-hunter (3) + pr-test-analyzer (7) + code-reviewer (8) + 3 guards red in the full run; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: whether a log that looks whole still needs OpenCode's export before a decision. Settled: no export, a log with a hole is a failed read; the silent end of a dead plugin is a named limit. [2]
+- contested: a contradiction inside a prompt whose version the branch had already raised. No second raise: the number in main is the one that counts. [6]
+- false-positive: the 60 s hold said to lose a line at second 59; the line is read before the model and again before the write. [6]
+- false-positive: half of "a typed nil passes == nil": one of the two fields is a concrete pointer. [6]
+- miss: two fix rules in the findings were wrong in a way a reader of the writers sees at once: the app joins its two start sentences with a space, not a line break; and the phone cannot tell an old Mac by a missing key that Go omits when it is 0. Found by the judge. [6]
+- miss: a prefix match taken over from a learning feature (dropping too much costs nothing there) into a safety reader (dropping is the failure); seen only by the silent-failure lens, after 17 task reviews. [6]
+- weak-dimension: 6, at the seams: each task review checked its own path; the last look before an effect was missing in two sibling tools whose third had it.
+- rule-gap (candidate, dim 6): *a filter reused by a reader that must not lose the owner's words is checked against the exact strings its writers produce; a prefix match is a finding.*
+- rule-gap (candidate, dim 4): *a wire field whose absence means "an older peer" has no omitempty.*
+- rule-gap (candidate, dim 6): *when one of several sibling effects gets a check right before it acts, the review lists the siblings and says for each whether it has it.*
+- miss: the fix of the prefix match was itself judged by a claim ("the app never types that") nobody checked; Watchman's own starts do type it. The verify round found it by listing every writer. [6]
+- miss: a new query scanned a nullable column into an integer: with one session of no workbench the whole prune failed. Every fixture had a workbench; found by codex in the verify round. [6]
+- outcome: TBD

@@ -44,6 +44,33 @@ final class WatchmanSessionDecodingTests: XCTestCase {
         XCTAssertTrue(older.hasOwnArming)
     }
 
+    /// A session another one of its goal stands for names that umbrella, and says when it waits for the owner; an older
+    /// tower has neither key.
+    func testUmbrellaAndWaitsForOwner() throws {
+        let under = try decode("""
+        {"session_id":14,"target_id":320,"armed":true,"armed_session_id":12,"umbrella_session_id":12,"waits_for_owner":true,
+        "merging":{"value":"all","source":"project"}}
+        """)
+        XCTAssertEqual(under.umbrellaSessionID, 12)
+        XCTAssertTrue(under.waitsForOwner)
+        let without = try decode(#"{"session_id":12,"target_id":318,"armed":true,"merging":{"value":"all","source":"project"}}"#)
+        XCTAssertEqual(without.umbrellaSessionID, 0)
+        XCTAssertFalse(without.waitsForOwner)
+    }
+
+    /// The umbrella itself has the key with 0; without the key the tower is from before umbrellas.
+    func testKnowsUmbrellasByTheKey() throws {
+        for (key, umbrella, knows) in [
+            ("", Int64(0), false), (#""umbrella_session_id":0,"#, 0, true), (#""umbrella_session_id":7,"#, 7, true)
+        ] {
+            let record = try decode(
+                #"{"session_id":12,"target_id":318,"armed":true,\#(key)"merging":{"value":"all","source":"project"}}"#)
+            XCTAssertEqual(record.umbrellaSessionID, umbrella, key)
+            XCTAssertEqual(record.knowsUmbrellas, knows, key)
+        }
+        XCTAssertTrue(WatchmanSession(sessionID: 12).knowsUmbrellas)
+    }
+
     /// Decisions, a criterion's history, drafted-from, and a task's Serves and Changes (task 10b).
     func testDecisionsHistoryServesAndChanges() throws {
         let record = try decode("""

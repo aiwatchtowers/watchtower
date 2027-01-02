@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -99,6 +100,14 @@ type watchmanSessionPayload struct {
 	// through (ArmedTargetID is then that session's target, if any): Take back
 	// does not apply to it either.
 	ArmedSessionID int64 `json:"armed_session_id,omitempty"`
+	// UmbrellaSessionID is the session that shows the Watchman view of the
+	// goal this one shows too (db.WatchmanUmbrellas); 0 on that session
+	// itself, without a goal and when not handed over. The key is always
+	// there: a record without it comes from a Mac that knows no umbrellas.
+	UmbrellaSessionID int64 `json:"umbrella_session_id"`
+	// WaitsForOwner: Watchman has the session and something in it waits for
+	// the owner (db.WatchmanSessionsWaiting).
+	WaitsForOwner bool `json:"waits_for_owner,omitempty"`
 	// Instruction is the session's own, which the phone edits whole.
 	Instruction string          `json:"instruction,omitempty"`
 	Goal        *watchmanGoal   `json:"goal,omitempty"`
@@ -213,15 +222,23 @@ func watchmanReviews(s db.WatchmanSettings) map[string]watchmanReview {
 func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, error) {
 	var records []watchmanSessionPayload
 	err := readTx(ctx, s.d, func(tx *sql.Tx) error {
-		published, err := s.sessions.published(ctx, tx)
-		if err != nil || len(published) == 0 {
-			return err
-		}
 		armings, err := db.WatchmanSessionArmings(ctx, tx)
 		if err != nil {
 			return err
 		}
-		goals := map[int64]*watchmanGoal{}
+		published, err := s.sessions.publishedWith(ctx, tx, armings)
+		if err != nil || len(published) == 0 {
+			return err
+		}
+		goals := &shownGoals{tx: tx, targets: map[int64]int64{}, goals: map[int64]*watchmanGoal{}}
+		umbrellas, err := watchmanUmbrellas(ctx, tx, armings, goals)
+		if err != nil {
+			return err
+		}
+		waiting, err := db.WatchmanSessionsWaiting(ctx, tx, slices.Collect(maps.Keys(armings)))
+		if err != nil {
+			return err
+		}
 		settings := map[int64]db.WatchmanSettings{}
 		for _, p := range published {
 			if p.finished {
@@ -234,19 +251,13 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 			if a, ok := armings[p.id]; ok {
 				out.Armed, out.Since, out.ArmedBy, out.ArmedTargetID = true, &wire.Time{Time: a.ArmedAt}, a.ArmedBy, a.TargetID
 				out.ArmedSessionID = a.SessionID
+				out.UmbrellaSessionID, out.WaitsForOwner = umbrellas[p.id], waiting[p.id]
 			}
 			if p.targetID != nil {
 				out.TargetID = *p.targetID
-				shown, err := watchmangoal.ShownGoalTarget(ctx, tx, p.id, out.TargetID)
-				if err != nil {
+				if out.Goal, err = goals.of(ctx, p.id, out.TargetID); err != nil {
 					return err
 				}
-				if _, ok := goals[shown]; !ok {
-					if goals[shown], err = readWatchmanGoal(ctx, tx, shown); err != nil {
-						return err
-					}
-				}
-				out.Goal = goals[shown]
 			}
 			set, ok := settings[p.workbenchID]
 			if !ok {
@@ -281,6 +292,70 @@ func (s *watchmanSessionSource) Items(ctx context.Context) ([]hubslices.Item, er
 		items = append(items, hubslices.Item{ID: strconv.FormatInt(r.SessionID, 10), Payload: b})
 	}
 	return items, nil
+}
+
+// shownGoals reads the goal each session shows, each session and each goal
+// once.
+type shownGoals struct {
+	tx      *sql.Tx
+	targets map[int64]int64 // session -> watchmangoal.ShownGoalTarget
+	goals   map[int64]*watchmanGoal
+}
+
+// of is the goal that session, on target, shows; nil when it has none.
+func (g *shownGoals) of(ctx context.Context, session, target int64) (*watchmanGoal, error) {
+	shown, ok := g.targets[session]
+	if !ok {
+		var err error
+		if shown, err = watchmangoal.ShownGoalTarget(ctx, g.tx, session, target); err != nil {
+			return nil, err
+		}
+		g.targets[session] = shown
+	}
+	if _, ok := g.goals[shown]; !ok {
+		goal, err := readWatchmanGoal(ctx, g.tx, shown)
+		if err != nil {
+			return nil, err
+		}
+		g.goals[shown] = goal
+	}
+	return g.goals[shown], nil
+}
+
+// watchmanUmbrellas is db.WatchmanUmbrellas of every session Watchman covers,
+// published or not, workbench by workbench.
+func watchmanUmbrellas(ctx context.Context, tx *sql.Tx, armings map[int64]db.WatchmanSessionArming, goals *shownGoals) (map[int64]int64, error) {
+	benches := map[int64][]db.UmbrellaCandidate{}
+	err := scanRows(ctx, tx, `SELECT id, COALESCE(project_id, 0), target_id, COALESCE(parent_session_id, 0)
+		FROM terminal_sessions WHERE finished_at IS NULL AND target_id IS NOT NULL AND `+db.NotDeletingSQL, nil, func(r *sql.Rows) error {
+		var c db.UmbrellaCandidate
+		var bench int64
+		if err := r.Scan(&c.SessionID, &bench, &c.TargetID, &c.ParentID); err != nil {
+			return err
+		}
+		if a, ok := armings[c.SessionID]; ok {
+			c.OwnRow = a.OwnRow()
+			benches[bench] = append(benches[bench], c)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := map[int64]int64{}
+	for _, list := range benches {
+		for i, c := range list {
+			goal, err := goals.of(ctx, c.SessionID, c.TargetID)
+			if err != nil {
+				return nil, err
+			}
+			if goal != nil {
+				list[i].GoalTarget = goal.TargetID
+			}
+		}
+		maps.Copy(out, db.WatchmanUmbrellas(list))
+	}
+	return out, nil
 }
 
 // readWatchmanGoal is target's goal; nil when it has none.

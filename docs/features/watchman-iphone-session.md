@@ -8,11 +8,13 @@ Specs: `docs/superpowers/specs/2026-12-26-phone-watchman-design.md`, `docs/super
 
 Kit `WatchmanSession` decodes the record `watchman_session-<session>`. `WatchmanSessionViewModel` (one per session, from `WatchmanSessionCenter`) and `WatchmanGoalForm` hold the screen. `SessionScreen` opens everywhere a session opens.
 
-- **Armed with a goal**: the Watchman screen (goal card, **Chat with Watchman**, latest journal lines). Otherwise the workchat.
+- **Armed with a goal, and no other session shows it**: the Watchman screen (goal card, **Chat with Watchman**, latest journal lines). Otherwise the workchat.
+- **The goal's other sessions** (`umbrella_session_id` of the record) open their own workchat, where the owner can write. A line on top, **With Watchman · “…”** (`WithWatchmanLine`), opens the session that has the Watchman screen. The Watchman menu stays as the shield in the header.
+- **When the goal's Watchman screen moves** to another session, an open overview, chat or drill-in follows it (`GoalFollow`, `AppNavigation.goalsOnScreen`). An older tower sends no umbrella: each session of the goal has the Watchman screen, and an open screen stays with its own session.
 - **The goal shown** may stand above the session's own task (`watchmangoal.ShownGoalTarget`, the Mac's `shownGoalTarget`), when it is held through a target or its parent. Progress, chat and **Goal and criteria…** then belong to that target. The chat pane is keyed on it, so a move opens the new chat.
 - **Armed without a goal**: the workchat; **Goal and criteria…** sends `watchman_goal_edit`, **Instruction…** `watchman_instruction_edit`.
 - **A reached goal** shows **Finish**, **New goal…** and **Progress** over the workchat.
-- **The ⋯ menu** has **Hand to Watchman** while not armed; while armed **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** and **Take back**.
+- **The ⋯ menu** has **Hand to Watchman** while not armed; while armed **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** and **Take back**. A session held only through its parent or target has neither **Instruction…** nor **Take back** (`hasOwnArming`).
 - **Journal for this session** is the record's `journal`: today's finished items this session raised itself, merges left out, at most 50 (`watchmangoal.LoadJournals`). `[]` is nothing today; a failed read or an older tower sends no field, shown as "Journal unavailable", never as the goal's shared timeline (`TestWatchmanSessionSlice_JournalAbsentOnlyWhenUnread`, `TestWatchmanSessionSlice_JournalIsTheSessionsOwn`).
 - **Take back** shows a toast for 8 s. Its **Undo** works only until 30 s after the applied take back (the tower keeps it 38 s) and sends `taken_at` back unchanged. A session still held through a target above gets the "#N is still handed over…" line instead.
 - Progress, task and criterion pages hang off the session screen, so a take back elsewhere keeps them open; they say "gone" when their item leaves the record.
@@ -21,7 +23,7 @@ Kit `WatchmanSession` decodes the record `watchman_session-<session>`. `Watchman
 
 Watchman always has the shield (`shield.lefthalf.filled`), never colour alone.
 
-- A workbench lists its armed sessions in **With Watchman** below **Asks**. The workchat header has a shield button exactly when **⋯** has **Hand to Watchman**. A board target has a **Watchman** button, and **New session** has **Who runs it** (**Me**, **Watchman**).
+- A workbench lists its armed sessions in **With Watchman** below **Asks**: one row per goal, and under it a line such as **2 sessions** with **1 waiting for you** that opens the goal's other sessions (`WatchmanFoldStore` keeps it per tower and goal, on this phone only). A session whose umbrella is not in the list has a row of its own. The workchat header has a shield button exactly when **⋯** has **Hand to Watchman**. Of a board target's **Sessions on it** only the session that shows the goal has the shield. A board target has a **Watchman** button, and **New session** has **Who runs it** (**Me**, **Watchman**).
 - **Start with Watchman** sends `watchman_start`; the form's draft is `watchman_start_draft`. The tower answers `held` with the session as soon as it runs. A launch slower than the handler's deadline answers `held` without a session, and the id comes with the late final echo.
 - One start of either kind per target or workbench is on its way at a time: another press sends nothing.
 - **A start that did not finish** stays on the phone with its goal and criteria. Only **Dismiss**, an applied hand-over, a record that shows it, or a new Watchman start of the same target or workbench removes it. An ordinary start never does. A start whose target left the board shows in New session, and a new start there does not remove it. **Not delivered** offers no **Retry** for a start the tower answered and never finished.

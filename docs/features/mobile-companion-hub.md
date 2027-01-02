@@ -4,7 +4,7 @@ The phone's view of the hub, and the Mac's screens over it. Part of [mobile-comp
 
 ## Session records (`terminal_session`)
 
-Built by `internal/hub/slices/sources/terminal_session.go` for each agent session of a published workbench: every live one plus the newest 50 by `last_active_at` per workbench. Shell sessions are not published.
+Built by `internal/hub/slices/sources/terminal_session.go` for each agent session of a published workbench: every live one and every unfinished one Watchman covers, plus the newest 50 by `last_active_at` per workbench. Shell sessions are not published.
 
 - **`starting`** is true while the hub holds a new session's start in flight. A missing key reads false.
 - **`folder` and `parent_session_id`** appear only for a workbench with more than one live folder and for a sub-session. The phone shows the folder after the state caption, and a sub-session flat, as `from #<id>`.

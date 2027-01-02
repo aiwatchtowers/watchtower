@@ -184,6 +184,7 @@ struct WorkbenchesView: View {
                     }
                 }
             },
+            // Shows the Watchman view; the goal's other sessions open in their own modes.
             isWithWatchman: { vm.watchman?.heldSessions?.contains($0.id) == true },
             setTarget: { session, targetID in
                 Task { await vm.setSessionTarget(session, targetID: targetID) }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -224,6 +225,41 @@ func ownerEvidence(text string) (string, bool) {
 	}
 	words := strings.TrimSpace(flat[i+len(correctionMarker):])
 	return words, words != ""
+}
+
+// DoubtMark opens a text of OwnerWords that may hold words that are not the
+// owner's: the harness's, a command's output, or an agent's beside a
+// correction.
+const DoubtMark = "[part of this message may not be the owner's] "
+
+// bashOutputRe is one whole output element of a "!" command.
+var bashOutputRe = regexp.MustCompile(`(?s)<bash-stdout>.*?</bash-stdout>|<bash-stderr>.*?</bash-stderr>`)
+
+// OwnerWords is what the owner wrote in an owner entry, for a reader that must
+// not lose a line of his: unlike ownerEvidence it drops a record only when all
+// of it is someone else's ("" then): nothing but the output of "!" commands, or
+// one that opens as a teammate envelope or an agent message. A record that
+// holds a harness marker, a command's output beside other text, text before a
+// Watchman correction or more than one correction is kept whole behind
+// DoubtMark, as nothing tells whose each part is. One correction that opens the
+// record gives the words after its last marker. Any other text stays as it is,
+// also one that mentions a correction or an output tag. Lines typed by others
+// are TypedByOthers'.
+func OwnerWords(e Entry) string {
+	flat := strings.TrimSpace(unwrapPasted(e.Text))
+	besideOutput := strings.TrimSpace(bashOutputRe.ReplaceAllString(flat, ""))
+	lead := strings.Index(flat, correctionLead)
+	correction := lead >= 0 && strings.Contains(flat[lead:], correctionMarker)
+	switch {
+	case besideOutput == "", strings.HasPrefix(flat, mateEnvelopeLead), strings.HasPrefix(flat, agentMessageOpen):
+		return ""
+	case e.harnessContent, hasHarnessContent(flat), besideOutput != flat, strings.Count(flat, correctionLead) > 1,
+		correction && lead > 0:
+		return DoubtMark + e.Text
+	case correction:
+		return strings.TrimSpace(flat[strings.LastIndex(flat, correctionMarker)+len(correctionMarker):])
+	}
+	return flat
 }
 
 // NormalizeQuote is s as the quote matcher sees it: its tokens (quoteWords),

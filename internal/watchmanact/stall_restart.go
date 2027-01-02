@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/sessionstate"
 	"watchtower/internal/watchman"
@@ -596,7 +597,7 @@ func (t *Twin) restartBrief(ctx context.Context, s db.ArmedSession, dir string) 
 		return "", err //nolint:wrapcheck // the db error names the session
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Target #%d.\n", s.TargetID)
+	fmt.Fprintf(&b, sessionfeed.WatchmanPrefix+"Target #%d.\n", s.TargetID) // never read as the owner's words
 	if out, err := t.read(ctx, dir, "git", "branch", "--show-current"); err == nil {
 		if branch := strings.TrimSpace(string(out)); branch != "" {
 			fmt.Fprintf(&b, "Branch: %s\n", branch)

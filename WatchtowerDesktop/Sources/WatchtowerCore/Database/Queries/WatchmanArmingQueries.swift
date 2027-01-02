@@ -15,7 +15,8 @@ import GRDB
 /// (`PruneWatchmanArming`): it can be taken back, but has no Watchman view,
 /// so it comes without a goal. An armed target above it still authorizes that
 /// work (Go's `WatchmanItemArmed`), so it is named too; a finished session
-/// without its own row is not listed.
+/// without its own row is not listed. Of the sessions that show one goal, one
+/// shows its Watchman view (`WatchmanUmbrellaQueries.swift`).
 package enum WatchmanArmingQueries {
     /// Every armed target (`root`) with each target under it, itself included.
     private static let armedSubtrees = """
@@ -88,7 +89,7 @@ package enum WatchmanArmingQueries {
     private static func throughParents(_ db: Database) throws -> [Int64: [Row]] {
         let rows = try Row.fetchAll(db, sql: """
             \(armedSubtrees), \(coveredCTE)
-            SELECT ts.id, ts.target_id, p.via, sub.root, COALESCE(mine.armed_at, a.armed_at) AS armed_at
+            SELECT ts.id, ts.target_id, ts.project_id, p.via, sub.root, COALESCE(mine.armed_at, a.armed_at) AS armed_at
             FROM terminal_sessions ts
             JOIN covered p ON p.id = ts.parent_session_id AND p.project_id = ts.project_id AND p.via <> ts.id
             JOIN terminal_sessions v ON v.id = p.via AND v.delete_requested_at IS NULL
@@ -104,13 +105,13 @@ package enum WatchmanArmingQueries {
     /// Every session Watchman has, by id.
     package static func armedSessions(_ db: Database) throws -> [Int64: WatchmanArmedState] {
         let direct = try Row.fetchAll(db, sql: """
-            SELECT ts.id, ts.target_id, ts.finished_at IS NOT NULL AS finished, a.armed_at FROM watchman_arming a
+            SELECT ts.id, ts.target_id, ts.project_id, ts.finished_at IS NOT NULL AS finished, a.armed_at FROM watchman_arming a
             JOIN terminal_sessions ts ON ts.id = a.ref_id
             WHERE a.scope = 'session' AND ts.delete_requested_at IS NULL AND \(takenKinds)
             """)
         let covered = try Row.fetchAll(db, sql: """
             \(armedSubtrees)
-            SELECT ts.id, ts.target_id, ts.finished_at IS NOT NULL AS finished, sub.root, a.armed_at FROM terminal_sessions ts
+            SELECT ts.id, ts.target_id, ts.project_id, ts.finished_at IS NOT NULL AS finished, sub.root, a.armed_at FROM terminal_sessions ts
             JOIN sub ON ts.target_id = sub.id
             JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = sub.root
             WHERE ts.delete_requested_at IS NULL AND \(takenKinds)
@@ -126,9 +127,10 @@ package enum WatchmanArmingQueries {
         var states: [Int64: WatchmanArmedState] = [:]
         for (id, rows) in parents {
             guard let row = rows.first else { continue }
+            let goal = try nearestGoal(db, from: row["target_id"], goals: &goals)
             states[id] = WatchmanArmedState(
                 arming: .viaSession(since: AutomationDates.parse(row["armed_at"])), through: through(rows),
-                goal: try nearestGoal(db, from: row["target_id"], goals: &goals)
+                goal: goal?.progress, goalTarget: goal?.target, workbench: goal == nil ? nil : row["project_id"]
             )
         }
         for row in direct {
@@ -138,7 +140,8 @@ package enum WatchmanArmingQueries {
             let goal = try finished ? nil : nearestGoal(db, from: target, goals: &goals)
             states[id] = WatchmanArmedState(
                 arming: .direct(since: AutomationDates.parse(row["armed_at"])), ownRow: true,
-                through: through(parents[id] ?? []), goal: goal, isFinished: finished
+                through: through(parents[id] ?? []), goal: goal?.progress, isFinished: finished, goalTarget: goal?.target,
+                workbench: goal == nil ? nil : row["project_id"]
             )
         }
         // One row per covering target, the session's oldest first.
@@ -149,10 +152,11 @@ package enum WatchmanArmingQueries {
             let goal = try finished ? nil : nearestGoal(db, from: row["target_id"], goals: &goals)
             states[id] = WatchmanArmedState(
                 arming: .viaTarget(since: AutomationDates.parse(row["armed_at"])), ownRow: states[id]?.ownRow == true,
-                targets: rows.map { row -> Int64 in row["root"] }, goal: goal, isFinished: finished
+                targets: rows.map { row -> Int64 in row["root"] }, goal: goal?.progress, isFinished: finished,
+                goalTarget: goal?.target, workbench: goal == nil ? nil : row["project_id"]
             )
         }
-        return states
+        return try withUmbrellas(db, states)
     }
 
     /// The covering session of one session's `throughParents` rows.
@@ -162,7 +166,8 @@ package enum WatchmanArmingQueries {
     }
 
     /// The session whose Watchman view lists `target`: of those Watchman has with a goal, the one on the target or on
-    /// the nearest one above it, the newest first. nil: Watchman has none over it.
+    /// the nearest one above it, the newest first, or the umbrella that shows the view for it. nil: Watchman has none
+    /// over it.
     package static func session(_ db: Database, showing target: Int64) throws -> Int64? {
         let held = try armedSessions(db).filter { $0.value.goal != nil }
         guard !held.isEmpty else { return nil }
@@ -176,7 +181,7 @@ package enum WatchmanArmingQueries {
             SELECT ts.id FROM up JOIN terminal_sessions ts ON ts.target_id = up.id AND ts.delete_requested_at IS NULL
             ORDER BY up.depth, ts.id DESC
             """, arguments: [target])
-        return nearestFirst.first { held[$0] != nil }
+        return nearestFirst.first { held[$0] != nil }.map { held[$0]?.umbrella ?? $0 }
     }
 
     /// The armed targets over each finished session of `sessions`, the
@@ -247,15 +252,15 @@ package enum WatchmanArmingQueries {
         return (row?["merged"] ?? 0, row?["tasks"] ?? 0)
     }
 
-    /// The goal of `target`, else of its nearest ancestor with one.
+    /// The goal of `target`, else of its nearest ancestor with one, and the target that has it.
     private static func nearestGoal(
         _ db: Database, from target: Int64?, goals: inout Goals
-    ) throws -> WatchmanArmedState.Progress? {
+    ) throws -> (target: Int64, progress: WatchmanArmedState.Progress)? {
         guard !goals.isEmpty else { return nil }
         var visited: Set<Int64> = []
         var next = target
         while let id = next, visited.insert(id).inserted {
-            if let goal = try goals.goal(db, on: id) { return goal }
+            if let goal = try goals.goal(db, on: id) { return (id, goal) }
             next = try Int64.fetchOne(db, sql: "SELECT parent_id FROM targets WHERE id = ?", arguments: [id])
         }
         return nil

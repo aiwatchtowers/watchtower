@@ -96,8 +96,8 @@ func (o ShownOver) holds(run time.Time, live bool, reportedAt *string) bool {
 // TerminalSessionSource is the `terminal_session` slice (mobile POC spec
 // §4.5), record `terminal_session-<terminal_sessions.id>`: the agent
 // sessions (claude and codex) of the published workbenches — every live one
-// plus the newest 50 by last_active_at per workbench. Shell sessions are not
-// published. The state fields are the Mac's presentation of the state
+// and every unfinished one Watchman covers, plus the newest 50 by
+// last_active_at per workbench. Shell sessions are not published. The state fields are the Mac's presentation of the state
 // sessionstate.Resolve gives (SessionStatePresentation); the caption carries
 // no age, so a record does not change every minute. agent_session_id,
 // folder_path and the raw hook columns are never published. Wire shape: the
@@ -315,9 +315,21 @@ func (s *TerminalSessionSource) counts(ctx context.Context, tx *sql.Tx) (map[int
 }
 
 // published is TerminalSessionSlice.publishedSessions: the published
-// workbenches' agent sessions, every live one plus the newest 50 per
-// workbench, in last_active_at order, each with its resolved state.
+// workbenches' agent sessions, every live or covered one (publishedWith) plus
+// the newest 50 per workbench, in last_active_at order, each with its resolved
+// state.
 func (s *TerminalSessionSource) published(ctx context.Context, tx *sql.Tx) ([]publishedSession, error) {
+	armings, err := db.WatchmanSessionArmings(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	return s.publishedWith(ctx, tx, armings)
+}
+
+// publishedWith is published for a caller that has the armings: an unfinished
+// session Watchman covers is never cut, since it may be the umbrella the
+// goal's other sessions name, and last_active_at moves only at a start.
+func (s *TerminalSessionSource) publishedWith(ctx context.Context, tx *sql.Tx, armings map[int64]db.WatchmanSessionArming) ([]publishedSession, error) {
 	refs, err := publishedRefs(ctx, tx)
 	if err != nil || len(refs) == 0 {
 		return nil, err
@@ -381,7 +393,8 @@ ORDER BY s.last_active_at DESC, s.id DESC`, nil, func(r *sql.Rows) error {
 		}
 		rank := seen[p.workbenchID]
 		seen[p.workbenchID] = rank + 1
-		if rank >= newestSessionsPerWorkbench && !isLive {
+		// The armings hold unfinished sessions only.
+		if _, covered := armings[p.id]; rank >= newestSessionsPerWorkbench && !isLive && !covered {
 			return nil
 		}
 		p.agent, _ = agentkind.Parse(kind)

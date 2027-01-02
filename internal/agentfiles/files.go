@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -176,24 +177,64 @@ func StatTranscript(path string) (TranscriptFile, bool) {
 // cycle before the scan budget applies, so a hung git must not stall sync.
 const worktreeListTimeout = 5 * time.Second
 
+// worktreeLists are the answers of one read, by folder.
+type worktreeLists struct {
+	mu    sync.Mutex
+	roots map[string][]string
+}
+
+type worktreeListsKey struct{}
+
+// WithOneWorktreeList is ctx for one read of several sessions: with it
+// WorktreeRoots asks git once for each folder. Not for longer than that read, as
+// a worktree added since is not in the list.
+func WithOneWorktreeList(ctx context.Context) context.Context {
+	return context.WithValue(ctx, worktreeListsKey{}, &worktreeLists{roots: map[string][]string{}})
+}
+
 // WorktreeRoots lists the folder's git worktrees other than the folder
 // itself; nil when the folder is not a repository or git fails or times out.
 func WorktreeRoots(ctx context.Context, folder string) []string {
+	known, _ := ctx.Value(worktreeListsKey{}).(*worktreeLists)
+	if roots, ok := known.of(folder); ok {
+		return roots
+	}
 	ctx, cancel := context.WithTimeout(ctx, worktreeListTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "git", "-C", folder, "worktree", "list", "--porcelain").Output()
 	if err != nil {
-		return nil
+		return nil // not kept: the next one asks again
 	}
-	self := Resolved(folder)
 	var roots []string
+	self := Resolved(folder)
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {
 		if p, ok := strings.CutPrefix(sc.Text(), "worktree "); ok && !strings.EqualFold(Resolved(p), self) {
 			roots = append(roots, p)
 		}
 	}
+	known.keep(folder, roots)
 	return roots
+}
+
+// of is the kept answer for folder; a nil l keeps none.
+func (l *worktreeLists) of(folder string) (roots []string, ok bool) {
+	if l == nil {
+		return nil, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	roots, ok = l.roots[folder]
+	return roots, ok
+}
+
+func (l *worktreeLists) keep(folder string, roots []string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.roots[folder] = roots
 }
 
 // Resolved cleans a path and follows symlinks when it exists (git reports

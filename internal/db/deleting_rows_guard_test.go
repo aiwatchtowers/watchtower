@@ -103,6 +103,14 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/watchman_autofinish.go:watchmanMergeFolderTx":                 {1, "a new merge item's own session's folder by id, stored on the item at queue time: a deleting session's approved branch still lives in its folder"},
 	"internal/db/watchman_left_branch.go:ParentSessionID":                      {1, "one row's parent by id: the review item's own session"},
 	"internal/db/watchman_replaced.go:WatchmanSessionsUnderTargetTx":           {1, "a Take back of a target: a deleting session's replaced sessions are released with it, or their own arming would outlive the Take back"},
+	// The owner's lines before a merge: what he wrote in a session stands while
+	// its row is being deleted.
+	"internal/db/watchman_merge_pass.go:DB.NewestApproval":      {1, "the folder of an approved round's own session by id: the approval of a deleting session still stands, in the folder its branch lives in"},
+	"internal/db/watchman_merge_set.go:DB.restartChains":        {1, "restart history: a deleting row still tells which session it was restarted from, so the owner's lines in either hold a merge; its saved row tells it after the cascade"},
+	"internal/db/watchman_merge_set.go:queueWaitingMergeTx":     {1, "the target of an approved round's own session by id, for the merge item: the owner's approval of a deleting session's branch stands, and read as no target it would queue nothing for a handed-over target"},
+	"internal/db/watchman_merge_set.go:leftReviewTx":            {1, "the folder of a review item's own session by id: read as none, the review of a deleting session would pass for one in the home folder"},
+	"internal/db/watchman_owner_lines.go:DB.SaveOwnerLines":     {1, "the restart link of the one row whose lines are saved, by id: what is saved is what outlives the cascade"},
+	"internal/db/watchman_owner_sessions.go:DB.ownerSessionNow": {1, "who started the one row by id: read as nobody, a prompt an agent wrote would pass for the owner's line"},
 	// sessionstart: a session folder's own row by id; a deleting row still
 	// owns its folder, which goes only once the row is gone.
 	"internal/sessionstart/sweep.go:sessionDirs": {1, "one folder's row by id: a deleting row keeps its folder until the cascade"},

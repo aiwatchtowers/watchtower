@@ -185,7 +185,7 @@ final class WorkbenchesViewModel {
     /// sessions show their Watchman view (`layout`).
     /// AppState wires its own; nil = a strip without it.
     @ObservationIgnored weak var watchman: WatchmanCenter? {
-        didSet { watchman?.armingChanged = { [weak self] in self?.keepWatchmanPanes() } }
+        didSet { watchman?.armingChanged = { [weak self] in self?.keepWatchmanPanes(before: $0) } }
     }
 
     /// A session's title on any workbench (the Watchman arm sheet's list).
@@ -517,6 +517,9 @@ final class WorkbenchesViewModel {
     /// The sessions panel's "▸ N finished" folds touched this run (board
     /// #480); the rest are read from `defaults`.
     var finishedGroupFolds: [Int64: Bool] = [:]
+    /// The goals whose fold in the sessions panel is open, by workbench,
+    /// touched this run; the rest are read from `defaults`.
+    var goalFolds: [Int64: Set<Int64>] = [:]
     /// The on-screen session's kept panel section (spec
     /// 2026-10-12-sessions-panel-design §3.3): a session finishing in front
     /// of the owner keeps its main-list slot until another one comes on
@@ -1324,9 +1327,11 @@ final class WorkbenchesViewModel {
         }
         watchmanTasks[session] = taskID
         await revealTerminal(projectID: projectID, sessionID: session, ticket: ticket)
-        guard !layout(projectID: projectID).visiblePanes.contains(.sessionWatchman(session)) else { return }
+        // A move of the goal took it to another session; none: its view has it.
+        let holder = watchmanTasks[session] == taskID ? session : watchmanTasks.first { $0.value == taskID }?.key
+        guard let holder, !layout(projectID: projectID).visiblePanes.contains(.sessionWatchman(holder)) else { return }
         // Its panel did not open (the sessions were not read, a later press won): a later visit must not jump there.
-        if watchmanTasks[session] == taskID { watchmanTasks[session] = nil }
+        watchmanTasks[holder] = nil
         if isLatestSwitch(ticket, projectID: projectID) { showTargetOnBoard(taskID, projectID: projectID) }
     }
 
@@ -2087,14 +2092,5 @@ final class WorkbenchesViewModel {
     func dismissResync(projectID: Int64) {
         resyncResults[projectID] = nil
         resyncErrors[projectID] = nil
-    }
-}
-
-/// Why a board column edit could not run its CLI call.
-enum WorkbenchBoardColumnsError: LocalizedError {
-    case cliUnavailable
-
-    var errorDescription: String? {
-        "The watchtower command-line tool is not available."
     }
 }

@@ -14,6 +14,7 @@ import (
 
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/workbenchgit"
@@ -126,6 +127,9 @@ func closeSession(ctx context.Context, d *db.DB, deps ToolDeps, by closeBy, id i
 	if deps.Close == nil {
 		return res, false, errors.New("no session cleanup in this process")
 	}
+	if deps.SaveLines == nil {
+		return res, false, errors.New("nothing keeps the owner's lines in this process")
+	}
 	// A running sub-session refuses the close before the stop: deleting the
 	// parent's row would cut it off the tree. A close from no goal chat has no
 	// tree: checkinCloseLook refuses it for any sub-session at all.
@@ -149,16 +153,46 @@ func closeSession(ctx context.Context, d *db.DB, deps ToolDeps, by closeBy, id i
 	if err := checkinCloseLook(ctx, d, deps, by, id, run, live); err != nil {
 		return res, false, tools.Permanent(fmt.Errorf("#%d was not stopped: %w", id, err))
 	}
+	// The cleanup and the delete take what the owner wrote in the session with
+	// them: it is saved before the stop, which a failure then spares the agent,
+	// and again after it, for what came in between.
+	if err := saveLines(ctx, deps, id, !live); err != nil {
+		return res, false, wordedf("#%d was not stopped: %w", id, err)
+	}
 	if live {
+		if by.unattended { // the save may be the first to read a line of his
+			if err := by.still(ctx); err != nil {
+				return res, false, tools.Permanent(fmt.Errorf("#%d was not stopped: %w", id, err))
+			}
+		}
 		if err := deps.Stop(ctx, id, run.Run); err != nil {
 			if errors.Is(err, watchmanact.ErrRunChanged) {
 				return res, false, refusedf("#%d did not stop; nothing was cleaned: it was restarted meanwhile", id)
 			}
 			return res, false, fmt.Errorf("#%d did not stop; nothing was cleaned: %w", id, err)
 		}
+		if err := saveLines(ctx, deps, id, true); err != nil {
+			return res, true, wordedf("#%d was stopped but not cleaned up: %w", id, err)
+		}
 	}
 	res, err = finishClose(ctx, d, deps, by, id, live)
 	return res, live, err
+}
+
+// saveLines keeps what the owner wrote in session id; stopped: its agent is
+// not running, whatever its row says of a turn. The error is a
+// *watchmanact.CloseRefusal that says so, or ctx's own when that ended.
+func saveLines(ctx context.Context, deps ToolDeps, id int64, stopped bool) error {
+	err := deps.SaveLines(ctx, id, stopped)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err() //nolint:wrapcheck // the close was cut, nothing refused it
+	}
+	log.Printf("orchestrator: saving the owner's lines of #%d before its close: %s", id, logredact.Class(err))
+	refused := &watchmanact.CloseRefusal{Why: "could not save what you wrote in this session"}
+	return inWords(refused.Why, refused)
 }
 
 // alreadyClosed is the close of a session another close finished first: its row

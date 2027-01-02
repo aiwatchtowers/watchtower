@@ -22,6 +22,8 @@ struct WorkbenchSessionsPanel: View {
     @State private var hasKeyboard = false
     /// The row under the mouse: its ✕ shows.
     @State private var hoveredRow: Int64?
+    /// The goal whose fold the owner just opened: the list shows its rows.
+    @State private var openedGoal: Int64?
 
     var body: some View {
         let sections = vm.panelSections(projectID: project.id)
@@ -81,6 +83,14 @@ struct WorkbenchSessionsPanel: View {
                     guard expanded, let last = sections.finished.last else { return }
                     proxy.followSelection(along: [last.id, SessionPanelSections.groupHeaderScrollID])
                 }
+                // So does a goal's fold, from its umbrella down.
+                .onChange(of: openedGoal) { _, goal in
+                    guard let goal else { return }
+                    openedGoal = nil
+                    guard let fold = sections.folds.values.first(where: { $0.goalTarget == goal }),
+                          let last = fold.shown.last else { return }
+                    proxy.followSelection(along: [last.id, fold.umbrella])
+                }
                 // Same view, another workbench: start the policy afresh.
                 .onChange(of: project.id) {
                     scroll = PanelSelectionScrollPolicy()
@@ -113,22 +123,32 @@ struct WorkbenchSessionsPanel: View {
         }
     }
 
-    /// The main list (drag to reorder), then the "▸ N finished" header and
-    /// the open group's rows or the on-screen row pinned under a folded
-    /// header (board #480). Rows drag within the main list only.
+    /// The main list (drag to reorder) with Watchman's goals folded in it,
+    /// then the "▸ N finished" header and the open group's rows or the
+    /// on-screen row pinned under a folded header (board #480). Rows drag
+    /// within the main list, and a goal's within its fold.
     @ViewBuilder
     private func sessionList(_ sections: SessionPanelSections) -> some View {
         let stack = vm.asks.stack(projectID: project.id)
         let closed = vm.asks.closedCounts[project.id] ?? [:]
         let mainSessions = sections.main.map(\.session)
-        ForEach(sections.main) { row in
-            SessionsPanelSessionRow(
-                vm: vm, projectID: project.id, row: row, actions: actions,
-                openAsks: stack.count(session: row.id), closedAsks: closed[row.id] ?? 0,
-                hoveredRow: $hoveredRow, panelHasKeyboard: hasKeyboard
-            )
-            .sessionRowDrag(session: row.session, listID: project.id, displayed: mainSessions) {
-                vm.moveSessions(mainSessions, projectID: project.id, from: $0, to: $1)
+        ForEach(sections.mainLines) { line in
+            switch line {
+            case let .session(row):
+                sessionRow(row, stack: stack, closed: closed).sessionRowDrag(
+                    session: row.session, listID: project.id, displayed: mainSessions
+                ) {
+                    vm.moveSessions(mainSessions, projectID: project.id, from: $0, to: $1)
+                }
+            case let .fold(fold):
+                SessionsPanelGoalFold(fold: fold) { toggle(fold) }
+            case let .folded(row, fold):
+                let shown = fold.shown.map(\.session)
+                sessionRow(row, stack: stack, closed: closed).sessionRowDrag(
+                    session: row.session, listID: project.id, displayed: shown
+                ) {
+                    vm.moveSessions(shown, projectID: project.id, from: $0, to: $1)
+                }
             }
         }
         let marked = vm.notFullyCleanedRows[project.id] ?? []
@@ -148,13 +168,25 @@ struct WorkbenchSessionsPanel: View {
                 NotFullyCleanedSessionRow(vm: vm, projectID: project.id, session: session, hoveredRow: $hoveredRow)
             }
             ForEach(sections.finished + (sections.pinned.map { [$0] } ?? [])) { row in
-                SessionsPanelSessionRow(
-                    vm: vm, projectID: project.id, row: row, actions: actions,
-                    openAsks: stack.count(session: row.id), closedAsks: closed[row.id] ?? 0,
-                    hoveredRow: $hoveredRow, panelHasKeyboard: hasKeyboard
-                )
+                sessionRow(row, stack: stack, closed: closed)
             }
         }
+    }
+
+    private func sessionRow(
+        _ row: SessionSwitcherPresentation.Row, stack: OwnerAskStack, closed: [Int64?: Int]
+    ) -> SessionsPanelSessionRow {
+        SessionsPanelSessionRow(
+            vm: vm, projectID: project.id, row: row, actions: actions,
+            openAsks: stack.count(session: row.id), closedAsks: closed[row.id] ?? 0,
+            hoveredRow: $hoveredRow, panelHasKeyboard: hasKeyboard
+        )
+    }
+
+    private func toggle(_ fold: GoalFold) {
+        vm.setGoalFoldExpanded(!fold.expanded, goalTarget: fold.goalTarget, projectID: project.id)
+        if !fold.expanded { openedGoal = fold.goalTarget }
+        vm.requestPanelKeyboard()
     }
 
     /// The session on screen, if the panel lists it (`.session` only).
@@ -206,8 +238,8 @@ struct SessionRowActions {
     /// A workbench agent session's Open in Terminal (false) / Open in
     /// Workchat (true), #711; nil = no menu items.
     var openIn: ((TerminalSession, Bool) -> Void)?
-    /// Watchman has the session: it opens in its Watchman view only, so it
-    /// gets no Open in items.
+    /// The session shows its goal's Watchman view: it opens there only, so it
+    /// gets no Open in items. The goal's other sessions get them.
     var isWithWatchman: (TerminalSession) -> Bool = { _ in false }
     /// A workbench agent session's Session Target ▸ (board #1352): the
     /// chosen target, nil = None; nil closure = no submenu.

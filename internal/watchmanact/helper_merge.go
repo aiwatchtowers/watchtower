@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -11,6 +12,8 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
+	"watchtower/internal/reviewdiff"
+	"watchtower/internal/tools"
 )
 
 // A helper (a session that inherited its target) that works on its parent's
@@ -372,16 +375,51 @@ func (t *Twin) sameBranch(ctx context.Context, place ReviewPlace, branch, dir st
 	return t.sameRepo(ctx, place.Round.FolderRoot, dir)
 }
 
+// ParentWorksOn is sharesParentBranch for an approval of the owner's, which reads
+// no diff: whether a working, covered parent of the helper sessionID is on branch
+// of dir's repository.
+func ParentWorksOn(ctx context.Context, d *db.DB, read RunFunc, workbenchID, sessionID int64, branch, dir string) (bool, error) {
+	parent, err := db.HelperLiveParent(ctx, d, sessionID)
+	if err != nil || parent == 0 {
+		return false, err
+	}
+	p, err := d.GetWorkbench(workbenchID)
+	if err != nil {
+		return false, err
+	}
+	src, repo, err := tools.ResolveReviewSource(ctx, d, p, parent)
+	if errors.Is(err, reviewdiff.ErrNotRepository) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the place of parent session %d: %w", parent, err)
+	}
+	at := src.Branch()
+	if at == "" {
+		if at, err = repo.HeadBranch(ctx); err != nil {
+			return false, fmt.Errorf("reading the branch of parent session %d: %w", parent, err)
+		}
+	}
+	if at != branch {
+		return false, nil
+	}
+	return sameRepo(ctx, read, src.Folder, dir)
+}
+
 // sameRepo reports whether folders a and b are checkouts of one repository:
 // the same folder, or worktrees with one common git directory. Two clones are
 // two repositories, whatever branch and commit they stand on.
 func (t *Twin) sameRepo(ctx context.Context, a, b string) (bool, error) {
+	return sameRepo(ctx, t.read, a, b)
+}
+
+func sameRepo(ctx context.Context, read RunFunc, a, b string) (bool, error) {
 	if a == b {
 		return true, nil
 	}
 	var dirs [2]string
 	for i, dir := range []string{a, b} {
-		out, err := t.read(ctx, dir, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+		out, err := read(ctx, dir, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
 		if err != nil {
 			return false, gitErrorf("reading the repository of %s: %w", logredact.Text(dir), err)
 		}

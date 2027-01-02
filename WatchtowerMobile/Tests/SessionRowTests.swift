@@ -56,10 +56,12 @@ final class SessionRowTests: XCTestCase {
     func testSubSessionShowsFromParent() throws {
         let row = SessionRowModel(try session(["folder": "site", "parent_session_id": 30]), now: Date())
         XCTAssertEqual(row.fromParent, "from #30")
+        XCTAssertEqual(row.parentID, 30)
         XCTAssertEqual(row.metaItems.dropFirst().map(\.text), ["site", "from #30"])
 
         let top = SessionRowModel(try session([:]), now: Date())
         XCTAssertNil(top.fromParent)
+        XCTAssertNil(top.parentID)
     }
 
     func testARecordWithoutAReportTargetHasNoReportLine() throws {

@@ -55,6 +55,7 @@ The owner reads what an agent session changed in its folder, comments on lines a
 - `start --refresh` snapshots the open round again. With no open round it answers "no open review round" and never creates one. A plain `start` creates a round when none is open, but carries no comments: only the Desktop's `open()` does that (REVIEW-03).
 - `context` gives the linked targets, their plan task, the lenses and their notes. It checks that the session belongs to the workbench, resolves symlinks of plan reads, stays inside the folder and caps a read at 1 MB. A linked target that cannot be read fails the command; it is not skipped.
 - `send`, `approve` and `revert-hunk` refuse under an agent marker and otherwise need the owner's Confirm (AGENT-07). The Desktop's own press is confirmed at once.
+- `approve` stores what the approval covers: everything the owner wrote so far in the sessions of the branch. It can also queue a Watchman merge that waited for it (`db.ApproveReviewRoundOn`, [watchman-owner-lines.md](watchman-owner-lines.md)).
 - `ApproveReviewRound` refuses while drafts or unresolved earlier comments are left; `--resolve-open` resolves the earlier ones in the same transaction.
 - The typed lines come from `DeliveryLine` and `ApprovedLine` and their Swift twin `ReviewDeliveryLine`, pinned by `internal/reviewdiff/testdata/lines`.
 - `workbench brief` adds a line for every sent, unread round of the session; it is never cut.

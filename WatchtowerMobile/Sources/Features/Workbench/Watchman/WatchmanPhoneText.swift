@@ -96,6 +96,14 @@ enum WatchmanPhoneText {
     static let journalUnavailable = "Journal unavailable"
     static let watchmanAccessibility = "Watchman"
     static let withWatchman = "With Watchman"
+    /// On a session whose goal another session, its umbrella, shows.
+    static func withWatchman(title: String) -> String { "\(withWatchman) · “\(title)”" }
+    /// The fold line of a goal's other sessions, and how many of them wait for the owner.
+    static func sessionsCount(_ count: Int) -> String { count == 1 ? "1 session" : "\(count) sessions" }
+    static func waitingCount(_ count: Int) -> String { "\(count) waiting for you" }
+    static func foldSpoken(count: Int, waiting: Int) -> String {
+        sessionsCount(count) + (waiting > 0 ? ", \(waitingCount(waiting))" : "")
+    }
     static let latestInJournal = "Latest in the journal"
     static let chatWithWatchman = "Chat with Watchman"
     static let chatHint = "Ask Watchman, correct it, or change the goal.\nIt answers the agent for you."

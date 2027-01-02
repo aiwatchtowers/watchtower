@@ -1273,6 +1273,54 @@ func TestWorkAlert_CheckinOpensTheMovedHandedOverSession(t *testing.T) {
 	}
 }
 
+// A goal's alert opens the goal's umbrella, which shows its report, and not a
+// sub-session that was active later. A reached goal has nobody handed over any
+// more; its sessions are then told apart by the same order.
+func TestWorkAlert_AGoalOpensItsUmbrella(t *testing.T) {
+	for name, c := range map[string]struct {
+		reached, armed bool
+		set            func(r *alertRig, umbrella, sub int64)
+		want           string
+	}{
+		"a report":               {false, true, nil, "umbrella"},
+		"reached":                {true, false, nil, "umbrella"},
+		"a report, taken back":   {false, false, nil, "sub"},
+		"the umbrella is hidden": {false, true, func(r *alertRig, umbrella, _ int64) { r.hidden[umbrella] = true }, "sub"},
+		"the umbrella is over": {true, false, func(r *alertRig, umbrella, _ int64) {
+			execID(r.t, r.d, `UPDATE terminal_sessions SET finished_at = '2026-12-01T00:00:00Z' WHERE id = ?`, umbrella)
+		}, "sub"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newAlertRig(t)
+			wb := r.workbench("acme")
+			goal, umbrella := r.goal(wb, r.clock())
+			task := execID(t, r.d, `INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id)
+				VALUES ('c', 'custom', 'project', '2026-12-01', '2026-12-01', 'chat', ?, ?)`, wb, goal)
+			sub := r.session(wb)
+			execID(t, r.d, `UPDATE terminal_sessions SET target_id = ?, last_active_at = '2000-01-01T00:00:00Z' WHERE id = ?`, goal, umbrella)
+			execID(t, r.d, `UPDATE terminal_sessions SET target_id = ?, parent_session_id = ?, last_active_at = '2099-01-01T00:00:00Z' WHERE id = ?`, task, umbrella, sub)
+			if !c.reached {
+				execID(t, r.d, `UPDATE watchman_goals SET reached_at = NULL`)
+				r.checkin(goal, r.clock(), "All on track")
+			}
+			if c.armed {
+				if err := r.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: goal, ArmedAt: r.clock().Add(-time.Hour), ArmedBy: "desktop"}); err != nil {
+					t.Fatal(err)
+				}
+			} else if !c.reached { // both still show the goal's target
+				execID(t, r.d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, goal, sub)
+			}
+			if c.set != nil {
+				c.set(r, umbrella, sub)
+			}
+			want := map[string]int64{"umbrella": umbrella, "sub": sub}[c.want]
+			if got := r.alerts(); len(got) != 1 || got[0].SessionID == nil || *got[0].SessionID != want {
+				t.Fatalf("alerts %+v, want one that opens the %s, session %d", got, c.want, want)
+			}
+		})
+	}
+}
+
 // ---- the notification rules (notifyrules.Resolve, phone_mode) ----
 
 // fakeNotifyRule is a NotifyRule the test moves: phone answers each kind
@@ -1462,6 +1510,41 @@ func TestWorkAlert_AlwaysModeIsNotRetroactive(t *testing.T) {
 	after := r.ask(askSpec{project: project})
 	if got := r.keys(); !equalStrings(got, []string{askKey(after)}) {
 		t.Fatalf("alerts %v, want only %s (not %s)", got, askKey(after), askKey(before))
+	}
+}
+
+// A session enters the window with the stop it already had once newer ones
+// leave it. In always mode only the mode's start
+// bounds a stop's age, and the mark of a stop already sent is pruned after a
+// week outside the window: a stop older than that is never pushed, a fresh
+// one is.
+func TestWorkAlert_AlwaysModeDropsALongPastStopThatEntersTheWindow(t *testing.T) {
+	r := newAlertRig(t)
+	r.rule = &fakeNotifyRule{}
+	r.rule.set(notifyrules.PhoneModeAlways, nil)
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("alerts with no work: %+v", got)
+	}
+	project := r.workbench("acme")
+	old, fresh := r.session(project), r.session(project)
+	oldStop := r.clock().Add(time.Minute)
+	r.advance(WorkAlertLifetime + time.Hour)
+	r.setState(old, "", oldStop, true, "")
+	r.setState(fresh, "", r.clock().Add(-time.Hour), true, "")
+	execID(t, r.d, `UPDATE terminal_sessions SET last_active_at = '2020-01-01T00:00:00Z' WHERE id IN (?, ?)`, old, fresh)
+	var newer []int64
+	for range newestSessionsPerWorkbench {
+		newer = append(newer, r.session(project))
+	}
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("sessions outside the window alerted: %+v", got)
+	}
+	r.mu.Lock()
+	r.hidden = map[int64]bool{newer[0]: true, newer[1]: true}
+	r.mu.Unlock()
+	got := r.alerts()
+	if len(got) != 1 || *got[0].SessionID != fresh || got[0].Body != "Finished" {
+		t.Fatalf("alerts once both are in the window: %+v, want only session %d", got, fresh)
 	}
 }
 

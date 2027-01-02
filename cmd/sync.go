@@ -1732,7 +1732,7 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (cl
 	// check to pass an agent the start refuses, a refused fix would restart its
 	// deadline on every pass.
 	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, port.CheckWatchmanStart, watchmanSessionFeed(database),
-		sessionActivity(database, log.Writer()))
+		sessionActivity(database, log.Writer()), ownerLinesReader(database, port.Runs))
 	d.SetWatchmanJudge(watchmanJudgeDeps(cfg, database))
 	d.SetWatchmanCheckin(watchmanCheckinDeps(cfg, database))
 	return func() { _ = port.Close() }
@@ -1781,7 +1781,8 @@ type watchmanPort interface {
 }
 
 // watchmanStarts is the twin's three session closures over port, whose
-// starts are Watchman's (sessionstart.WithWatchmanStart): start (a
+// starts are Watchman's (sessionstart.WithWatchmanStart), none of whose briefs the
+// owner wrote: start (a
 // session for a target with a brief), stop (one launch of a session; a run
 // that changed maps to watchmanact.ErrRunChanged) and startIn (a start at a
 // place: directory, agent, workbench folder and parent session; a parent that
@@ -1791,7 +1792,7 @@ func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64
 	stop func(context.Context, int64, uint64) error,
 	startIn func(context.Context, watchmanact.StartPlace) (int64, error)) {
 	start = func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error) {
-		res, err := port.Start(sessionstart.WithWatchmanStart(ctx), handlers.StartRequest{Workbench: workbenchID, Target: &targetID, Brief: brief})
+		res, err := port.Start(sessionstart.WithWatchmanStart(ctx), handlers.StartRequest{Workbench: workbenchID, Target: &targetID, Brief: brief, BriefByOthers: true})
 		return res.SessionID, err
 	}
 	stop = func(ctx context.Context, sessionID int64, launch uint64) error {
@@ -1812,7 +1813,7 @@ func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64
 		if p.BeforeLaunch != nil {
 			ctx = sessionstart.WithLaunchCheck(ctx, p.BeforeLaunch)
 		}
-		res, err := port.Start(ctx, handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID,
+		res, err := port.Start(ctx, handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, BriefByOthers: true, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID,
 			ParentSessionID: p.ParentSessionID, TargetInherited: p.TargetInherited, Restart: p.Restart})
 		if errors.Is(err, sessionstart.ErrInheritedTargetMoved) {
 			return 0, watchmanact.ErrTargetMoved

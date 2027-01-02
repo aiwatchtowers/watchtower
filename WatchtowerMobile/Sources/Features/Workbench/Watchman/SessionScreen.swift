@@ -18,6 +18,8 @@ enum WatchmanRoute: Hashable {
 /// chat with Watchman (`WatchmanChatScreen`) and the journal (`WatchmanSessionOverview`), else the workchat (an older
 /// Mac that publishes no Watchman record included, which then shows no Watchman entry). Over both:
 /// what is on its way or was refused, the toast after a Take back, the goal-reached card and the sheets.
+/// A goal has one Watchman view: a session under an umbrella opens as its workchat, with a line that opens the umbrella,
+/// and an open overview goes on showing its goal when another session becomes the umbrella (`followedSession`).
 struct SessionScreen: View {
     @Environment(AppEnvironment.self) private var env
     let replica: WorkbenchReplicaModel
@@ -42,6 +44,46 @@ struct SessionScreenContent: View {
     @State private var finishError: String?
 
     private var sessionID: Int64 { model.sessionID }
+
+    // MARK: - The goal on screen
+
+    private var goalKey: LocalPushKey { GoalOnScreen.key(opened: sessionID, tab: sheetTab, scope: pushScope) }
+
+    private var follow: GoalFollow { GoalFollow(env: env, opened: model, replica: replica, key: goalKey) }
+
+    /// The session an open overview shows its goal through, though the opened session does not show it itself: the goal's
+    /// umbrella now, or a session of the goal while the new umbrella's record is on its way. Nil: this session's own screen.
+    var followedSession: Int64? { follow.followedSession }
+
+    /// `seen`: the goal the screen showed last. A session that is over or taken back while its own overview is open opens
+    /// its workchat, whoever shows the goal next; an overview that already moved on stays with the goal.
+    /// Records of a tower from before umbrellas, some or all of them, name none to follow: the screen stays with its
+    /// own session.
+    static func followedSession(
+        own: WatchmanSession?, opened: Int64, seen: GoalOnScreen?, records: [WatchmanSession]
+    ) -> Int64? {
+        guard let seen, let goal = seen.goal else { return nil }
+        guard own?.knowsUmbrellas ?? true, records.allSatisfy(\.knowsUmbrellas) else { return nil }
+        // The goal's sessions: while there is one, the goal is not over.
+        let sessions = ([own].compactMap { $0 } + records.filter { $0.sessionID != opened })
+            .filter { $0.armed && $0.goal?.targetID == goal }
+        let umbrellas = sessions.filter { $0.umbrellaSessionID == 0 }.map(\.sessionID)
+        if umbrellas.contains(opened) { return nil }
+        guard own?.armed == true || seen.session != opened else { return nil }
+        if let named = own?.umbrellaSessionID, umbrellas.contains(named) { return named }
+        if let umbrella = umbrellas.min() { return umbrella }
+        // The next umbrella's record is on its way: what is shown stays, else another of the goal's sessions, the
+        // opened one first.
+        let held = sessions.map(\.sessionID)
+        return held.contains(seen.session) ? seen.session : held.contains(opened) ? opened : held.min()
+    }
+
+    private var showsGoal: Bool { follow.showsGoal }
+
+    /// The model of the session the overview, the chat and the goal's sheet are for.
+    private var shown: WatchmanSessionViewModel { follow.shown }
+
+    // MARK: - Pushes
 
     /// The tab this screen is on, for the goal sheet and the Watchman push.
     private var sheetTab: AppTab { columnTab ?? env.navigation.tab }
@@ -69,29 +111,45 @@ struct SessionScreenContent: View {
 
     var body: some View {
         Group {
-            switch model.screen {
-            case .workchat:
+            if showsGoal {
+                watchmanOverview
+            } else {
                 WorkchatView(
                     replica: replica, sessionID: sessionID, store: store, requester: requester,
                     recordConfirm: env.recordConfirm, readingPlaces: env.chats.readingPlaces,
+                    umbrella: WatchmanUmbrella(of: model.record, in: replica.snapshot),
                     handOver: model.canHandOver ? { openHandOver() } : nil)
-            case .watchman:
-                watchmanOverview
             }
         }
-        .reportsSessionScreen(sessionID, as: "session")
+        .modifier(WorkchatPushes(replica: replica, sessionID: sessionID))
+        .keepsGoal(follow)
+        .reportsSessionScreen(shown.sessionID, as: "session")
         .safeAreaInset(edge: .top, spacing: 0) {
-            WatchmanLines(model: model, feedback: env.watchmanSessions.feedback, taken: env.chats.taken, onReached: reached)
+            VStack(spacing: 0) {
+                WatchmanLines(model: shown, feedback: env.watchmanSessions.feedback, taken: env.chats.taken, onReached: reached)
+                // A change sent before the goal moved still answers to the session it was made on.
+                if shown !== model {
+                    WatchmanLines(
+                        model: model, feedback: env.watchmanSessions.feedback, besides: shown.sessionID, onReached: reached)
+                }
+                ForEach(follow.pastShown, id: \.sessionID) { past in
+                    WatchmanLines(
+                        model: past, feedback: env.watchmanSessions.feedback, besides: shown.sessionID, isPast: true, onReached: reached)
+                }
+            }
         }
         // A message for Watchman that could not start is told here too, so his chat's record is asked for; the chat
         // itself starts only when its row is opened.
-        .task(id: env.chats.isReachable) { env.chats.taken.requestRecord(session: sessionID) }
+        .task(id: env.chats.isReachable) { env.chats.taken.requestRecord(session: shown.sessionID) }
         .overlay(alignment: .bottom) {
-            if let toast = model.toast { WatchmanToastView(toast: toast) { model.undo() } }
+            // A Take back moves the goal off the session it was pressed on: the toast and its Undo are that session's.
+            if let model = ([shown, model] + follow.pastShown).first(where: { $0.toast != nil }), let toast = model.toast {
+                WatchmanToastView(toast: toast) { model.undo() }
+            }
         }
         .toolbar {
             // A session Watchman has gets these entries in its one ⋯ menu.
-            if model.showsWatchmanButton, model.screen == .workchat {
+            if model.showsWatchmanButton, !showsGoal {
                 ToolbarItem(placement: .topBarTrailing) {
                     WatchmanMenu(model: model, open: { route = $0 }, editGoal: openGoal)
                 }
@@ -103,8 +161,8 @@ struct SessionScreenContent: View {
                 .detailRoot(isFirst: false)
                 .environment(\.localPushScope, routeKey.slot)
         }
-        .presentsWatchmanGoal(model, in: sheetTab, scope: pushScope)
-        .coversChat(while: model.form != nil)
+        .presentsWatchmanGoal(shown, in: sheetTab, scope: pushScope)
+        .coversChat(while: shown.form != nil || model.form != nil)
         .chatCoverScope()
         .alert("Couldn't send", isPresented: Binding(get: { finishError != nil }, set: { if !$0 { finishError = nil } })) {
             Button("OK", role: .cancel) {}
@@ -115,30 +173,26 @@ struct SessionScreenContent: View {
 
     /// The goal card, the row to the chat and the journal, with the close's rows and kept card over them.
     private var watchmanOverview: some View {
-        let actions = SessionActionsModel.current(sessionID, snapshot: replica.snapshot, env: env, now: .now)
-        return WatchmanSessionOverview(model: model, replica: replica) { route = $0 }
+        let actions = SessionActionsModel.current(shown.sessionID, snapshot: replica.snapshot, env: env, now: .now)
+        return WatchmanSessionOverview(model: shown, replica: replica) { route = $0 }
             .safeAreaInset(edge: .top, spacing: 0) {
-                SessionCloseStatusView(actions: actions, sessionID: sessionID, snapshot: replica.snapshot, now: .now)
+                SessionCloseStatusView(actions: actions, sessionID: shown.sessionID, snapshot: replica.snapshot, now: .now)
             }
-            .watchmanSessionActions(model: model, replica: replica, open: { route = $0 }, editGoal: openGoal)
+            .watchmanSessionActions(model: shown, replica: replica, open: { route = $0 }, editGoal: openGoal)
     }
 
     /// The screen pushed over this one: the chat, or a drill-in, whose In chat opens the chat in its place.
     @ViewBuilder private func pushed(_ route: WatchmanRoute) -> some View {
         if route == .chat {
             WatchmanChatScreen(
-                model: model, replica: replica, tab: sheetTab, pushKey: routeKey, sessionScope: pushScope,
-                openGoal: openGoal
+                follow: follow, tab: sheetTab, pushKey: routeKey, sessionScope: pushScope, openGoal: openGoal
             ) { self.route = nil }
         } else {
-            WatchmanDetailView(
-                model: model, feedback: env.watchmanSessions.feedback, route: route,
-                inChat: model.screen == .watchman ? { self.route = .chat } : nil
-            ) { self.route = $0 }
+            FollowedDetail(follow: follow, route: route) { self.route = .chat } open: { self.route = $0 }
         }
     }
 
-    private func openGoal() { model.openGoal(targetText: targetText) }
+    private func openGoal() { env.watchmanSessions.openGoal(shown, targetText: targetText(of: shown)) }
 
     /// Whether `tab`'s host start sheet has `sessionID`'s hand-over open over itself (final review F2).
     static func startSheetHandsOver(_ sessionID: Int64, on tab: AppTab, env: AppEnvironment) -> Bool {
@@ -152,7 +206,7 @@ struct SessionScreenContent: View {
     }
 
     /// The target's text: the goal a hand-over starts from while the target has none.
-    private var targetText: String {
+    private func targetText(of model: WatchmanSessionViewModel) -> String {
         let targetID = model.record?.targetID ?? 0
         return replica.snapshot.targets.first { $0.id == targetID }?.text ?? ""
     }
@@ -165,7 +219,7 @@ struct SessionScreenContent: View {
             env.sessionStarts.keptWatchmanStart(
                 forSession: sessionID, target: $0.targetID, workbench: $0.workbenchID, orUnnamed: orUnnamed)
         }
-        env.sessionStarts.openHandOver(model, filledFrom: kept, targetText: targetText)
+        env.sessionStarts.openHandOver(model, filledFrom: kept, targetText: targetText(of: model))
     }
 
     private func reached(_ action: WatchmanSessionViewModel.ReachedAction) {
@@ -181,5 +235,105 @@ struct SessionScreenContent: View {
         case .newGoal: openHandOver(orUnnamed: false)
         case .progress: route = .progress
         }
+    }
+}
+
+// MARK: - Following a goal
+
+/// Which session the screens opened for one session show its goal through. SwiftUI does not update a screen while another
+/// is pushed over it, so each pushed screen reads this itself instead of taking the session from the one under it.
+@MainActor
+struct GoalFollow {
+    let env: AppEnvironment
+    /// The session the screen was opened for.
+    let opened: WatchmanSessionViewModel
+    let replica: WorkbenchReplicaModel
+    /// Where the navigation keeps the goal (`GoalOnScreen.key`).
+    let key: LocalPushKey
+
+    private var before: GoalOnScreen? { env.navigation.goalOnScreen(key) }
+
+    var followedSession: Int64? {
+        SessionScreenContent.followedSession(
+            own: opened.record, opened: opened.sessionID, seen: before, records: replica.snapshot.watchmanSessions)
+    }
+
+    var showsGoal: Bool { followedSession != nil || opened.screen == .watchman }
+
+    var shown: WatchmanSessionViewModel {
+        guard let followedSession, followedSession != opened.sessionID else { return opened }
+        return env.watchmanSessions.model(sessionID: followedSession)
+    }
+
+    /// What `key` keeps: the goal on screen now, and whether the tower says anything of the opened session.
+    struct Seen: Equatable {
+        let goal: GoalOnScreen?
+        let hasRecord: Bool
+    }
+
+    var seen: Seen {
+        let own = opened.screen == .watchman ? opened.record?.goal?.targetID : nil
+        let goal = followedSession == nil ? own : before?.goal
+        let past = keptPast
+        guard goal != nil || !past.isEmpty else { return Seen(goal: nil, hasRecord: opened.record != nil) }
+        return Seen(
+            goal: GoalOnScreen(opened: opened.sessionID, goal: goal, session: shown.sessionID, past: past),
+            hasRecord: opened.record != nil)
+    }
+
+    /// The sessions the goal was shown through before, the one shown last at the end.
+    private var past: [Int64] {
+        guard let before else { return [] }
+        let now = shown.sessionID
+        return (before.past.filter { $0 != before.session } + [before.session]).filter { $0 != now && $0 != opened.sessionID }
+    }
+
+    /// Of these, the last one, whose Take back may not be answered yet, and the ones that still have something to say.
+    private var keptPast: [Int64] {
+        let past = past
+        return past.filter { $0 == past.last || hasWord(env.watchmanSessions.model(sessionID: $0)) }
+    }
+
+    private func hasWord(_ model: WatchmanSessionViewModel) -> Bool {
+        model.toast != nil || !WatchmanLines.lines(
+            model: model, feedback: env.watchmanSessions.feedback, besides: shown.sessionID).isEmpty
+    }
+
+    /// The sessions that no longer show the goal and still say what became of a change made on them, a Take back's Undo
+    /// among it.
+    var pastShown: [WatchmanSessionViewModel] {
+        past.map { env.watchmanSessions.model(sessionID: $0) }.filter(hasWord)
+    }
+
+    /// A record gone for a moment forgets nothing.
+    func keep(_ now: Seen) {
+        guard now.goal?.goal != nil || now.hasRecord else { return }
+        let before = before
+        env.navigation.setGoalOnScreen(now.goal, for: key)
+        if let before, let now = now.goal, let goal = now.goal, before.goal == goal, before.session != now.session {
+            env.chats.taken.carryChat(of: goal, from: before.session, to: now.session)
+        }
+    }
+}
+
+extension View {
+    /// The navigation keeps the goal this screen shows, so a fold and the workbench list know it.
+    func keepsGoal(_ follow: GoalFollow) -> some View {
+        onChange(of: follow.seen, initial: true) { _, now in follow.keep(now) }
+    }
+}
+
+/// A drill-in over the session's screen or over the chat, of the session that shows the goal now.
+struct FollowedDetail: View {
+    let follow: GoalFollow
+    let route: WatchmanRoute
+    let inChat: () -> Void
+    let open: (WatchmanRoute) -> Void
+
+    var body: some View {
+        WatchmanDetailView(
+            model: follow.shown, feedback: follow.env.watchmanSessions.feedback, route: route,
+            inChat: follow.showsGoal ? inChat : nil, open: open)
+            .keepsGoal(follow)
     }
 }

@@ -36,12 +36,16 @@ const checkinTurn = "c1"
 // Watchman, idle is a running session of the same tree that is not.
 type checkinFx struct {
 	*goalFx
-	idle int64
+	idle  int64
+	owner CheckinOwner
 }
+
+// ownerSilent is a check-in during which the owner wrote nothing.
+var ownerSilent = CheckinOwner{Since: time.Unix(1, 0), Wrote: func(context.Context, int64, time.Time) (bool, error) { return false, nil }}
 
 func newCheckinFx(t *testing.T) *checkinFx {
 	t.Helper()
-	fx := &checkinFx{goalFx: newGoalFx(t)}
+	fx := &checkinFx{goalFx: newGoalFx(t), owner: ownerSilent}
 	arm(t, fx.d, "session", fx.in)
 	fx.idle = newSession(t, fx.d, fx.wb, "billing-docs", fx.goal)
 	fx.running(fx.idle, 1)
@@ -58,7 +62,8 @@ func (fx *checkinFx) checkin() tools.Binding {
 	a := ParseAccess(OriginWatchman, "")
 	b := fx.goalBinding()
 	b.TurnID = checkinTurn
-	b.TurnGate = CheckinGate(a, fx.d, fx.conv, checkinTurn)
+	b.TurnGate = CheckinGate(a, fx.d, fx.conv, checkinTurn, fx.owner)
+	b.SessionGate = fx.owner.SessionGate(fx.d)
 	b.AdmitTx = CheckinAdmit(fx.conv, checkinTurn)
 	b.CardOnly, b.ReadGate = CheckinCardOnly(a), CheckinReadGate(a)
 	b.Unattended = true
@@ -188,7 +193,7 @@ func TestCheckinLimits_UnreadableRowsRefuse(t *testing.T) {
 	fx := newCheckinFx(t)
 	exec(t, fx.d, `ALTER TABLE agent_actions RENAME TO agent_actions_gone`)
 	args := json.RawMessage(fmt.Sprintf(`{"session_id":%d}`, fx.in))
-	require.ErrorContains(t, CheckinGate(ParseAccess(OriginWatchman, ""), fx.d, fx.conv, checkinTurn)("stop_session", args), unread)
+	require.ErrorContains(t, CheckinGate(ParseAccess(OriginWatchman, ""), fx.d, fx.conv, checkinTurn, ownerSilent)("stop_session", args), unread)
 	tx, err := fx.d.Begin()
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
@@ -198,7 +203,7 @@ func TestCheckinLimits_UnreadableRowsRefuse(t *testing.T) {
 // TestCheckinGate_FailsClosed: a budget that cannot be read refuses.
 func TestCheckinGate_FailsClosed(t *testing.T) {
 	fx := newCheckinFx(t)
-	gate := CheckinGate(ParseAccess(OriginWatchman, ""), fx.d, fx.conv, checkinTurn)
+	gate := CheckinGate(ParseAccess(OriginWatchman, ""), fx.d, fx.conv, checkinTurn, ownerSilent)
 	require.NoError(t, gate("stop_session", nil))
 	require.ErrorIs(t, gate("send_slack_message", nil), ErrCheckinNotAllowed)
 	exec(t, fx.d, `ALTER TABLE agent_actions RENAME TO agent_actions_gone`)
@@ -226,7 +231,7 @@ func TestCheckin_BudgetHoldsForParallelCalls(t *testing.T) {
 	passed.Add(2)
 	call := func(reg *tools.Registry, d *db.DB, text string) (tools.Receipt, error) {
 		b := fx.checkin()
-		gate := CheckinGate(ParseAccess(OriginWatchman, ""), d, fx.conv, checkinTurn)
+		gate := CheckinGate(ParseAccess(OriginWatchman, ""), d, fx.conv, checkinTurn, ownerSilent)
 		b.TurnGate = func(tool string, args json.RawMessage) error {
 			err := gate(tool, args)
 			passed.Done()
@@ -270,7 +275,7 @@ func (fx *checkinFx) slotCall(reg *tools.Registry, d *db.DB, turn, tool string, 
 	require.NoError(fx.t, err)
 	b := fx.checkin()
 	b.TurnID = turn
-	b.TurnGate = CheckinGate(ParseAccess(OriginWatchman, ""), d, fx.conv, turn)
+	b.TurnGate = CheckinGate(ParseAccess(OriginWatchman, ""), d, fx.conv, turn, ownerSilent)
 	b.AdmitTx = CheckinAdmit(fx.conv, turn)
 	return reg.Propose(context.Background(), tool, raw, b)
 }

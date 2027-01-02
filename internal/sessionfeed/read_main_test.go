@@ -111,3 +111,102 @@ func (zeros) Read(p []byte) (int, error) {
 	clear(p)
 	return len(p), nil
 }
+
+// readFrom reads c on from the cursor of res.
+func readFrom(c Conversation, res *Result) (*Result, error) {
+	return ReadMainFrom(context.Background(), c, &Cursor{Conv: c.AgentSessionID, Offset: res.Offset, Mark: res.Mark})
+}
+
+func entryTexts(es []Entry) []string {
+	out := []string{}
+	for _, e := range es {
+		out = append(out, e.Text)
+	}
+	return out
+}
+
+func codexUser(text string) string {
+	return liveRec("event_msg", map[string]any{"type": "user_message", "message": text}) + "\n"
+}
+
+func TestReadMainFrom_OnlyWhatCameAfterTheCursor(t *testing.T) {
+	claude := writeConv(t, t.TempDir(), "A", userStr("u1", "first"))
+	codex := codexRolloutFile(t, []byte(codexUser("first")))
+	for name, tc := range map[string]struct {
+		c    Conversation
+		more string
+		pack bool
+	}{
+		"claude":     {c: claude, more: userStr("u2", "second")},
+		"codex":      {c: codex, more: codexUser("second")},
+		"compressed": {c: codexRolloutFile(t, []byte(codexUser("first"))), more: codexUser("second"), pack: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			whole, err := ReadMainFrom(context.Background(), tc.c, nil)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"first"}, entryTexts(whole.Entries))
+			again, err := readFrom(tc.c, whole)
+			require.NoError(t, err)
+			assert.Empty(t, again.Entries)
+
+			f, err := os.OpenFile(tc.c.Path, os.O_APPEND|os.O_WRONLY, 0)
+			require.NoError(t, err)
+			_, err = f.WriteString(tc.more)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+			if tc.pack {
+				compressInPlace(t, tc.c.Path)
+			}
+			more, err := readFrom(tc.c, whole)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"second"}, entryTexts(more.Entries))
+		})
+	}
+}
+
+// A transcript that ends before the cursor, or whose text at the cursor is the
+// middle of a line, is another one than was read: never "nothing new".
+func TestReadMainFrom_AnotherTranscript(t *testing.T) {
+	long := join(codexUser("first"), codexUser("second"))
+	for name, text := range map[string]string{
+		"shorter": codexUser("new"),
+		"empty":   "",
+		"longer":  codexUser(repeat("x", 500)),
+	} {
+		for _, pack := range []bool{false, true} {
+			c := codexRolloutFile(t, []byte(long))
+			whole, err := ReadMainFrom(context.Background(), c, nil)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(c.Path, []byte(text), 0o600))
+			if pack {
+				compressInPlace(t, c.Path)
+			}
+			_, err = readFrom(c, whole)
+			require.ErrorIs(t, err, ErrShort, "%s, compressed: %v", name, pack)
+			// The feed goes on as before.
+			_, err = Build([]Conversation{c}, &Cursor{Conv: "A", Offset: whole.Offset}, nil)
+			require.NoError(t, err)
+		}
+	}
+	claude := writeConv(t, t.TempDir(), "A", join(userStr("u1", "first"), userStr("u2", "second")))
+	whole, err := ReadMainFrom(context.Background(), claude, nil)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(claude.Path, []byte(userStr("u1", "first")), 0o600))
+	_, err = readFrom(claude, whole)
+	require.ErrorIs(t, err, ErrShort)
+}
+
+func TestReadMainFrom_NoTranscript(t *testing.T) {
+	c := Conversation{AgentSessionID: "A", Path: filepath.Join(t.TempDir(), "none.jsonl")}
+	for _, after := range []*Cursor{nil, {Conv: "A", Offset: 10}} {
+		res, err := ReadMainFrom(context.Background(), c, after)
+		require.NoError(t, err)
+		assert.Nil(t, res)
+	}
+}
+
+func TestReadMainFrom_UnreadableAfterACursor(t *testing.T) {
+	c := codexRolloutFile(t, []byte("\x28\xb5\x2f\xfdnot a frame"))
+	_, err := ReadMainFrom(context.Background(), c, &Cursor{Conv: "A", Offset: 10})
+	require.ErrorIs(t, err, errCompressed)
+}

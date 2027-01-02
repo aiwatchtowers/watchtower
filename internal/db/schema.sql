@@ -3043,6 +3043,8 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     hook_plugin_at    TEXT, -- when the plugin that runs this agent's hooks first reported in the current run with its pre-tool guard, agent_state_at format; NULL = not in this run; the Desktop only clears it at Start fresh and puts it back when that is undone (00271)
     held_prompt       TEXT, -- the first prompt a held start waits with; NULL = none (00271)
     target_inherited  INTEGER NOT NULL DEFAULT 0, -- where target_id comes from: 0 = never inherited (a launch for a target, or none); 1 = the target of the parent session, given to a helper Watchman covers; 2 = set or cleared on purpose, never touched by the Watchman pass (Go only, 00287)
+    start_prompt_sha256 TEXT, -- SHA-256 of the prompt the session was started with when an agent, an automation or the Watchman chat wrote it, never the text itself; NULL = the owner wrote it, there was none, or it was not recorded (Go only, 00291)
+    restarted_from    INTEGER, -- the session this one was started in the place of, by any restart (a restart = a new row that goes on with the work); no foreign key, so it may name a deleted session; NULL = none, or restarted before 00291 (Go only, 00291)
     CHECK (title != '' AND folder_path != '')
 );
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(project_id, last_active_at);
@@ -4426,7 +4428,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     fix_requested_at TEXT,  -- merge: when the latest fix was requested; the 6 h wait counts from it (WaitFixWatchmanItem; a refused fix start restarts it per PR head)
     workbench_folder_id INTEGER,  -- merge: the item's repository, read once at queue time from its session (a final item: its target); NULL = the home folder
     owner_merge_since TEXT,  -- merge: stopped at the owner-merge gate since (00223); NULL = not waiting on the owner
-    owner_merge_card  TEXT,  -- merge: the owner-merge card's facts, JSON {pr, base, branch, title, has_ci, not_landed_at}; cleared with the marker
+    owner_merge_card  TEXT,  -- merge: the owner-merge card's facts, JSON {pr, base, branch, title, has_ci, not_landed_at, reason}; cleared with the marker, but for the reason 'owner_wrote', which an item that goes on keeps
     owner_merge_ask   TEXT CHECK (owner_merge_ask IN ('check','settle')),  -- merge: the owner's gesture on the card: 'check' (I merged it) | 'settle' (Settle anyway) | NULL
     owner_merge_ask_at TEXT,  -- merge: the gesture's token, UTC time + '#' + random hex (unique per write, equality only); a pass clears the gesture only when it still is the token it read
     guard_key     TEXT NOT NULL DEFAULT '',  -- guard: the stopped call's key, one open check per session and key (00259); '' = none
@@ -4637,6 +4639,48 @@ CREATE TABLE IF NOT EXISTS watchman_takebacks (
     replaced   TEXT NOT NULL DEFAULT '[]'      -- JSON: the removed rows of the sessions this one replaced (00288)
 );
 
+-- What the owner wrote in the sessions Watchman covers (00291).
+-- No foreign key to terminal_sessions: the rows outlive a closed or deleted
+-- session, and the upkeep removes them when no goal handed over is left above
+-- it (PruneOwnerLines). Times are UTC with fixed-width nanoseconds (sort as
+-- text).
+CREATE TABLE IF NOT EXISTS watchman_owner_sessions (
+    session_id        INTEGER PRIMARY KEY,
+    workbench_id      INTEGER NOT NULL,
+    title             TEXT NOT NULL DEFAULT '',
+    target_id         INTEGER NOT NULL DEFAULT 0,   -- 0 = none
+    parent_session_id INTEGER NOT NULL DEFAULT 0,   -- 0 = none
+    restarted_from    INTEGER NOT NULL DEFAULT 0,   -- terminal_sessions.restarted_from, kept once the session is deleted; 0 = none
+    goal_targets      TEXT NOT NULL DEFAULT '[]',   -- JSON array: the targets of the goals over the session, nearest first
+    conversations     TEXT NOT NULL DEFAULT '{}',   -- JSON: conversation id -> {"cursor", "read_at", "complete", "current", "gone_at", "another", "begun"}; all but "complete" are left out when empty or false
+    since             TEXT NOT NULL,                -- the earliest hand-over its lines were read with
+    read_to           TEXT NOT NULL DEFAULT '',     -- the newest entry read, of any kind; '' = nothing read yet
+    first_saved_at    TEXT NOT NULL,
+    saved_at          TEXT NOT NULL DEFAULT ''      -- the last save in which every conversation was read or known; '' = none
+);
+
+CREATE TABLE IF NOT EXISTS watchman_owner_lines (
+    id         INTEGER PRIMARY KEY,                 -- the order of saving
+    session_id INTEGER NOT NULL,
+    conv       TEXT NOT NULL,
+    entry_id   TEXT NOT NULL,
+    at         TEXT NOT NULL,
+    text       TEXT NOT NULL,                       -- secrets redacted
+    UNIQUE (session_id, conv, entry_id)
+);
+
+-- What an approval of a branch had read: in each session its review covered,
+-- the lines up to read_to.
+CREATE TABLE IF NOT EXISTS watchman_owner_reads (
+    round_id     INTEGER NOT NULL,                  -- review_rounds id, no FK
+    workbench_id INTEGER NOT NULL,
+    folder_root  TEXT NOT NULL,
+    branch       TEXT NOT NULL,
+    session_id   INTEGER NOT NULL,
+    read_to      TEXT NOT NULL,
+    PRIMARY KEY (round_id, session_id)
+);
+
 -- The trigger below runs for every deleted target.
 CREATE INDEX IF NOT EXISTS idx_chat_conversations_watchman_goal ON chat_conversations(context_id) WHERE context_type = 'watchman_goal';
 
@@ -4691,8 +4735,10 @@ CREATE TABLE IF NOT EXISTS orchestrator_turns (
     owner_message_id  INTEGER NOT NULL,
     created_at        TEXT NOT NULL,
     -- The turn's access, read by its MCP child (never from env): origin
-    -- (mac, phone or '' = reads only), grants (JSON), sent_at (RFC 3339, the
-    -- phone's send time; a phone turn older than ten minutes reads only).
+    -- (mac, phone, watchman = a check-in, or '' = reads only), grants (JSON; a
+    -- check-in's: owner_lines:<session>=<lines or unread>,... of its prompt), sent_at
+    -- (RFC 3339, the phone's send time; a phone turn older than ten minutes
+    -- reads only).
     origin            TEXT NOT NULL DEFAULT '',
     grants            TEXT NOT NULL DEFAULT '',
     sent_at           TEXT NOT NULL DEFAULT '',

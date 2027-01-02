@@ -327,7 +327,7 @@ func repoOfAddress(address string) string {
 
 // PinnedMerge is the one command the owner's yes to a merge lets through.
 func PinnedMerge(pr db.GuardPR) string {
-	return fmt.Sprintf("gh pr merge %d -R %s --%s --match-head-commit %s", pr.Number, repoAt(pr), pr.Method, pr.Head)
+	return pr.PinnedMerge()
 }
 
 // repoAt is pr's repository as gh takes it.
@@ -746,7 +746,7 @@ func storeReadPR(ctx context.Context, d *db.DB, run RunFunc, id int64, pr db.Gua
 	return readErr
 }
 
-// ReadGuardPR reads pr's title, head and base from GitHub and its repository's
+// ReadGuardPR reads pr's title, head, branch and base from GitHub and its repository's
 // default branch, and for a merge with no method named the one the repository
 // allows: a merge commit, else squash, else rebase. A pull request that is not
 // open is an error. The error is one short
@@ -771,8 +771,9 @@ func ReadGuardPR(ctx context.Context, run RunFunc, pr db.GuardPR) (db.GuardPR, e
 		Title   string `json:"title"`
 		HeadOID string `json:"headRefOid"`
 		Base    string `json:"baseRefName"`
+		Branch  string `json:"headRefName"`
 	}
-	if err := read(&got, "pr", "view", strconv.Itoa(pr.Number), "-R", repoAt(pr), "--json", "number,state,title,headRefOid,baseRefName"); err != nil {
+	if err := read(&got, "pr", "view", strconv.Itoa(pr.Number), "-R", repoAt(pr), "--json", "number,state,title,headRefOid,baseRefName,headRefName"); err != nil {
 		return pr, err
 	}
 	switch {
@@ -807,6 +808,6 @@ func ReadGuardPR(ctx context.Context, run RunFunc, pr db.GuardPR) (db.GuardPR, e
 			return pr, errors.New("the repository allows no merge method")
 		}
 	}
-	pr.Title, pr.Head, pr.Base, pr.Default, pr.Error, pr.Tries = got.Title, got.HeadOID, got.Base, allowed.Default.Name, "", 0
+	pr.Title, pr.Head, pr.Base, pr.Branch, pr.Default, pr.Error, pr.Tries = got.Title, got.HeadOID, got.Base, got.Branch, allowed.Default.Name, "", 0
 	return pr, nil
 }

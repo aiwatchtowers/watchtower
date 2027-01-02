@@ -2,6 +2,7 @@ package sessionfeed
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,7 +124,11 @@ type record struct {
 	IsCompact   bool            `json:"isCompactSummary"`
 	Origin      json.RawMessage `json:"origin"`
 	Attachment  json.RawMessage `json:"attachment"`
-	Message     struct {
+	// Operation and Content are a queue-operation record's (queued.go). Raw:
+	// another type may have a field of that name in any form.
+	Operation json.RawMessage `json:"operation"`
+	Content   json.RawMessage `json:"content"`
+	Message   struct {
 		ID      string          `json:"id"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
@@ -158,8 +163,13 @@ type state struct {
 	markers   map[string]int // Agent tool_use id -> index in res.Entries
 	peers     PeerTracker    // send_to_session / start_session calls and their results
 	sidechain bool           // reading a subagent file: its records are the feed
-	hasTask   bool
-	handback  string
+	start     int64          // where the record that is handled starts
+	// drained: this read saw a line dequeued, and the agent has not written
+	// since. Not guessed for a read from a cursor: a line he put back and typed
+	// again later would pass for the queued one.
+	drained  bool
+	hasTask  bool
+	handback string
 }
 
 // Parse reads complete lines from r (positioned at startOffset) and returns
@@ -246,61 +256,71 @@ func (st *state) handleBatch(batch []pendingLine) {
 	}
 	for i := range batch {
 		l := &batch[i]
+		start := st.res.Offset
 		st.res.Offset += l.n
+		st.start = start
 		if l.raw == nil {
 			st.res.Skipped++
-		} else {
-			st.handle(l.rec, l.err)
+			st.res.PassOver(start, nil)
+		} else if !st.handle(l.rec, l.err) {
+			st.res.PassOver(start, l.raw)
 		}
 		*l = pendingLine{} // drop the line's bytes once handled
 	}
 }
 
-func (st *state) handle(rec record, decodeErr error) {
+// handle maps one record; false is a record it could not read that may be the
+// owner's.
+func (st *state) handle(rec record, decodeErr error) bool {
 	res, conv := st.res, st.conv
 	if decodeErr != nil {
 		res.Unknown["<invalid>"]++
-		return
+		return false
 	}
 	at, _ := time.Parse(time.RFC3339Nano, rec.Timestamp)
+	defer st.noteQueue(rec, at, len(res.Entries))
 	switch rec.Type {
 	case "user":
-		st.handleUser(rec, at)
+		return st.handleUser(rec, at)
 	case "assistant":
 		if rec.IsSidechain != st.sidechain {
-			return
+			return true
 		}
 		st.assistant(rec, at)
 	case "attachment":
 		if e, ok := st.queuedPromptEntry(rec); ok {
 			e.At, e.Conversation = at, conv
 			res.Entries = append(res.Entries, e)
-			return
+			return true
 		}
 		if text, ok := briefText(rec.Attachment); ok {
 			res.Entries = append(res.Entries, Entry{ID: rec.UUID, Kind: KindBrief, At: at, Text: text, Conversation: conv})
+			return true
 		}
+		return !st.unreadPrompt(rec)
 	default:
 		if !ignoredTypes[rec.Type] && !strings.HasPrefix(rec.Type, "api-request") && !strings.HasPrefix(rec.Type, "artifact-") {
 			res.Unknown[rec.Type]++
 		}
 	}
+	return true
 }
 
-// handleUser appends the owner-side entry of a user record, if it has one.
-func (st *state) handleUser(rec record, at time.Time) {
+// handleUser appends the owner-side entry of a user record, if it has one;
+// false is content it could not read.
+func (st *state) handleUser(rec record, at time.Time) bool {
 	if rec.IsCompact || rec.IsSidechain != st.sidechain {
-		return
+		return true
 	}
 	if peerorigin.IsPeer(rec.Origin) { // meta or not: a native line, never the owner's
 		if e, ok := peerRecordEntry(rec); ok && !st.sidechain {
 			e.At, e.Conversation = at, st.conv
 			st.res.Entries = append(st.res.Entries, e)
 		}
-		return
+		return true
 	}
 	if rec.IsMeta {
-		return
+		return true
 	}
 	// one decode of the content for all three readers
 	c, blocks, ok := decodeUserContent(rec.Message.Content)
@@ -312,17 +332,18 @@ func (st *state) handleUser(rec record, at time.Time) {
 		// only the first plain-string record is the task
 		var task string
 		if st.hasTask || json.Unmarshal(rec.Message.Content, &task) != nil {
-			return
+			return true
 		}
 		st.hasTask = true
 	}
 	if !ok {
-		return
+		return blocks != nil && !hasRefusalWords(blocks) // a tool's result
 	}
 	for _, e := range contentEntries(rec.UUID, c) {
 		e.At, e.Conversation = at, st.conv
 		st.res.Entries = append(st.res.Entries, e)
 	}
+	return true
 }
 
 // queuedPromptEntry turns a queued_command attachment (a line Claude Code took
@@ -363,6 +384,22 @@ func (st *state) queuedPromptEntry(rec record) (Entry, bool) {
 		return Entry{}, false
 	}
 	return ClassifyUserText(rec.UUID, text)
+}
+
+// unreadPrompt reports a line taken mid-turn whose text has an unknown form.
+func (st *state) unreadPrompt(rec record) bool {
+	if rec.IsSidechain != st.sidechain || !bytes.Contains(rec.Attachment, []byte(`"queued_command"`)) {
+		return false
+	}
+	var att struct {
+		Type   string          `json:"type"`
+		Prompt json.RawMessage `json:"prompt"`
+	}
+	if json.Unmarshal(rec.Attachment, &att) != nil {
+		return true
+	}
+	_, blocks, ok := decodeUserContent(att.Prompt)
+	return att.Type == "queued_command" && !ok && blocks == nil
 }
 
 // peerRecordEntry is the entry of a user record Claude wrote for a message
@@ -602,10 +639,13 @@ func userText(content json.RawMessage) (string, bool) {
 	return c.marked(strings.Join(c.texts, "\n")), true
 }
 
+// agentMessageOpen opens a message from a peer session.
+const agentMessageOpen = "<agent-message"
+
 // harnessMarkers are the pieces of a harness block: a system reminder (either
 // tag), a task notification, a teammate or peer-session message, or a
 // teammate envelope's lead.
-var harnessMarkers = []string{"<system-reminder", "</system-reminder>", "<task-notification", mateOpen, "<agent-message", mateEnvelopeLead}
+var harnessMarkers = []string{"<system-reminder", "</system-reminder>", "<task-notification", mateOpen, agentMessageOpen, mateEnvelopeLead}
 
 // hasHarnessContent reports whether raw record text carries any harness
 // marker, anywhere.

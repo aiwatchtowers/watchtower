@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
 )
 
@@ -111,7 +113,8 @@ func (j *job) guardMergeCheck(ctx context.Context, pr db.GuardPR) {
 		case fresh.Head != info.HeadOID || fresh.Base != info.BaseRef: // pushed or retargeted between the two reads: its CI was not read
 			j.deferFor(guardMergeSoon)
 		default:
-			j.guardMergeAllowed(ctx, fresh, folder)
+			fresh.Folder = folder
+			j.guardMergeUnlessHeWrote(ctx, fresh)
 		}
 	}
 }
@@ -144,7 +147,26 @@ func (j *job) benchFolderOf(ctx context.Context, repo string) (int64, error) {
 	return found, nil
 }
 
-func (j *job) guardMergeAllowed(ctx context.Context, pr db.GuardPR, folder int64) {
+// guardMergeUnlessHeWrote gives the pass for pr, ready to merge, or leaves the
+// merge to the owner when he wrote since the last review. What he writes from
+// here on, the hook finds before the pass is taken.
+func (j *job) guardMergeUnlessHeWrote(ctx context.Context, pr db.GuardPR) {
+	if j.t.d.OwnerLines != nil {
+		why, err := MergeLeftToOwner(OwnerWroteBeforeMerge(ctx, j.t.d.DB, j.t.d.OwnerLines, j.it.SessionID, pr))
+		switch {
+		case err != nil:
+			log.Printf("watchman twin: item %d: the owner's lines before the agent's merge: %s", j.it.ID, logredact.Class(err))
+			j.guardMergeFailed(ctx, pr, errors.New(db.GuardOwnerUnread))
+			return
+		case why != "":
+			j.guardMergeToOwner(ctx, pr, why)
+			return
+		}
+	}
+	j.guardMergeAllowed(ctx, pr)
+}
+
+func (j *job) guardMergeAllowed(ctx context.Context, pr db.GuardPR) {
 	at := j.now().UTC().Truncate(time.Second)
 	pr.ReadAt = &at
 	o := j.outcome(OutcomeAnswered)
@@ -164,7 +186,7 @@ func (j *job) guardMergeAllowed(ctx context.Context, pr db.GuardPR, folder int64
 		case rule.Mode != "all":
 			return false, errors.New("auto_merge changed during the check")
 		}
-		return j.t.d.DB.AllowGuardMergeTx(tx, j.it.ID, j.lease, MergePassKey(PinnedMerge(pr)), pr, folder, o, now)
+		return j.t.d.DB.AllowGuardMergeTx(tx, j.it.ID, j.lease, MergePassKey(PinnedMerge(pr)), pr, pr.Folder, o, now)
 	})
 }
 
@@ -178,12 +200,19 @@ func (j *job) guardMergeRefused(ctx context.Context, why string) {
 	})
 }
 
+// MergeWaitsLine tells the agent that its merge of pr became the owner's.
+func MergeWaitsLine(pr db.GuardPR, why string) string {
+	return fmt.Sprintf("Watchman: the merge of pull request #%d waits for the owner: %s. Continue with other work.", pr.Number, onOneLine(why))
+}
+
+// MergeUnreadLine tells it that the lines before the merge could not be read.
+const MergeUnreadLine = "Watchman: " + db.GuardOwnerUnread + tryAgain + "."
+
 // guardMergeToOwner makes the check the owner's stop.
 func (j *job) guardMergeToOwner(ctx context.Context, pr db.GuardPR, why string) {
 	o := j.outcome(OutcomeParked)
 	o.Rationale = why
-	line := fmt.Sprintf("Watchman: the merge of pull request #%d waits for the owner: %s. Continue with other work.", pr.Number, onOneLine(why))
-	j.endGuard(ctx, false, line, func(tx *sql.Tx, now time.Time) (bool, error) {
+	j.endGuard(ctx, false, MergeWaitsLine(pr, why), func(tx *sql.Tx, now time.Time) (bool, error) {
 		return j.t.d.DB.ParkGuardCheckTx(tx, j.it.ID, j.lease, o, now)
 	})
 }
@@ -206,6 +235,9 @@ func (j *job) guardMergeFailed(ctx context.Context, pr db.GuardPR, err error) {
 func (j *job) guardMergeUnread(ctx context.Context, pr db.GuardPR, errText string) {
 	o := j.outcome(OutcomeAnswered)
 	o.Rationale = fmt.Sprintf("Watchman could not read pull request #%d. Try the merge again later.", pr.Number)
+	if errText == db.GuardOwnerUnread {
+		o.Rationale = errText + tryAgain
+	}
 	o.Error = errText
 	j.answerGuard(ctx, guardCallText(j.it.Question), false, o)
 }

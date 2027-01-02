@@ -275,6 +275,9 @@ watchman_instructions	Never
 watchman_items	Never
 watchman_lines	Never
 watchman_long_calls	Never
+watchman_owner_lines	Never
+watchman_owner_reads	Never
+watchman_owner_sessions	Never
 watchman_precedents	Never
 watchman_profile	Never
 watchman_project_settings	Never

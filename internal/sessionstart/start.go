@@ -28,6 +28,7 @@ import (
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 	"watchtower/internal/sessionagent"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/workbenchcheck"
@@ -822,7 +823,8 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		}
 	}
 	st = &newStart{d: d, wb: wb, target: target, agent: agent, choice: choice, title: strings.TrimSpace(r.Title),
-		automationRun: r.AutomationRunID, parent: r.ParentSessionID, targetInherited: r.TargetInherited, restart: r.Restart, dir: r.Dir}
+		automationRun: r.AutomationRunID, parent: r.ParentSessionID, targetInherited: r.TargetInherited, restart: r.Restart, dir: r.Dir,
+		promptByOthers: r.BriefByOthers}
 	if st.launch, err = planLaunch(ctx, d, agent, wb.id); err != nil {
 		release()
 		return nil, nil, res, err
@@ -989,6 +991,7 @@ type newStart struct {
 	parent        int64
 	// targetInherited: target is the parent's (StartRequest.TargetInherited).
 	targetInherited bool
+	promptByOthers  bool // StartRequest.BriefByOthers
 	restart         bool // StartRequest.Restart
 	// dir, when set, is where the session starts as it is (StartRequest.Dir).
 	dir string
@@ -1028,6 +1031,11 @@ func (s *newStart) insert(ctx context.Context) error {
 	n := db.NewTerminalSession{WorkbenchID: s.wb.id, Kind: string(s.agent), FolderPath: s.wb.folder,
 		Title: ProvisionalTitle(s.d.now()), WorkbenchFolderID: s.wb.bench.ID, ParentSessionID: s.parent}
 	n.AutomationRunID = s.automationRun
+	if s.promptByOthers {
+		// Without the owner's lines the launch may add: a message that holds some
+		// is his in part and has another hash.
+		n.StartPromptHash = sessionfeed.PromptHash(s.openingText(nil))
+	}
 	if a, ok := sessionagent.For(s.agent); ok && a.Caps().AppSessionID {
 		id := NewSessionID()
 		if f := harness.SessionIDFormatOf(harness.ID(s.agent)); f != nil {

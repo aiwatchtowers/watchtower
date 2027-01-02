@@ -67,6 +67,30 @@ final class BoardModelTests: XCTestCase {
         XCTAssertTrue(MetaLine.spokenLabel(watchman.metaItems).contains("With Watchman"))
     }
 
+    /// One goal is one Watchman here too: of its sessions only the umbrella has the shield, the others keep their state.
+    /// A session handed over with no goal has no umbrella and keeps its shield (the test above).
+    func testOnlyTheUmbrellaOnATargetHasTheShield() throws {
+        var replica = try demoSnapshot(now: now)
+        let target = try XCTUnwrap(replica.targets.first { $0.workbenchID == DemoSeed.acmeID })
+        let ids: [Int64] = [501, 502, 503]
+        replica.sessions += try ids.map {
+            try mirror(TerminalSessionState.self, DemoSeed.JSON.session($0, workbench: DemoSeed.acmeID, ["target_id": target.id]))
+        }
+        replica.targets = [try mirror(WorkbenchTarget.self, DemoSeed.JSON.target(
+            target.id, workbench: DemoSeed.acmeID, ["session_ids": ids]))]
+        replica.watchmanSessions = ids.map {
+            WatchmanSession(
+                sessionID: $0, targetID: target.id, armed: true, umbrellaSessionID: $0 == 501 ? 0 : 501,
+                goal: .init(targetID: target.id, text: "Export settings", revision: 1, criteria: []))
+        }
+        let rows = try XCTUnwrap(BoardTargetDetailModel(targetID: target.id, snapshot: replica, now: now)).sessions
+        XCTAssertEqual(rows.map(\.id), ids)
+        XCTAssertEqual(rows.map { $0.dot == .watchman }, [true, false, false])
+        for row in rows.dropFirst() {
+            XCTAssertEqual(row, SessionRowModel(try XCTUnwrap(replica.session(row.id)), now: now), "its own row")
+        }
+    }
+
     func testRowShowsColumnTitle() throws {
         let withColumn = try snapshot(column: "QA")
         let target = try XCTUnwrap(withColumn.targets.first)

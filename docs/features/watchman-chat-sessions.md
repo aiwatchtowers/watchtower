@@ -66,6 +66,7 @@ A process that dies inside a call leaves its `agent_actions` row in `executing`.
 
 `close_session` stops the session, cleans it up as the phone's close does (unmerged work and a shared worktree or branch are kept) and drops the row.
 
+- **What the owner wrote there is saved first**; when that fails the session is kept ([watchman-owner-lines.md](watchman-owner-lines.md)).
 - **A running child** refuses the close. A `starting` child counts as running when the host lists its run, or when `MAX(created_at, last_active_at)` is under 5 minutes old.
 - **With child rows** (deleting ones included) it stops and cleans up and never deletes the row, so no child is cut off the tree.
 - **Without children**: mark, clean up, then `DeleteMarkedChildlessTerminalSession`. If its childless guard blocks, the row stays and the mark is cleared. Another close's mark is honoured; a panic rolls the mark back.

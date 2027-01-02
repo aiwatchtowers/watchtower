@@ -12,7 +12,8 @@ An answer to `--after` that holds a whole conversation again names it in `replac
 | A Desktop that does not know the field | `--after` | Upserts by id: new entries go to the end, a removed one stays until the chat is opened again |
 | Hub `session_chat` | whole, in process | Its payload is the whole tail, never merged |
 | iPhone | the hub's record | Replaces the record |
-| Other Go readers (Watchman, coach, spec review, Tune, `record_decision`, goal draft) | whole | Nothing to merge |
+| The owner's lines for Watchman (`internal/ownerlines`) | on from its saved cursor | Reads the conversation from its start; the saved lines stay, each once |
+| Other Go readers (Watchman's turns, coach, spec review, Tune, `record_decision`, goal draft) | whole | Nothing to merge |
 
 The Desktop joins the subagent list by id and does not replace it, so a subagent that a replacement brings stands at its end.
 
@@ -31,13 +32,14 @@ Code: `internal/harness/opencode/feed*.go`. The whole harness: [opencode-harness
 
 - **Check of a log that looks whole.** Nothing in the log says that the plugin stopped. So the first read shows the log at once, and the first read that goes on from it runs one export. A chat nobody read for a minute (`reopened`) counts as opened again and is checked again. In a pane that stays on screen, a plugin that dies after the check is not noticed.
 - **A single read gets the log only:** the CLI without `--after`, the owner-quote check, spec review, the goal draft, Watchman, the coach, and the hub's one read of a session that is not running. There a log that ended early and has no gap reads as whole.
+- **The owner's lines** (`Conversation.LogEnough`): a log that looks whole is never checked, also not on from a cursor, so a slow or broken CLI cannot fail the read. A hole runs the export at every read, with no minute's wait. While no export of that read fills it, the answer is partial, which is a failed read. The guard's hook (`ownerlines.NoPrograms`) starts no agent's CLI, so no export; `git worktree list` still runs. A read that comes together with one for the chat on screen shares it, and waits for its export too, also when the log looks whole.
 - **A log that is behind** (`behind` in the cursor) is exported once a minute until the log has the export's last entry. A filled hole in the middle starts no more exports. The caller gets a replacement only when what the export adds has changed (`digest`).
 - **An answer still being written.** The plugin logs a text when it is complete, so an export can be ahead in the last answer. Its last text and running subagents are then left to the log. The check stays pending until a source has the end of **that** answer (`session.step.ended`, `session.step.failed`, the end of its turn, a completion time, an `idle` record). Meanwhile an export runs only when the log was silent for 5 minutes (`midwayEvery`). Any new line starts the 5 minutes again.
 
 ### Limits of an export
 
 - 15 s and 128 MiB of output; its own process group is killed at the end. The 15 s cover the search for the CLI and the login shell too. A failed login shell is asked again after 10 minutes.
-- The next export of a chat waits a minute from the end of the last one, whatever came of it: for reads that go on from one cursor in any process, and for all reads in one process. A new process without a cursor does not wait.
+- The next export of a chat waits a minute from the end of the last one, whatever came of it: for reads that go on from one cursor in any process, and for all reads in one process. A new process without a cursor does not wait, and neither does a read of the owner's lines at a hole.
 - So a chat that is behind, full or has an unreadable message costs an export a minute while it is on screen. A caller that follows every 60 s or slower runs one on each read, also in a healthy chat.
 - An export still running when its last caller leaves is thrown away. A failed one, or one that does not decode, keeps the entries there are.
 - Each whole answer of a chat with a known hole carries "Couldn't read OpenCode's transcript". A caller that reads on is told once, and told again when it ends.

@@ -1342,6 +1342,9 @@ type NewTerminalSession struct {
 	// TargetInherited: TargetID is the parent session's, not one the start
 	// was given (target_inherited, 00287).
 	TargetInherited bool
+	// StartPromptHash is sessionfeed.PromptHash of a first prompt the owner did
+	// not write (start_prompt_sha256, 00291); "" is NULL.
+	StartPromptHash string
 }
 
 // CreateTerminalSession inserts a new session row with the same columns as
@@ -1415,11 +1418,11 @@ func createTerminalSession(ctx context.Context, q contextExecer, n NewTerminalSe
 	}
 	res, err := q.ExecContext(ctx, `INSERT INTO terminal_sessions
 		(project_id, kind, title, target_id, folder_path, agent_session_id,
-		 worktree_branch, worktree_base, automation_run_id, workbench_folder_id, parent_session_id, target_inherited)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 worktree_branch, worktree_base, automation_run_id, workbench_folder_id, parent_session_id, target_inherited, start_prompt_sha256)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sessionNullID(n.WorkbenchID), n.Kind, n.Title, sessionNullID(n.TargetID), n.FolderPath, sessionNullText(n.AgentSessionID),
 		sessionNullText(n.WorktreeBranch), sessionNullText(n.WorktreeBase), sessionNullID(n.AutomationRunID),
-		sessionNullID(n.WorkbenchFolderID), sessionNullID(n.ParentSessionID), inherited)
+		sessionNullID(n.WorkbenchFolderID), sessionNullID(n.ParentSessionID), inherited, sessionNullText(n.StartPromptHash))
 	if err != nil {
 		return 0, fmt.Errorf("creating terminal session: %w", err)
 	}

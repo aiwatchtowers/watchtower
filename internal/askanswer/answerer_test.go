@@ -635,6 +635,34 @@ func TestAnswerer_HeldLineDroppedByItsCheck(t *testing.T) {
 	}
 }
 
+// A line's own check may take a while. A dialog that opened meanwhile holds the
+// line: nothing is pasted into it.
+func TestAnswerer_DialogOpenedDuringTheLinesCheck(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedAsk()
+	e.port.start(s.session)
+	e.hooksReport(s.session, "waiting")
+	opens := true
+	still := func() bool {
+		if opens {
+			opens = false
+			e.hooksReport(s.session, "approval")
+		}
+		return true
+	}
+	if got, unsure := e.a.DeliverLineUnsure(context.Background(), s.session, "Merge it", still); got != DeliveryHeld || unsure {
+		t.Fatalf("delivery = %q (unsure %v), want held", got, unsure)
+	}
+	if lines := e.port.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %+v, want nothing pasted into the dialog", lines)
+	}
+	e.hooksReport(s.session, "waiting")
+	e.a.DeliverHeld(context.Background())
+	if lines := e.port.lines(); len(lines) != 1 || lines[0].Text != "Merge it" {
+		t.Fatalf("lines = %+v, want the line once the dialog is gone", lines)
+	}
+}
+
 // A held line reports how it ended, once; the first try's end is the
 // caller's return value alone.
 func TestAnswerer_DeliverLineTrackedReportsTheHeldLine(t *testing.T) {

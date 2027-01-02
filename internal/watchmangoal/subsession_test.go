@@ -516,7 +516,7 @@ func TestCheckin_ListsSubSessionThroughParent(t *testing.T) {
 	child := newSubSession(t, d, wb, first, 0)
 	deep := newSubSession(t, d, wb, child, newTarget(t, d, wb, 0))
 
-	system, prompt, _, _, err := ComposeCheckin(context.Background(), d, goalChat(t, d, goal), "t1", 0, true, nil, nil, t.Logf)
+	system, prompt, _, _, err := ComposeCheckin(context.Background(), d, goalChat(t, d, goal), "t1", 0, true, nil, nil, nil, t.Logf)
 	require.NoError(t, err)
 	assert.Contains(t, system, `"through its parent: message and answer only"`)
 	data := dataOf(t, prompt)

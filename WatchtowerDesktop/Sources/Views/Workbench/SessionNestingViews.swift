@@ -79,12 +79,15 @@ struct SessionFromParentButton: View {
     let parentTitle: String
     let action: () -> Void
 
+    private var words: String { SessionNestingPresentation.fromParent(title: parentTitle) }
+
     var body: some View {
-        Button(SessionNestingPresentation.fromParent(title: parentTitle), action: action)
-            .buttonStyle(.kitQuiet)
-            .foregroundStyle(Color.accentColor)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .help("Open the session that started this one")
+        Button(action: action) {
+            // Cut as far as its arrow, never to an empty button.
+            Text(words)
+                .lineLimit(1).truncationMode(.middle).frame(minWidth: Spacing.regular, alignment: .leading)
+        }
+        .buttonStyle(KitQuietButtonStyle(truncates: true))
+        .help("\(words)\nOpen the session that started this one")
     }
 }

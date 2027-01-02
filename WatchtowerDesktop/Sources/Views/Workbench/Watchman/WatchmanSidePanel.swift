@@ -46,9 +46,6 @@ struct WatchmanSidePanel: View {
     /// The planned tasks listed before "15 more ›".
     static let nextRows = 3
 
-    /// Kept here, not in the lists, so a drill-in and back leaves them as they were; the shots pass theirs.
-    @State var folds = WatchmanPanelFolds()
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.tight) {
@@ -62,7 +59,6 @@ struct WatchmanSidePanel: View {
             }
             .padding(Spacing.regular)
         }
-        .onChange(of: model.panel?.targetID) { folds = WatchmanPanelFolds() }
     }
 
     @ViewBuilder private var status: some View {
@@ -170,13 +166,13 @@ struct WatchmanSidePanel: View {
 
     @ViewBuilder private func next(_ plan: WatchmanPanelPlan, goal: Int64) -> some View {
         if !plan.next.isEmpty {
-            let isOpen = folds.isOpen(.next, goal: goal)
+            let isOpen = model.folds.isOpen(.next, goal: goal)
             WatchmanPanelHeader(title: WatchmanSessionCopy.next(plan.next.count))
             ForEach(isOpen ? plan.next : Array(plan.next.prefix(Self.nextRows))) { task($0) }
             if plan.next.count > Self.nextRows {
                 WatchmanPanelRow(mark: "", text: isOpen ? WatchmanSessionCopy.showLess
                                     : WatchmanSessionCopy.more(plan.next.count - Self.nextRows), style: .link) {
-                    folds.toggle(.next, goal: goal)
+                    model.folds.toggle(.next, goal: goal)
                 }
             }
         }
@@ -184,11 +180,11 @@ struct WatchmanSidePanel: View {
 
     @ViewBuilder private func merged(_ plan: WatchmanPanelPlan, goal: Int64) -> some View {
         if !plan.merged.isEmpty {
-            let isOpen = folds.isOpen(.merged, goal: goal)
+            let isOpen = model.folds.isOpen(.merged, goal: goal)
             let mark = WatchmanMarks.stage(.merged)
             WatchmanPanelRow(mark: mark.0, tone: mark.1, text: WatchmanSessionCopy.mergedCount(plan.merged.count),
                              style: .strong, meta: isOpen ? WatchmanSessionCopy.hide : WatchmanSessionCopy.show) {
-                folds.toggle(.merged, goal: goal)
+                model.folds.toggle(.merged, goal: goal)
             }
             .padding(.top, Spacing.compact)
             if isOpen { ForEach(plan.merged) { task($0) } }

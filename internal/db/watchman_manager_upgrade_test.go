@@ -56,7 +56,7 @@ func TestWatchmanManagerMigrations_FromMainsLastVersion(t *testing.T) {
 		"watchman_long_calls":      {"session_id"},
 		"watchman_criterion_tasks": {"criterion_id", "target_id"},
 		"watchman_criteria":        {"uncheckable", "rewrite_card_rev"},
-		"terminal_sessions":        {"target_inherited"},
+		"terminal_sessions":        {"target_inherited", "start_prompt_sha256", "restarted_from"},
 		"watchman_arming":          {"replaced_by_session_id"},
 		"watchman_takebacks":       {"replaced"},
 		"chat_taken_turns":         {"turn_id", "conversation_id"},

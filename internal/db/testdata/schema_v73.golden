@@ -4138,7 +4138,7 @@ delete_requested_at TEXT,
 workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
 parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
 launch_gen INTEGER NOT NULL DEFAULT 0,
-claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, hook_plugin_at TEXT, held_prompt TEXT, agent_open_tools TEXT, target_inherited INTEGER NOT NULL DEFAULT 0,
+claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, hook_plugin_at TEXT, held_prompt TEXT, agent_open_tools TEXT, target_inherited INTEGER NOT NULL DEFAULT 0, start_prompt_sha256 TEXT, restarted_from INTEGER,
 CHECK (title != '' AND folder_path != '')
 )
 
@@ -4678,6 +4678,44 @@ CREATE TABLE watchman_long_calls (
 session_id INTEGER PRIMARY KEY REFERENCES terminal_sessions(id) ON DELETE CASCADE,
 call_started_at TEXT NOT NULL,
 card_at TEXT
+)
+
+table	watchman_owner_lines
+CREATE TABLE watchman_owner_lines (
+id INTEGER PRIMARY KEY, -- the order of saving
+session_id INTEGER NOT NULL,
+conv TEXT NOT NULL,
+entry_id TEXT NOT NULL,
+at TEXT NOT NULL,
+text TEXT NOT NULL, -- secrets redacted
+UNIQUE (session_id, conv, entry_id)
+)
+
+table	watchman_owner_reads
+CREATE TABLE watchman_owner_reads (
+round_id INTEGER NOT NULL, -- review_rounds id, no FK
+workbench_id INTEGER NOT NULL,
+folder_root TEXT NOT NULL,
+branch TEXT NOT NULL,
+session_id INTEGER NOT NULL,
+read_to TEXT NOT NULL,
+PRIMARY KEY (round_id, session_id)
+)
+
+table	watchman_owner_sessions
+CREATE TABLE watchman_owner_sessions (
+session_id INTEGER PRIMARY KEY,
+workbench_id INTEGER NOT NULL,
+title TEXT NOT NULL DEFAULT '',
+target_id INTEGER NOT NULL DEFAULT 0, -- 0 = none
+parent_session_id INTEGER NOT NULL DEFAULT 0, -- 0 = none
+restarted_from INTEGER NOT NULL DEFAULT 0, -- terminal_sessions.restarted_from, kept once the session is deleted; 0 = none
+goal_targets TEXT NOT NULL DEFAULT '[]', -- JSON array: the targets of the goals over the session, nearest first
+conversations TEXT NOT NULL DEFAULT '{}', -- JSON: conversation id -> {"cursor", "read_at", "complete", "current", "gone_at", "another", "begun"}; all but "complete" are left out when empty or false
+since TEXT NOT NULL, -- the earliest hand-over its lines were read with
+read_to TEXT NOT NULL DEFAULT '', -- the newest entry read, of any kind; '' = nothing read yet
+first_saved_at TEXT NOT NULL,
+saved_at TEXT NOT NULL DEFAULT '' -- the last save in which every conversation was read or known; '' = none
 )
 
 table	watchman_precedents
@@ -8524,6 +8562,8 @@ GROUP BY up.ancestor
 42	held_prompt	TEXT	notnull=0	dflt=NULL	pk=0
 43	agent_open_tools	TEXT	notnull=0	dflt=NULL	pk=0
 44	target_inherited	INTEGER	notnull=1	dflt=0	pk=0
+45	start_prompt_sha256	TEXT	notnull=0	dflt=NULL	pk=0
+46	restarted_from	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## tool_trust
 0	tool	TEXT	notnull=1	dflt=NULL	pk=1
@@ -9025,6 +9065,36 @@ GROUP BY up.ancestor
 0	session_id	INTEGER	notnull=0	dflt=NULL	pk=1
 1	call_started_at	TEXT	notnull=1	dflt=NULL	pk=0
 2	card_at	TEXT	notnull=0	dflt=NULL	pk=0
+
+## watchman_owner_lines
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	session_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	conv	TEXT	notnull=1	dflt=NULL	pk=0
+3	entry_id	TEXT	notnull=1	dflt=NULL	pk=0
+4	at	TEXT	notnull=1	dflt=NULL	pk=0
+5	text	TEXT	notnull=1	dflt=NULL	pk=0
+
+## watchman_owner_reads
+0	round_id	INTEGER	notnull=1	dflt=NULL	pk=1
+1	workbench_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	folder_root	TEXT	notnull=1	dflt=NULL	pk=0
+3	branch	TEXT	notnull=1	dflt=NULL	pk=0
+4	session_id	INTEGER	notnull=1	dflt=NULL	pk=2
+5	read_to	TEXT	notnull=1	dflt=NULL	pk=0
+
+## watchman_owner_sessions
+0	session_id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	workbench_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	title	TEXT	notnull=1	dflt=''	pk=0
+3	target_id	INTEGER	notnull=1	dflt=0	pk=0
+4	parent_session_id	INTEGER	notnull=1	dflt=0	pk=0
+5	restarted_from	INTEGER	notnull=1	dflt=0	pk=0
+6	goal_targets	TEXT	notnull=1	dflt='[]'	pk=0
+7	conversations	TEXT	notnull=1	dflt='{}'	pk=0
+8	since	TEXT	notnull=1	dflt=NULL	pk=0
+9	read_to	TEXT	notnull=1	dflt=''	pk=0
+10	first_saved_at	TEXT	notnull=1	dflt=NULL	pk=0
+11	saved_at	TEXT	notnull=1	dflt=''	pk=0
 
 ## watchman_precedents
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1

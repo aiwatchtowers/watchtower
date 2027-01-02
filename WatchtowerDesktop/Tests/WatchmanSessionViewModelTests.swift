@@ -143,12 +143,77 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(model.route, .criterion(1))
     }
 
+    // MARK: - The goal's view goes to another session
+
+    /// The view that left is cancelled in the middle of its Progress read: what that read answers is no error line of
+    /// the goal, and the view that came reads Progress itself once that read is over.
+    func testAProgressReadOfTheViewThatLeftIsDropped() async throws {
+        let recorder = Recorder()
+        recorder.progress = [.failure(.init(line: "cancelled")), .success(try progress())]
+        let model = model(Reads([.success(snapshot())]), recorder)
+        let gate = HeldGate()
+        var between: String?
+        recorder.during = {
+            await gate.pass()
+            recorder.during = { between = model.progressError }
+        }
+        let old = Task { await model.watch() }
+        await untilObserved { model.progressLoading }
+        let reads = Reads([.success(snapshot())])
+        model.move(to: 43, deps: deps(reads, recorder))
+        old.cancel()
+        let new = Task { await model.watch() }
+        while reads.count < 1 { await Task.yield() }
+        for _ in 0..<100 { await Task.yield() } // the view that came is at its own Progress read by now
+        gate.release()
+        await old.value
+        await new.value
+        XCTAssertEqual(model.sessionID, 43)
+        XCTAssertEqual(recorder.progressReads, 2)
+        XCTAssertNil(between)
+        XCTAssertNil(model.progressError)
+        XCTAssertEqual(model.tasks.map(\.targetID), [5, 6])
+    }
+
+    /// A read of the session before the move comes back after it: the goal on screen is not taken away.
+    func testAReadOfTheSessionBeforeTheMoveIsDropped() async throws {
+        let gate = HeldGate()
+        let recorder = Recorder()
+        let reads = Reads([.success(snapshot()), .success(nil)])
+        var slow = deps(reads, recorder)
+        slow.read = { _ in
+            let read = try reads.next()
+            if read == nil { await gate.pass() }
+            return read
+        }
+        let model = WatchmanSessionViewModel(sessionID: 42, deps: slow)
+        await model.load()
+        let reading = Task { await model.load() }
+        while !gate.isHolding { await Task.yield() }
+        model.move(to: 43, deps: deps(Reads([.success(snapshot())]), recorder))
+        gate.release()
+        await reading.value
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.sessionID, 43)
+    }
+
+    /// Stands for the chat a view has open; the model holds it weakly.
+    private let chat = NSObject()
+
     private func model(
         _ reads: Reads,
         _ recorder: Recorder,
         tick: @escaping @Sendable (Duration) async throws -> Void = { _ in throw CancellationError() }
     ) -> WatchmanSessionViewModel {
-        WatchmanSessionViewModel(sessionID: 42, deps: .init(
+        WatchmanSessionViewModel(sessionID: 42, deps: deps(reads, recorder, tick: tick))
+    }
+
+    private func deps(
+        _ reads: Reads,
+        _ recorder: Recorder,
+        tick: @escaping @Sendable (Duration) async throws -> Void = { _ in throw CancellationError() }
+    ) -> WatchmanSessionViewModel.Deps {
+        .init(
             read: { _ in try reads.next() },
             progress: { _, _, target in
                 recorder.progressReads += 1
@@ -169,7 +234,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             tick: tick,
             now: { [now] in now },
             calendar: utc
-        ))
+        )
     }
 
     private func ready(_ snapshot: WatchmanSessionSnapshot? = nil,
@@ -616,7 +681,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         let (model, _, recorder) = try await ready()
         let stale = item(7)
         var follows = 0
-        model.follow = { follows += 1 }
+        model.follow(chat, by: UUID()) { follows += 1 }
         recorder.duringOK = { [weak model] in
             // Once: a broken guard fails below instead of calling itself.
             recorder.duringOK = nil
@@ -635,6 +700,44 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(recorder.corrected, [])
     }
 
+    /// Two windows on one session share the model: each view has its own follow, and one that goes takes only its own.
+    func testEachViewFollowsItsOwnChat() async throws {
+        let (model, reads, recorder) = try await ready()
+        let (one, two) = (UUID(), UUID())
+        let other = NSObject()
+        var looked: [String] = []
+        func looks() async -> [String] {
+            looked = []
+            await model.ok(item(9, feedback: "ok")) // no look: nothing to OK
+            recorder.okLine = "Refused"
+            await model.ok(item(7))
+            return looked.sorted()
+        }
+        model.follow(chat, by: one) { looked.append("one") }
+        model.follow(chat, by: two) { looked.append("two") }
+        let shared = await looks()
+        XCTAssertEqual(shared.count, 1, "one chat in two views is looked at once: \(shared)")
+
+        model.follow(other, by: two) { looked.append("two") }
+        let both = await looks()
+        XCTAssertEqual(both, ["one", "two"])
+
+        model.unfollow(by: one)
+        let left = await looks()
+        XCTAssertEqual(left, ["two"])
+
+        // The goal's view moves to another session: the view that comes opens its chat before the one that goes closes.
+        let next = UUID()
+        model.move(to: 43, deps: deps(reads, recorder))
+        model.follow(other, by: next) { looked.append("next") }
+        model.unfollow(by: two)
+        let moved = await looks()
+        XCTAssertEqual(moved, ["next"])
+        model.unfollow(by: next)
+        XCTAssertFalse(model.isFollowed)
+        withExtendedLifetime(other) {}
+    }
+
     /// A decision judged elsewhere: the chat rereads before Progress, which runs the CLI.
     func testAMovedPanelRereadsTheChatBeforeProgress() async throws {
         let reads = Reads([.success(snapshot()), .success(snapshot(items: [item(7, feedback: "ok")]))])
@@ -646,7 +749,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             if count > 1 { throw CancellationError() }
         }
         var progressReadsAtFollow: [Int] = []
-        model.follow = { progressReadsAtFollow.append(recorder.progressReads) }
+        model.follow(chat, by: UUID()) { progressReadsAtFollow.append(recorder.progressReads) }
         await model.watch()
         XCTAssertEqual(progressReadsAtFollow, [1], "after the first Progress only")
         XCTAssertEqual(recorder.progressReads, 2)
@@ -657,7 +760,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         recorder.okLine = WatchmanJournalCopy.judgedElsewhere
         let before = reads.count
         var follows = 0
-        model.follow = { follows += 1 }
+        model.follow(chat, by: UUID()) { follows += 1 }
         await model.ok(item(7))
         XCTAssertEqual(follows, 1, "the chat's copy may be the stale one")
         XCTAssertEqual(model.feedbackLines[7], WatchmanJournalCopy.judgedElsewhere)

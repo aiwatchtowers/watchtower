@@ -864,3 +864,56 @@ func TestDeferWatchmanItem_FreshGivesEveryAttemptBack(t *testing.T) {
 		assert.Equal(t, want, readItem(t, d, it.ID).Attempts, "fresh %v", fresh)
 	}
 }
+
+// The reason "the owner wrote" stands for as long as the item's approval: a write
+// after which the item goes on leaves it, alone, on a card nobody is shown; the
+// merge call and the next card settle it.
+func TestWatchmanItemWriters_KeepTheReasonHeWrote(t *testing.T) {
+	later := at(40)
+	kept := &OwnerMergeCard{Reason: OwnerMergeWrote}
+	for name, tc := range map[string]struct {
+		write func(d *DB, it *WatchmanItem) (bool, error)
+		want  *OwnerMergeCard
+	}{
+		"defer": {func(d *DB, it *WatchmanItem) (bool, error) {
+			return d.DeferWatchmanItem(it.ID, *it.LeaseUntil, later, 0, false, false, none, at(11))
+		}, kept},
+		"wait fix": {func(d *DB, it *WatchmanItem) (bool, error) {
+			return d.WaitFixWatchmanItem(it.ID, *it.LeaseUntil, later, "conflict", "h1", at(11), none, at(11))
+		}, kept},
+		"note fix": {func(d *DB, it *WatchmanItem) (bool, error) {
+			return d.NoteFixRequestWatchmanItem(it.ID, *it.LeaseUntil, "conflict", "h1", at(11))
+		}, kept},
+		"rewait": {func(d *DB, it *WatchmanItem) (bool, error) {
+			return d.RewaitFixWatchmanItem(it.ID, *it.LeaseUntil, later, "", none, at(11))
+		}, kept},
+		"defer fix start": {func(d *DB, it *WatchmanItem) (bool, error) {
+			return d.DeferFixStartWatchmanItem(it.ID, *it.LeaseUntil, later, "conflict", at(11), none, at(11))
+		}, kept},
+		"merge call": {func(d *DB, it *WatchmanItem) (bool, error) {
+			mark, err := d.NoteWatchmanMergeCall(it.ID, *it.LeaseUntil, "mark", []string{"all", "umbrella", "off"})
+			return mark != MergeCallRefused, err
+		}, nil},
+	} {
+		for _, reason := range []string{OwnerMergeWrote, ""} {
+			t.Run(name+"/"+reason, func(t *testing.T) {
+				d := openTestDB(t)
+				_, it := leasedMergeItem(t, d)
+				card := taskCard
+				card.Reason = reason
+				stamped(t, d, it, card)
+				pass := releaseLease(t, d, at(10))
+				ok, err := tc.write(d, pass)
+				require.NoError(t, err)
+				require.True(t, ok)
+				got := readItem(t, d, it.ID)
+				assert.Nil(t, got.OwnerMergeSince, "off the gate")
+				if reason == "" {
+					assert.Nil(t, got.OwnerMergeCard)
+				} else {
+					assert.Equal(t, tc.want, got.OwnerMergeCard)
+				}
+			})
+		}
+	}
+}

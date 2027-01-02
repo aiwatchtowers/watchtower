@@ -72,7 +72,7 @@ extension WorkbenchesViewModelSessionsTests {
         XCTAssertEqual(openPR(vm, feed, 502), "https://github.com/acme/web/pull/12")
     }
 
-    /// A notice's task (#1397): in the panel of the session that Watchman has over it, nearest first; on the Board when
+    /// A notice's task (#1397): in the panel of the session that shows the Watchman view of its goal; on the Board when
     /// Watchman has none.
     func testATaskNoticeOpensItsPanelOrTheBoard() async throws {
         let p = try await workbenchWithFolder()
@@ -93,8 +93,8 @@ extension WorkbenchesViewModelSessionsTests {
         XCTAssertEqual(vm.boardFocus[p], task, "nothing is handed over")
         XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.board])
 
-        // The goal's session alone, then every session under the goal.
-        for (scope, id, shown) in [("session", lead.id, lead.id), ("target", goal, session.id)] {
+        // The goal's session alone, then every session under the goal: the one on the goal shows the view for both.
+        for (scope, id, shown) in [("session", lead.id, lead.id), ("target", goal, lead.id)] {
             try await pool.write { try TestDatabase.armWatchman($0, scope, id) }
             let armings = try await pool.read { try WatchmanArmingQueries.armedSessions($0) }
             let center = WatchmanCenter(runner: FakeCLIRunner(stdout: Data()), armings: armings)

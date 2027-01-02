@@ -13,24 +13,29 @@ struct WatchmanSessionView: View {
     let sessionID: Int64
     let state: WatchmanArmedState
 
+    /// Held until the view is gone, so the next one finds it after a move.
     @State private var model: WatchmanSessionViewModel
     @State private var chat: WatchmanChat?
     @State private var chatFailed = false
+    /// Names this view's follow among those of the other views over the model.
+    @State private var token = UUID()
 
+    /// `model`: the one of `sessionID` now (`WatchmanSessionView.model`). Its identity has to be the view's (`.id`), or a
+    /// view on screen keeps the model it had before a move.
     init(
         vm: WorkbenchesViewModel,
         center: WatchmanCenter,
         projectID: Int64,
         sessionID: Int64,
-        state: WatchmanArmedState
+        state: WatchmanArmedState,
+        model: WatchmanSessionViewModel
     ) {
         self.vm = vm
         self.center = center
         self.projectID = projectID
         self.sessionID = sessionID
         self.state = state
-        _model = State(initialValue: WatchmanSessionViewModel(sessionID: sessionID,
-                                                              deps: Self.deps(center, session: sessionID)))
+        _model = State(initialValue: model)
     }
 
     var body: some View {
@@ -62,8 +67,11 @@ struct WatchmanSessionView: View {
     }
 
     private var ready: some View {
-        WatchmanReadyPane(model: model, chat: chat, chatFailed: chatFailed, actions: actions, state: state)
+        WatchmanReadyPane(model: model, chat: shownChat, chatFailed: chatFailed, actions: actions, state: state)
     }
+
+    /// The goal's chat: this view's, or until it is opened here the one the view before the move has open.
+    private var shownChat: WatchmanChat? { chat ?? model.panel.flatMap { center.chats?.opened(target: $0.targetID) } }
 
     /// The task of a pressed notice, once the goal is read; without one the Board has it.
     private func takeTask() {
@@ -84,11 +92,11 @@ struct WatchmanSessionView: View {
         guard let target, let chats = center.chats else { return }
         do {
             let opened = try await chats.chat(target: target)
-            guard !Task.isCancelled, model.panel?.targetID == target else { return }
+            guard !Task.isCancelled, model.sessionID == sessionID, model.panel?.targetID == target else { return }
             opened.appeared()
             chat = opened
             chatFailed = false
-            model.follow = { [weak opened] in await opened?.follow() }
+            model.follow(opened, by: token) { [weak opened] in await opened?.follow() }
             await opened.follow()
         } catch {
             NSLog("WatchmanSessionView: opening the chat of target %lld: %@", target, error.localizedDescription)
@@ -99,7 +107,7 @@ struct WatchmanSessionView: View {
     private func closeChat() {
         chat?.disappeared()
         chat = nil
-        model.follow = nil
+        model.unfollow(by: token)
     }
 
     // MARK: - Where rows lead
@@ -110,7 +118,7 @@ struct WatchmanSessionView: View {
         let projectID = projectID
         let sessionID = sessionID
         let model = model
-        let chat = chat
+        let chat = shownChat
         return WatchmanSessionActions(
             showTarget: { vm.showTargetOnBoard($0, projectID: projectID) },
             editGoal: { Task { await center.editGoal(sessionID: sessionID, goal: model.panel?.targetID) } },
@@ -142,6 +150,13 @@ struct WatchmanSessionView: View {
                 Task { await journal.retrySend(item) }
             }
         )
+    }
+
+    /// The model of the session's view: the one that came here with its goal, else a new one.
+    static func model(_ center: WatchmanCenter, session: Int64) -> WatchmanSessionViewModel {
+        center.openViews.model(session: session) {
+            WatchmanSessionViewModel(sessionID: session, deps: deps(center, session: session))
+        }
     }
 
     /// The model's reads and writes, through the center (CLI and daemon) and the app's journal (OK, Correct…).

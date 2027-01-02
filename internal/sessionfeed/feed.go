@@ -40,6 +40,10 @@ type Conversation struct {
 	// MainOnly tells a PulledFeed that no sub-agent's transcript may be
 	// opened, also not to learn whose it is (ReadMain).
 	MainOnly bool
+	// LogEnough tells a PulledFeed that a log that looks whole is enough: no
+	// program is asked whether it is. One with a hole is asked for at each read,
+	// and what no export of that read filled is Partial.
+	LogEnough bool
 }
 
 // Rollout reports that c is read with a harness module's rollout dialect
@@ -493,7 +497,33 @@ func parseFile(ctx context.Context, c Conversation, start int64) (*Result, error
 	if _, err := f.Seek(start, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("transcript %s: %w", filepath.Base(c.Path), err)
 	}
-	return Parse(ctxReader{ctx, f}, start, c.AgentSessionID)
+	res, err := Parse(ctxReader{ctx, f}, start, c.AgentSessionID)
+	if err != nil {
+		return nil, err
+	}
+	res.pastEnd = !lineEndsAt(f, start)
+	return res, nil
+}
+
+// lineEndsAt reports whether f has a line end right before offset, as it has
+// at every offset a read of it gave.
+func lineEndsAt(f io.ReaderAt, offset int64) bool {
+	if offset == 0 {
+		return true
+	}
+	b := []byte{0}
+	n, _ := f.ReadAt(b, offset-1)
+	return n == 1 && b[0] == '\n'
+}
+
+// lastByte drops what is written to it but the last byte.
+type lastByte byte
+
+func (b *lastByte) Write(p []byte) (int, error) {
+	if len(p) > 0 {
+		*b = lastByte(p[len(p)-1])
+	}
+	return len(p), nil
 }
 
 // The Unknown keys of a compressed rollout that gave no entries.
@@ -517,21 +547,28 @@ func parseCodexFile(ctx context.Context, c Conversation, start int64) (*Result, 
 	}
 	defer func() { _ = rc.Close() }()
 	if !compressed {
-		// rollout.Open returns a plain file as itself.
-		if _, err := rc.(*os.File).Seek(start, io.SeekStart); err != nil {
+		f := rc.(*os.File) // rollout.Open returns a plain file as itself
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
 			return nil, fmt.Errorf("transcript %s: %w", filepath.Base(c.Path), err)
 		}
-		return parseRollout(c.Harness, ctxReader{ctx, rc}, start, c.AgentSessionID)
+		res, err := parseRollout(c.Harness, ctxReader{ctx, rc}, start, c.AgentSessionID)
+		if err != nil {
+			return nil, err
+		}
+		res.pastEnd = !lineEndsAt(f, start)
+		return res, nil
 	}
 	plain := ctxReader{ctx, rc}
-	_, err = io.CopyN(io.Discard, plain, start)
+	last := lastByte('\n')
+	_, err = io.CopyN(&last, plain, start)
 	if errors.Is(err, io.EOF) {
 		// A cursor past the end reads nothing, as on a plain file.
-		return &Result{Offset: start, Unknown: map[string]int{}}, nil
+		return &Result{Offset: start, Unknown: map[string]int{}, pastEnd: true}, nil
 	}
 	if err == nil {
 		var res *Result
 		if res, err = parseRollout(c.Harness, plain, start, c.AgentSessionID); err == nil {
+			res.pastEnd = last != '\n'
 			return res, nil
 		}
 		if errors.Is(err, ErrNoCodexModule) || errors.Is(err, ErrNoDialect) {

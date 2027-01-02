@@ -94,6 +94,13 @@ func (d *Daemon) phaseWatchmanUpkeep(ctx context.Context) {
 	} else if n > 0 {
 		d.logger.Printf("watchman upkeep: %d stall count(s) of taken back or ended sessions dropped", n)
 	}
+	// What the owner wrote in a session goes once no goal handed over is left
+	// above it. Before the Undo copies: one that can still be used keeps it.
+	if n, err := d.db.PruneOwnerLines(ctx, d.watchmanNow()); err != nil {
+		d.logger.Printf("watchman upkeep: %v", err)
+	} else if n > 0 {
+		d.logger.Printf("watchman upkeep: the saved owner's lines of %d session(s) dropped, no goal handed over is left above", n)
+	}
 	// A Take back's Undo copy lives 38 s (watchman mode spec §4).
 	if _, err := d.db.PruneWatchmanTakebacks(d.watchmanNow()); err != nil {
 		d.logger.Printf("watchman upkeep: %v", err)

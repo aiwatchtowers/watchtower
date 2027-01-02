@@ -1,6 +1,6 @@
 # Watchman — sub-sessions of a handed session
 
-A sub-session (helper) that a handed session starts is covered by its parent's hand-over: Watchman answers for it too, and one Take back releases the whole chain. Part of [watchman.md](watchman.md); the arming rows are in [watchman-arming.md](watchman-arming.md), the merges in [watchman-merge.md](watchman-merge.md).
+A sub-session (helper) that a handed session starts is covered by its parent's hand-over: Watchman answers for it too, and one Take back releases the whole chain. Part of [watchman.md](watchman.md); the arming rows are in [watchman-arming.md](watchman-arming.md), the merges in [watchman-merge.md](watchman-merge.md). A sub-session keeps its own terminal and Workchat ([watchman-view.md](watchman-view.md)); what the owner writes there counts ([watchman-owner-lines.md](watchman-owner-lines.md)).
 
 Spec: `docs/superpowers/specs/2026-12-29-watchman-manager-design.md` §4.3a.
 

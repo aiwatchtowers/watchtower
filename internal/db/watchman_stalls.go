@@ -401,9 +401,23 @@ func (db *DB) CompleteWatchmanRestart(oldID, newID int64, summary string, at tim
 // stall restart's CompleteWatchmanRestart (another oldID/newID pair), the
 // ledger writer recording newID's own worktrees (its row wins: UPDATE OR
 // IGNORE), and the cleanup reading them; one transaction, so a reader sees
-// the worktree owned by one of the two, never neither.
+// the worktree owned by one of the two, never neither. newID runs already, so
+// whose restart it is (linkRestartTx) is written also when the worktree stays.
 func (db *DB) HandOverSessionWorktree(oldID, newID int64) error {
-	return db.handOverSession(oldID, newID, func(*sql.Tx) error { return nil })
+	err := db.handOverSession(oldID, newID, func(*sql.Tx) error { return nil })
+	if err == nil {
+		return nil
+	}
+	return errors.Join(err, db.WithTx(func(tx *sql.Tx) error { return linkRestartTx(tx, oldID, newID) }))
+}
+
+// linkRestartTx notes that newID was started in the place of oldID. What the
+// owner wrote in oldID counts for a merge of newID's work (restartChains).
+func linkRestartTx(tx *sql.Tx, oldID, newID int64) error {
+	if _, err := tx.Exec(`UPDATE terminal_sessions SET restarted_from = ? WHERE id = ?`, oldID, newID); err != nil {
+		return fmt.Errorf("linking session %d to its restart %d: %w", oldID, newID, err)
+	}
+	return nil
 }
 
 // handOverSession is HandOverSessionWorktree with also run in its transaction.
@@ -629,7 +643,12 @@ func handOverToReplacementTx(tx *sql.Tx, oldID, newID int64, dir string, here wo
 //     the worktree's age, neither of which proves the branch Watchtower's, so
 //     the cleanup refuses that worktree for newID (born before newID) and,
 //     with the row gone, for oldID too.
+//
+// Every restart comes through here, so it also links the two (linkRestartTx).
 func handOverWorktreeTx(tx *sql.Tx, oldID, newID int64, dir string, here worktreeHere) error {
+	if err := linkRestartTx(tx, oldID, newID); err != nil {
+		return err
+	}
 	var oldBranch, oldFolder sql.NullString
 	if err := tx.QueryRow(`SELECT worktree_branch, folder_path FROM terminal_sessions WHERE id = ?`, oldID).
 		Scan(&oldBranch, &oldFolder); err != nil {

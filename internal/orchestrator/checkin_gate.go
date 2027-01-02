@@ -61,9 +61,12 @@ var ErrCheckinBudget = errors.New("budget of this check-in is spent")
 // CheckinGate is a check-in turn's Binding.TurnGate, WatchmanTurnGate's
 // counterpart for origin watchman: the turn's list (Allows), then its budget,
 // counted from the turn's own rows so a second MCP child of the turn shares
-// it, then one write per tool and subject (checkinOncePerSubject). A refused,
-// rejected or failed write is not counted. Rows that cannot be read refuse.
-func CheckinGate(a Access, d *db.DB, conversationID int64, turnID string) func(tool string, args json.RawMessage) error {
+// it, then one write per tool and subject (checkinOncePerSubject), then what the
+// owner wrote in the session it acts on (CheckinOwner): last, as it reads a
+// transcript, and so that a rerun's call still gets its stored result. A
+// refused, rejected or failed write is not counted. Rows that cannot be read
+// refuse.
+func CheckinGate(a Access, d *db.DB, conversationID int64, turnID string, owner CheckinOwner) func(tool string, args json.RawMessage) error {
 	return func(tool string, args json.RawMessage) error {
 		if err := a.Allows(tool, args); err != nil {
 			return err
@@ -72,7 +75,10 @@ func CheckinGate(a Access, d *db.DB, conversationID int64, turnID string) func(t
 		if err != nil {
 			return err //nolint:wrapcheck // names the turn
 		}
-		return checkinLimits(rows, 0, tool, args)
+		if err := checkinLimits(rows, 0, tool, args); err != nil {
+			return err
+		}
+		return owner.allows(context.Background(), d, tool, args)
 	}
 }
 
@@ -255,7 +261,12 @@ func checkinSession(tx *sql.Tx, b tools.Binding, sessionID int64) (db.WatchmanGo
 			return s, nil
 		}
 	}
-	return db.WatchmanGoalSession{}, &tools.ValidationError{Msg: fmt.Sprintf("session #%d is not handed to Watchman; report it", sessionID)}
+	return db.WatchmanGoalSession{}, errNotHanded(sessionID)
+}
+
+// errNotHanded refuses an act on a session Watchman does not have.
+func errNotHanded(sessionID int64) error {
+	return refusedf("session #%d is not handed to Watchman; report it", sessionID)
 }
 
 // closeScope is close_session's goal scope: goalScope, and a check-in may also
@@ -295,9 +306,34 @@ func stillActs(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) 
 	return stillIn(ctx, d, b, sessionID, goalScope)
 }
 
-// stillCloses is stillActs for close_session, by its own scope (closeScope).
+// stillStops is stillActs as the last check before tool stops the session's
+// agent, or starts another in the place of one that does not run: and the owner
+// wrote nothing since the gate. Not for a check after that: a refusal there
+// would leave the session stopped and nothing started.
+func stillStops(ctx context.Context, d *db.DB, b tools.Binding, tool string, sessionID int64) error {
+	if err := stillActs(ctx, d, b, sessionID); err != nil {
+		return err
+	}
+	return ownerStillQuiet(ctx, b, tool, sessionID)
+}
+
+// ownerStillQuiet asks a check-in's SessionGate again. Another turn's binding
+// passes.
+func ownerStillQuiet(ctx context.Context, b tools.Binding, tool string, sessionID int64) error {
+	if !b.Unattended || b.SessionGate == nil {
+		return nil
+	}
+	return b.SessionGate(ctx, tool, sessionID)
+}
+
+// stillCloses is stillActs for close_session, by its own scope (closeScope), and
+// then what the owner wrote: the close's own save may be the first to read a
+// line that came after the gate.
 func stillCloses(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64) error {
-	return stillIn(ctx, d, b, sessionID, closeScope(ctx))
+	if err := stillIn(ctx, d, b, sessionID, closeScope(ctx)); err != nil {
+		return err
+	}
+	return ownerStillQuiet(ctx, b, "close_session", sessionID)
 }
 
 func stillIn(ctx context.Context, d *db.DB, b tools.Binding, sessionID int64, scope goalScopeFunc) error {

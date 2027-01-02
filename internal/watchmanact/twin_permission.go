@@ -15,6 +15,7 @@ import (
 
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
 	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
 )
@@ -27,6 +28,9 @@ import (
 // with a line that tells the agent what to do instead. Every write is
 // askanswer.ClosePermission, decided_by watchman, with the item's finish in
 // the same transaction (WATCHMAN-02).
+//
+// What the owner wrote in the session counts as owner_wait.go says: the agent
+// waits, so nothing of it parks the prompt but a conversation that is gone.
 //
 // Writers of the request row: the Mac (Workchat card, SessionControl), the
 // phone (hub), the twin (here), the hook's own closes (expired, answered on
@@ -92,15 +96,36 @@ func (j *job) permission(ctx context.Context) {
 		j.park(ctx, LearningReason)
 		return
 	}
-	o, line, err := j.t.decidePermission(ctx, j.it, req)
+	o, line, spent, err := j.t.decidePermission(ctx, j.it, req, j.decideWaiting)
 	if err != nil {
-		j.decideFailed(ctx, err)
+		j.dec = &watchman.Decision{Usage: spent} // only the cost counts
+		j.permissionNotDecided(ctx, err)
 		return
 	}
 	if o.Outcome == OutcomeParked {
 		j.parked = &o
 	}
 	j.endPermission(ctx, o, line)
+}
+
+// permissionNotDecided ends a prompt that got no decision. A refusal of the
+// moment (tryAgainError) is a call sent back to the agent, not left to the
+// owner.
+func (j *job) permissionNotDecided(ctx context.Context, err error) {
+	var gone goneError
+	var again tryAgainError
+	switch {
+	case errors.Is(err, errItemTakenBack):
+		j.release()
+	case errors.As(err, &gone):
+		j.parkAs(ctx, gone.reason, db.OwnerLinesGone)
+	case errors.As(err, &again):
+		o := sentBack(j.dec, again.reason(), j.now())
+		o.Error = again.errText
+		j.endPermission(ctx, o, permissionDenyLine(j.perm, again.reason()))
+	default:
+		j.decideFailed(ctx, err)
+	}
 }
 
 // endPermission writes o on the request and its item, with line ("" = none)
@@ -173,11 +198,16 @@ func (j *job) tellDenied(ctx context.Context, l db.WatchmanLine) {
 // ran) and stands only with the same verdict. A model that hands the request
 // to the owner is handed (deny), but a call Go could not judge is only denied:
 // the owner is not asked about it. The error is the model's.
-func (t *Twin) decidePermission(ctx context.Context, it db.WatchmanItem, req *db.PermissionRequest) (o db.WatchmanOutcome, line string, err error) {
+//
+// waiting runs the model's part with what the owner wrote, more than once when
+// he writes meanwhile (job.decideWaiting), and its error is returned too. spent
+// is what the calls cost, also with an error.
+func (t *Twin) decidePermission(ctx context.Context, it db.WatchmanItem, req *db.PermissionRequest,
+	waiting func(context.Context, func([]watchman.OwnerLine) (settled bool, err error)) error) (o db.WatchmanOutcome, line string, spent *digest.Usage, err error) {
 	now := t.d.Clock()
-	// settled is Go's own end of the request; ok is false when the model's
-	// answer counts.
-	settled := func(v watchman.Verdict, unreadable string, dec *watchman.Decision) (o db.WatchmanOutcome, line string, ok bool) {
+	// settled is Go's own end of the request; false when the model's answer
+	// counts.
+	settled := func(v watchman.Verdict, unreadable string, dec *watchman.Decision) bool {
 		switch {
 		case unreadable != "":
 			o = outcomeOf(dec, OutcomeParked, now)
@@ -189,43 +219,55 @@ func (t *Twin) decidePermission(ctx context.Context, it db.WatchmanItem, req *db
 			line = watchman.RewriteText(v)
 			o = sentBack(dec, line, now)
 		default:
-			return o, "", false
+			return false
 		}
-		return o, line, true
+		return true
 	}
 	verdict, unreadable := t.permissionVerdict(ctx, it, req)
-	if o, line, ok := settled(verdict, unreadable, nil); ok {
-		return o, line, nil
+	if settled(verdict, unreadable, nil) {
+		return o, line, nil, nil
 	}
-	dec, err := t.d.Decide(ctx, watchman.Item{
-		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, TargetID: it.TargetID, Category: watchman.CategoryPermission,
-		Options:   permissionOptions,
-		Situation: permissionSituation(verdict, req), DecidedBefore: now,
+	err = waiting(ctx, func(lines []watchman.OwnerLine) (bool, error) {
+		o, line = db.WatchmanOutcome{}, "" // of the decision before it
+		dec, err := t.d.Decide(ctx, watchman.Item{
+			WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, TargetID: it.TargetID, Category: watchman.CategoryPermission,
+			Options:   permissionOptions,
+			Situation: permissionSituation(verdict, req), DecidedBefore: now, OwnerLines: lines,
+		})
+		spent = addUsage(spent, dec.Usage)
+		dec.Usage = spent
+		if err != nil {
+			return false, err //nolint:wrapcheck // the model's, read by its type
+		}
+		if dec.Choice == PermissionAllow {
+			again, unreadable := t.permissionVerdict(ctx, it, req)
+			if settled(again, unreadable, &dec) {
+				return true, nil
+			}
+			if !reflect.DeepEqual(again, verdict) {
+				o = sentBack(&dec, db.GuardNotChecked, now)
+				o.Error = errVerdictChanged
+				line = permissionDenyLine(req, db.GuardNotChecked)
+				return true, nil
+			}
+		}
+		if dec.Handoff == watchman.HandoffOwnerOnly {
+			if verdict.Class != watchman.ClassReview {
+				o = outcomeOf(&dec, OutcomeHanded, now)
+				return false, nil
+			}
+			dec.Choice = PermissionDeny
+		}
+		if dec.Choice != PermissionAllow {
+			line = permissionDenyLine(req, dec.Rationale)
+		}
+		o = outcomeOf(&dec, OutcomeAnswered, now)
+		return false, nil
 	})
 	if err != nil {
-		return db.WatchmanOutcome{}, "", err
+		return db.WatchmanOutcome{}, "", spent, err
 	}
-	if dec.Choice == PermissionAllow {
-		again, unreadable := t.permissionVerdict(ctx, it, req)
-		if o, line, ok := settled(again, unreadable, &dec); ok {
-			return o, line, nil
-		}
-		if !reflect.DeepEqual(again, verdict) {
-			o := sentBack(&dec, db.GuardNotChecked, now)
-			o.Error = errVerdictChanged
-			return o, permissionDenyLine(req, db.GuardNotChecked), nil
-		}
-	}
-	if dec.Handoff == watchman.HandoffOwnerOnly {
-		if verdict.Class != watchman.ClassReview {
-			return outcomeOf(&dec, OutcomeHanded, now), "", nil
-		}
-		dec.Choice = PermissionDeny
-	}
-	if dec.Choice != PermissionAllow {
-		line = permissionDenyLine(req, dec.Rationale)
-	}
-	return outcomeOf(&dec, OutcomeAnswered, now), line, nil
+	return o, line, spent, nil
 }
 
 // permissionDenyLine is the line of a denied request, as a refused check's:

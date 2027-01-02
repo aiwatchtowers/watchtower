@@ -40,6 +40,21 @@ final class WatchmanStartTests: XCTestCase {
             startsTurnedOn: turnedOn)
     }
 
+    /// "Already works on this task" opens the goal's Watchman view: the umbrella, whichever record comes first. Alone, a
+    /// session under an umbrella is still what works on it.
+    func testTheWorkingSessionIsTheUmbrella() async throws {
+        let hub = try await WatchmanStartHub()
+        func record(_ id: Int64, umbrella: Int64) -> WatchmanSession {
+            WatchmanSession(sessionID: id, targetID: WatchmanStartHub.targetID, armed: true, umbrellaSessionID: umbrella)
+        }
+        let (umbrella, sub) = (record(21, umbrella: 0), record(20, umbrella: 21))
+        for (records, opens) in [([umbrella, sub], Int64(21)), ([sub, umbrella], 21), ([sub], 20)] {
+            var snapshot = WorkbenchReplicaSnapshot()
+            snapshot.watchmanSessions = records
+            XCTAssertEqual(block(hub, snapshot), .working(sessionID: opens), "\(records.map(\.sessionID))")
+        }
+    }
+
     func testStartOffWithoutGoalAndCriterion() async throws {
         let hub = try await WatchmanStartHub()
         let model = model(hub, target: nil)

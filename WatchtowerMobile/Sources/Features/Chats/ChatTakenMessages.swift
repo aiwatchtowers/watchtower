@@ -78,6 +78,8 @@ final class ChatTakenMessages {
     /// The chat of each session, for the session screen (which starts no chat). Observed: a screen drawn before its chat
     /// was known reads nothing else here (`returnedLine`), so only this change redraws it.
     private var chats: [Int64: Int64] = [:]
+    /// Where a session's goal went before its chat was known, for the start's answer (`carryChat`).
+    @ObservationIgnored private var moves: [Int64: (goal: Int64, to: Int64)] = [:]
     @ObservationIgnored private let copy: ChatOfflineCopy
     /// False on an in-memory copy standing in for a file that did not open: then the Mac's failed row is the only
     /// lasting copy of the text, and the phone leaves it there.
@@ -444,7 +446,16 @@ final class ChatTakenMessages {
 
     // MARK: - The session's screen
 
-    /// The chat `watchman_chat_start` answered for a session.
+    /// The chat `watchman_chat_start` answered for a session's goal: also of each session the goal was shown by since.
+    func started(_ conversation: Int64, session: Int64, goal: Int64) {
+        var session = session
+        remember(session: session, conversation: conversation)
+        while let move = moves.removeValue(forKey: session), move.goal == goal {
+            session = move.to
+            remember(session: session, conversation: conversation)
+        }
+    }
+
     func remember(session: Int64, conversation: Int64) {
         guard chats[session] != conversation else { return }
         chats[session] = conversation
@@ -452,6 +463,16 @@ final class ChatTakenMessages {
             try copy.saveWatchmanChat(session: session, conversation: conversation)
         } catch {
             Self.log("Watchman chat not kept", error)
+        }
+    }
+
+    /// The goal `old` showed is shown by `new` now: its chat is the goal's, so its returns are told there too.
+    func carryChat(of goal: Int64, from old: Int64, to new: Int64) {
+        if let chat = chats[old] {
+            moves[old] = nil
+            remember(session: new, conversation: chat)
+        } else {
+            moves[old] = (goal, new)
         }
     }
 

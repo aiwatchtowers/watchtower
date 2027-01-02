@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
+	"watchtower/internal/sessionfeed"
 	"watchtower/internal/watchman"
 )
 
@@ -42,17 +43,18 @@ const permissionSummaryRunes = 2000
 // and so does one decided by Watchman, the owner's twin (`decided_by =
 // "watchman"`); an allow is the same whoever decided it.
 const (
-	permissionAllowOutput   = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}`
-	permissionDenyOutput    = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied from the owner's phone."}}}`
-	permissionMacDenyOutput = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied by the owner at the Mac."}}}`
-	// permissionDeniedByWatchman is the agent's text for a twin's deny (spec
-	// 2026-11-16-watchman-design, verbatim).
-	// It is for a deny that waits for the owner; permissionSentBackPrefix opens
-	// the one of a request sent back to the agent.
-	permissionDeniedByWatchman   = "Watchman (the owner's twin) denied this — the owner decides it in the morning; continue with other work"
-	permissionWatchmanDenyOutput = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"` +
-		permissionDeniedByWatchman + `"}}}`
-	permissionSentBackPrefix = "Denied. The owner was not asked, so do not wait for an answer. "
+	permissionAllowOutput = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}`
+	// A deny is its opening, the message as JSON and its end. The messages are
+	// sessionfeed's, which must know each: Claude Code may record one as what
+	// the owner said (TestPermissionDenies_AreKnownAsOurs).
+	permissionDenyOpen = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":`
+	permissionDenyEnd  = `}}}`
+
+	permissionDenyOutput    = permissionDenyOpen + `"` + sessionfeed.RefusedFromPhone + `"` + permissionDenyEnd
+	permissionMacDenyOutput = permissionDenyOpen + `"` + sessionfeed.RefusedAtMac + `"` + permissionDenyEnd
+	// permissionWatchmanDenyOutput is for a deny that waits for the owner;
+	// watchmanDenyOutput has the one of a request sent back to the agent.
+	permissionWatchmanDenyOutput = permissionDenyOpen + `"` + sessionfeed.RefusedByWatchman + `"` + permissionDenyEnd
 )
 
 // permissionDecidedByMac is the `decided_by` the Desktop's Workchat writes.
@@ -322,11 +324,11 @@ func watchmanDenyOutput(stderr io.Writer, database *db.DB, id int64) string {
 	if it == nil || !db.WatchmanSentBack(*it) || it.Rationale == "" {
 		return permissionWatchmanDenyOutput
 	}
-	message, err := json.Marshal(permissionSentBackPrefix + it.Rationale)
+	message, err := json.Marshal(sessionfeed.RefusedSentBackPrefix + it.Rationale)
 	if err != nil {
 		return permissionWatchmanDenyOutput
 	}
-	return `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":` + string(message) + `}}}`
+	return permissionDenyOpen + string(message) + permissionDenyEnd
 }
 
 // beforePermissionClose runs just before checkPermissionRequest closes a

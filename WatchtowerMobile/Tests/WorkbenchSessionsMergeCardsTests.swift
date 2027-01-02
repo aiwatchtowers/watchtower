@@ -188,6 +188,48 @@ final class WorkbenchSessionsMergeCardsTests: XCTestCase {
         XCTAssertEqual(cards.map(\.buttons), [[], [], [.settleAnyway, .checkAgain]])
     }
 
+    /// The owner wrote after the review: the card says that is why the merge is theirs, as on the Mac, with today's buttons.
+    func testCardSaysTheOwnerWrote() {
+        let at = "2026-12-12T13:00:00Z"
+        let url = "https://github.com/acme/app/pull/12"
+        let umbrella = "feature/quiet-start"
+        let cards = WatchmanMergeRow.rows(Fixture.record([
+            Fixture.merge(1, at: at, pr: 12, prURL: url, reason: "owner_wrote"),
+            Fixture.merge(2, at: at, pr: 0, base: umbrella, branch: "task/inbox-cleanup", title: "Inbox cleanup", reason: "owner_wrote"),
+            Fixture.merge(3, at: at, pr: 12, hasCI: false, prURL: url, reason: "owner_wrote"),
+            Fixture.merge(4, at: at, pr: 0, hasCI: false, reason: "owner_wrote")
+        ]), taps: [])
+        XCTAssertEqual(cards.map(\.line), [
+            "PR #12 is approved and green. You wrote after the review, so merging into main is yours.",
+            "Task Inbox cleanup is approved. You wrote after the review, so merging it into feature/quiet-start is yours:",
+            "PR #12 is approved (this repo has no CI). You wrote after the review, so merging into main is yours.",
+            "Task Billing is approved (this repo has no CI). You wrote after the review, so merging it into main is yours:"
+        ])
+        XCTAssertEqual(cards.map(\.buttons), [[.openPR, .merged], [.copy, .merged], [.openPR, .merged], [.copy, .merged]])
+        XCTAssertEqual(
+            cards[1].command, "git switch feature/quiet-start && git pull --ff-only && git merge task/inbox-cleanup && git push")
+    }
+
+    /// No reason (an older tower), or one this app does not know: today's text. "Not in … yet" and "Checking…" never
+    /// name it.
+    func testCardKeepsItsTextWithoutAKnownReason() {
+        let at = "2026-12-12T13:00:00Z"
+        for reason in [nil, "", "later_reason"] {
+            let cards = WatchmanMergeRow.rows(
+                Fixture.record([Fixture.merge(1, at: at, pr: 42, reason: reason), Fixture.merge(2, at: at, pr: 0, reason: reason)]),
+                taps: [])
+            XCTAssertEqual(cards.map(\.line), [Self.prLine, "Task Billing is approved. Merging it into main is yours:"])
+        }
+        let cards = WatchmanMergeRow.rows(Fixture.record([
+            Fixture.merge(1, at: at, pr: 0, notLanded: at, reason: "owner_wrote"),
+            Fixture.merge(2, at: at, pr: 42, ask: "check", reason: "owner_wrote")
+        ]), taps: [])
+        XCTAssertEqual(cards[0].line, "Not in main yet. Watchman could not see this merge. Settle it on your word?")
+        XCTAssertEqual(cards[0].buttons, [.settleAnyway, .checkAgain])
+        XCTAssertEqual(cards[1].waiting, WatchmanMergeText.checking)
+        XCTAssertEqual(cards[1].buttons, [])
+    }
+
     /// Open PR needs the PR's page: a card without one (an older tower, a link gh did not give) hides it.
     func testOpenPRNeedsTheURL() {
         let feed = Fixture.record([
